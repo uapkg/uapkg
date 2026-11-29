@@ -1,5 +1,17 @@
 # @uapkg/package-manifest
 
+## 1.8.0
+
+### Patch Changes
+
+- Updated dependencies [[`9ab2883`](https://github.com/uapkg/uapkg/commit/9ab288386ed034d31c41908e7955594a7a33fb70)]:
+  - @uapkg/config@1.8.0
+  - @uapkg/common@1.8.0
+  - @uapkg/common-schema@1.8.0
+  - @uapkg/diagnostics@1.8.0
+  - @uapkg/package-manifest-schema@1.8.0
+  - @uapkg/registry-core@1.8.0
+
 ## 1.7.6
 
 ### Patch Changes

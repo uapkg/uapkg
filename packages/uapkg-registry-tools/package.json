@@ -1,6 +1,6 @@
 {
   "name": "@uapkg/registry-tools",
-  "version": "1.7.6",
+  "version": "1.8.0",
   "engines": {
     "node": ">=22"
   },

@@ -1,5 +1,7 @@
 # @uapkg/integration
 
+## 1.8.0
+
 ## 1.7.6
 
 ### Patch Changes

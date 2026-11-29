@@ -1,5 +1,15 @@
 # @uapkg/pack
 
+## 1.8.0
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @uapkg/diagnostics@1.8.0
+  - @uapkg/lifecycle@1.8.0
+  - @uapkg/log@1.8.0
+  - @uapkg/package-manifest-schema@1.8.0
+
 ## 1.7.6
 
 ### Patch Changes

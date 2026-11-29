@@ -1,5 +1,16 @@
 # @uapkg/registry-tools
 
+## 1.8.0
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @uapkg/common@1.8.0
+  - @uapkg/common-schema@1.8.0
+  - @uapkg/diagnostics@1.8.0
+  - @uapkg/package-manifest-schema@1.8.0
+  - @uapkg/registry-schema@1.8.0
+
 ## 1.7.6
 
 ### Patch Changes

@@ -1,5 +1,33 @@
 # uapkg
 
+## 1.8.0
+
+### Minor Changes
+
+- [`9ab2883`](https://github.com/uapkg/uapkg/commit/9ab288386ed034d31c41908e7955594a7a33fb70) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - Report command timings, failures, verified package downloads, and successful installations in background batches to the UAPKG registry. Reporting is enabled by default. Set `telemetry` to `false` in global or project configuration, or set `UAPKG_NO_TELEMETRY=1` to disable it. The CLI can exit while a batch is in flight.
+
+### Patch Changes
+
+- Updated dependencies [[`9ab2883`](https://github.com/uapkg/uapkg/commit/9ab288386ed034d31c41908e7955594a7a33fb70)]:
+  - @uapkg/client@1.8.0
+  - @uapkg/session@1.8.0
+  - @uapkg/config@1.8.0
+  - @uapkg/installer@1.8.0
+  - @uapkg/common@1.8.0
+  - @uapkg/common-schema@1.8.0
+  - @uapkg/diagnostics@1.8.0
+  - @uapkg/diagnostics-format@1.8.0
+  - @uapkg/integration@1.8.0
+  - @uapkg/lifecycle@1.8.0
+  - @uapkg/log@1.8.0
+  - @uapkg/node-version-manager@1.8.0
+  - @uapkg/pack@1.8.0
+  - @uapkg/package-claims@1.8.0
+  - @uapkg/package-manifest@1.8.0
+  - @uapkg/package-manifest-schema@1.8.0
+  - @uapkg/registry-core@1.8.0
+  - @uapkg/registry-schema@1.8.0
+
 ## 1.7.6
 
 ### Patch Changes
