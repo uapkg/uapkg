@@ -3,12 +3,20 @@ import { isSea } from 'node:sea';
 import { resolveActiveUapkgProfileRoot } from '@uapkg/common';
 import { isTelemetryEnabled } from '@uapkg/config';
 import { createClientInvocation } from '@uapkg/client';
-import { disabledRecorder, discardPending, runSessionSender, startSession, type Recorder } from '@uapkg/session';
+import {
+  createSessionCooldownCheck,
+  disabledRecorder,
+  discardPending,
+  runSessionSender,
+  startSession,
+  type Recorder,
+} from '@uapkg/session';
 import { UAPKG_BUILD_METADATA } from '#cli/build/BuildMetadata.ts';
 import { UAPKG_CONTROL_PLANE_ENDPOINTS } from '#cli/control-plane/ControlPlaneEndpoints.ts';
 
 const args = process.argv.slice(2);
 const profileRoot = resolveActiveUapkgProfileRoot();
+const apiOrigin = UAPKG_CONTROL_PLANE_ENDPOINTS.apiBaseUrl;
 const isSender = args.length === 2 && args[0] === '--internal-session-sender';
 
 if (isSender) {
@@ -18,7 +26,7 @@ if (isSender) {
     await runSessionSender(args[1]!, {
       profileRoot,
       cwd,
-      apiOrigin: UAPKG_CONTROL_PLANE_ENDPOINTS.apiBaseUrl,
+      apiOrigin,
       enabled: isTelemetryEnabled,
     }).catch(() => {});
   }
@@ -30,7 +38,10 @@ if (isSender) {
   const disabling = !internal && disablingTelemetry(args);
   if (!internal) {
     try {
-      if (isTelemetryEnabled() && !disabling) {
+      const mayReport = createSessionCooldownCheck(profileRoot, apiOrigin);
+      if (!isTelemetryEnabled() || disabling) {
+        discardPending(profileRoot, isTelemetryEnabled);
+      } else if (mayReport()) {
         const client = await createClientInvocation({
           cliVersion: UAPKG_BUILD_METADATA.packageVersion,
           launcherVersion: process.env.UAPKG_LAUNCHER_VERSION,
@@ -40,11 +51,12 @@ if (isSender) {
         });
         session = startSession(client, {
           profileRoot,
+          apiOrigin,
           executable: process.execPath,
           engineArgs: isSea() ? [] : [resolve(process.argv[1]!)],
-          enabled: isTelemetryEnabled,
+          enabled: (cwd, refresh) => isTelemetryEnabled(cwd) && mayReport(refresh),
         });
-      } else discardPending(profileRoot, isTelemetryEnabled);
+      }
     } catch {
       /* Telemetry setup cannot prevent the requested command from running. */
     }

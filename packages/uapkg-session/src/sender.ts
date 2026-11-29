@@ -1,6 +1,7 @@
 import { renameSync, unlinkSync, utimesSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { clientHeaders } from '@uapkg/client';
+import { parseRetryDeadline, recordTelemetryRateLimit, telemetryRetryAt } from '#session/cooldown.ts';
 import { discardPending, MAX_AGE, pendingFiles, queueDirectory, readBatch } from '#session/queue.ts';
 
 export interface SenderOptions {
@@ -9,6 +10,15 @@ export interface SenderOptions {
   apiOrigin: string;
   enabled: (cwd: string) => boolean;
   fetch?: typeof fetch;
+}
+
+function discardBefore(options: SenderOptions, retryAt: number): void {
+  const origin = new URL(options.apiOrigin).origin;
+  discardPending(
+    options.profileRoot,
+    (_cwd, startedAt, sourceOrigin) =>
+      (sourceOrigin !== undefined && sourceOrigin !== origin) || Date.parse(startedAt) >= retryAt,
+  );
 }
 
 /** Only the private sender process executes this loop. Open journals belong to
@@ -36,28 +46,31 @@ export async function runSessionSender(sessionId: string, options: SenderOptions
         discardPending(options.profileRoot, options.enabled);
         return;
       }
+      const retryAt = telemetryRetryAt(options.profileRoot, options.apiOrigin);
+      if (Date.now() < retryAt) {
+        if (Number.isFinite(retryAt)) discardBefore(options, retryAt);
+        return;
+      }
       const finalPass = finished;
       wake = false;
-      const files = pendingFiles(directory, finalPass ? sessionId : undefined);
-      // A maximum of four requests share a bounded timeout. The final journal can be
-      // handed off while another batch is in flight, independently of the CLI process.
-      for (let i = 0; i < files.length; i += 4) {
-        const jobs = files.slice(i, i + 4).filter((file) => !failures.has(file));
-        await Promise.all(
-          jobs.map(async (file) => {
-            const wait = await deliver(file, options);
-            if (wait !== undefined) failures.set(file, wait);
-          }),
-        );
+      const files = pendingFiles(directory, finalPass ? sessionId : undefined, options.apiOrigin);
+      // Wait for each response so a 429 stops the next batch, even within one session.
+      for (const file of files) {
+        if (failures.has(file)) continue;
+        const result = await deliver(file, options);
+        if (result === 'rate_limited') return;
+        if (result !== undefined) failures.set(file, result);
       }
       if (finalPass) {
-        // Retry once within a bounded grace period. Longer Retry-After values leave
-        // the batch for a future invocation.
+        // Give transient transport failures one short retry in the detached child.
         const retry = [...failures].filter(([, wait]) => wait <= 1_000);
         if (retry.length) {
           await delay(Math.max(250, ...retry.map(([, wait]) => wait)));
-          if (options.enabled(options.cwd)) await Promise.all(retry.map(([file]) => deliver(file, options)));
-          else discardPending(options.profileRoot, options.enabled);
+          if (options.enabled(options.cwd)) {
+            for (const [file] of retry) {
+              if ((await deliver(file, options)) === 'rate_limited') return;
+            }
+          } else discardPending(options.profileRoot, options.enabled);
         }
         return;
       }
@@ -74,7 +87,7 @@ export async function runSessionSender(sessionId: string, options: SenderOptions
   }
 }
 
-async function deliver(file: string, options: SenderOptions): Promise<number | undefined> {
+async function deliver(file: string, options: SenderOptions): Promise<number | 'rate_limited' | undefined> {
   const claim = file.replace(/\.ready$/, '.busy');
   try {
     renameSync(file, claim);
@@ -83,10 +96,19 @@ async function deliver(file: string, options: SenderOptions): Promise<number | u
   } catch {
     return;
   }
-  let tryAgain: number | undefined;
+  let result: number | 'rate_limited' | undefined;
+  let startedAt = 0;
   try {
-    const batch = readBatch(claim, options.enabled);
-    if (!batch || Date.now() - Date.parse(batch.startedAt) > MAX_AGE) return;
+    const batch = readBatch(claim, options.enabled, options.apiOrigin);
+    if (!batch) return;
+    startedAt = Date.parse(batch.startedAt);
+    const retryAt = telemetryRetryAt(options.profileRoot, options.apiOrigin);
+    const now = Date.now();
+    if (now < retryAt) {
+      if (Number.isFinite(retryAt)) discardBefore(options, retryAt);
+      return 'rate_limited';
+    }
+    if (!Number.isFinite(startedAt) || startedAt < retryAt || now - startedAt > MAX_AGE) return;
     try {
       const response = await (options.fetch ?? fetch)(new URL('/v1/telemetry/sessions', options.apiOrigin), {
         method: 'POST',
@@ -96,22 +118,32 @@ async function deliver(file: string, options: SenderOptions): Promise<number | u
         signal: AbortSignal.timeout(3_000),
         body: JSON.stringify(batch),
       });
-      if (response.status === 429 || response.status === 408 || response.status >= 500) {
+      if (response.status === 429) {
+        result = 'rate_limited';
+        const until = recordTelemetryRateLimit(
+          options.profileRoot,
+          options.apiOrigin,
+          response.headers.get('retry-after'),
+        );
+        discardBefore(options, until);
+      } else if (response.status === 408 || response.status >= 500) {
         const raw = response.headers.get('retry-after');
-        const requested = raw && /^\d+$/.test(raw) ? Number(raw) * 1_000 : raw ? Date.parse(raw) - Date.now() : NaN;
-        tryAgain = Number.isFinite(requested) ? Math.min(MAX_AGE, Math.max(0, requested)) : 250;
-      } else if (response.status >= 200 && response.status < 300 && response.status !== 204) tryAgain = 250;
-      await response.body?.cancel();
+        const receivedAt = Date.now();
+        const deadline = parseRetryDeadline(raw, receivedAt);
+        result = deadline !== undefined ? Math.min(MAX_AGE, deadline - receivedAt) : 250;
+      } else if (response.status >= 200 && response.status < 300 && response.status !== 204) result = 250;
+      await response.body?.cancel().catch(() => {});
     } catch {
-      tryAgain = 250;
+      result ??= 250;
     }
   } catch {
     /* Malformed or expired journal. */
   } finally {
     try {
-      if (tryAgain === undefined) unlinkSync(claim);
+      if (typeof result !== 'number' || startedAt < telemetryRetryAt(options.profileRoot, options.apiOrigin))
+        unlinkSync(claim);
       else {
-        const nextAttempt = new Date(Date.now() + tryAgain);
+        const nextAttempt = new Date(Date.now() + result);
         utimesSync(claim, nextAttempt, nextAttempt);
         renameSync(claim, file);
       }
@@ -119,5 +151,5 @@ async function deliver(file: string, options: SenderOptions): Promise<number | u
       /* An opt-out can discard the queue during submission. */
     }
   }
-  return tryAgain;
+  return result;
 }

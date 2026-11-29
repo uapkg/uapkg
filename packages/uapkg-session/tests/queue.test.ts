@@ -1,10 +1,26 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vite-plus/test';
-import { BatchJournal, MAX_BATCH_BYTES, MAX_BATCH_EVENTS, pendingFiles, readBatch } from '../src/queue.ts';
-import type { SessionHeader } from '../src/types.ts';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import {
+  BatchJournal,
+  MAX_BATCH_BYTES,
+  MAX_BATCH_EVENTS,
+  MAX_SESSION_BYTES,
+  pendingFiles,
+  readBatch,
+} from '../src/queue.ts';
+import type { SessionEvent, SessionHeader } from '../src/types.ts';
 
 const directories: string[] = [];
 const fixture = () => {
@@ -29,13 +45,14 @@ const fixture = () => {
   return { directory, header, journal: new BatchJournal(directory, header, () => {}) };
 };
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 describe('session journals', () => {
   it('splits an invocation by complete UTF-8 envelope and retains all event IDs', () => {
     const { directory, journal, header } = fixture();
     const ids: string[] = [];
-    for (let i = 0; i < 1203; i++) {
+    for (let i = 0; i < 460; i++) {
       const eventId = randomUUID();
       ids.push(eventId);
       journal.append({
@@ -47,6 +64,7 @@ describe('session journals', () => {
         version: '1.0.0',
       });
     }
+    expect(pendingFiles(directory)).toEqual([]);
     journal.seal();
     const batches = pendingFiles(directory).map((file) => readBatch(file)!);
     expect(batches.length).toBeGreaterThan(1);
@@ -57,25 +75,187 @@ describe('session journals', () => {
     }
     expect(batches.flatMap((batch) => batch.events.map((e) => e.eventId)).sort()).toEqual(ids.sort());
   });
-  it('recovers only the ended session and keeps complete UTF-8 characters in an oversized stack', () => {
+  it('recovers the summary and UTF-8-safe critical crash after a hard exit', () => {
     const { directory, header, journal } = fixture();
-    journal.append({
+    const failure: SessionEvent = {
       eventId: randomUUID(),
       offsetMs: 3,
       type: 'crash',
       name: 'Error',
       message: 'exception',
       stack: '😀"'.repeat(50000),
-    });
+    };
+    journal.append(failure);
     expect(pendingFiles(directory, randomUUID())).toEqual([]);
     const [file] = pendingFiles(directory, header.sessionId);
     const body = readBatch(file!)!;
     expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThanOrEqual(MAX_BATCH_BYTES);
-    expect(body.events).toHaveLength(1);
-    const crash = body.events[0]!;
+    expect(body.events).toHaveLength(2);
+    expect(body.events[0]).toMatchObject({
+      type: 'session_size_reached',
+      eventCount: 1,
+      eventBytes: Buffer.byteLength(JSON.stringify(failure)),
+    });
+    const crash = body.events[1]!;
     if (crash.type !== 'crash') throw new Error('expected crash');
     expect(crash.truncated).toBe(true);
     expect(Buffer.from(crash.stack!).toString('utf8')).toBe(crash.stack);
     expect(readdirSync(directory)).toHaveLength(1);
+  });
+
+  it('retains ordinary batches at exactly 95 KiB and replaces them one byte above the cutoff', () => {
+    for (const extraByte of [0, 1]) {
+      const { directory, journal, header } = fixture();
+      const empty = Buffer.byteLength(JSON.stringify({ ...header, events: [] }));
+      let rawBytes = 0;
+      for (const size of [MAX_BATCH_BYTES, MAX_SESSION_BYTES - MAX_BATCH_BYTES + extraByte]) {
+        const event: SessionEvent = {
+          type: 'package.download',
+          package: 'a',
+          registryId: randomUUID(),
+          version: '1',
+          eventId: randomUUID(),
+          offsetMs: 1,
+        };
+        event.package += 'b'.repeat(size - empty - Buffer.byteLength(JSON.stringify(event)));
+        rawBytes += Buffer.byteLength(JSON.stringify(event));
+        journal.append(event);
+      }
+      expect(pendingFiles(directory)).toEqual([]);
+      journal.seal();
+      const batches = pendingFiles(directory).map((file) => readBatch(file)!);
+      if (!extraByte) {
+        expect(batches).toHaveLength(2);
+        expect(batches.reduce((sum, batch) => sum + Buffer.byteLength(JSON.stringify(batch)), 0)).toBe(
+          MAX_SESSION_BYTES,
+        );
+      } else {
+        expect(batches).toHaveLength(1);
+        expect(batches[0]!.events).toEqual([
+          expect.objectContaining({ type: 'session_size_reached', eventCount: 2, eventBytes: rawBytes }),
+        ]);
+      }
+    }
+  });
+
+  it('keeps bounded disk usage while counting every later event, including the fatal event', () => {
+    vi.spyOn(performance, 'now').mockReturnValue(0);
+    const { directory, journal, header } = fixture();
+    const event: SessionEvent = {
+      type: 'package.download',
+      package: 'inventory',
+      registryId: randomUUID(),
+      version: '1',
+      eventId: randomUUID(),
+      offsetMs: 7,
+    };
+    const count = 1500;
+    for (let i = 0; i < count; i++) journal.append(event);
+    expect(pendingFiles(directory, randomUUID())).toEqual([]);
+    const files = readdirSync(directory);
+    expect(files).toHaveLength(1);
+    expect(statSync(join(directory, files[0]!)).size).toBeLessThan(2048);
+    const snapshot = readBatch(join(directory, files[0]!))!.events[0]!;
+    expect(snapshot.type).toBe('session_size_reached');
+    if (snapshot.type === 'session_size_reached') expect(snapshot.eventCount).toBeLessThan(count);
+    const crash: SessionEvent = {
+      type: 'crash',
+      eventId: randomUUID(),
+      offsetMs: 99,
+      name: 'Error',
+      message: 'out of memory',
+      stack: 'trace',
+    };
+    journal.append(crash);
+    const [file] = pendingFiles(directory, header.sessionId);
+    expect(readBatch(file!)!.events).toEqual([
+      expect.objectContaining({
+        type: 'session_size_reached',
+        eventCount: count + 1,
+        eventBytes: count * Buffer.byteLength(JSON.stringify(event)) + Buffer.byteLength(JSON.stringify(crash)),
+      }),
+      crash,
+    ]);
+  });
+
+  it('flushes the final counters on graceful completion without rewriting the checkpoint for each event', () => {
+    vi.spyOn(performance, 'now').mockReturnValue(0);
+    const { directory, journal } = fixture();
+    const event: SessionEvent = {
+      type: 'package.download',
+      eventId: randomUUID(),
+      offsetMs: 1,
+      registryId: randomUUID(),
+      package: 'a'.repeat(400),
+      version: '1',
+    };
+    for (let i = 0; i < 250; i++) journal.append(event);
+    const file = join(directory, readdirSync(directory)[0]!);
+    const snapshot = readFileSync(file);
+    for (let i = 0; i < 250; i++) journal.append(event);
+    expect(readFileSync(file)).toEqual(snapshot);
+    journal.seal();
+    expect(readBatch(pendingFiles(directory)[0]!)!.events).toEqual([
+      expect.objectContaining({
+        type: 'session_size_reached',
+        eventCount: 500,
+        eventBytes: 500 * Buffer.byteLength(JSON.stringify(event)),
+      }),
+    ]);
+  });
+
+  it('discards superseded detail files if a kill interrupts the first summary checkpoint', () => {
+    const { directory, header, journal } = fixture();
+    const event: SessionEvent = {
+      type: 'package.download',
+      eventId: randomUUID(),
+      offsetMs: 1,
+      registryId: randomUUID(),
+      package: 'a'.repeat(35_000),
+      version: '1',
+    };
+    journal.append(event);
+    journal.append(event);
+    const files = readdirSync(directory);
+    expect(files).toHaveLength(2);
+    const active = join(directory, files[1]!);
+    renameSync(active, active.replace(/\.open$/, '.summary'));
+    expect(pendingFiles(directory, header.sessionId)).toEqual([]);
+    expect(readdirSync(directory)).toEqual([]);
+  });
+
+  it('caps deferred and eligible batches together without evicting a newer session, a live claim or another origin', () => {
+    const { directory, header } = fixture();
+    const now = Date.now();
+    const origin = 'https://registry.example';
+    function writeBatch(started: number, eligibility: number, apiOrigin = origin, state = 'ready') {
+      const sessionId = randomUUID();
+      const file = join(directory, sessionId + '.' + randomUUID() + '.' + state);
+      const saved = {
+        cwd: directory,
+        apiOrigin,
+        header: { ...header, sessionId, startedAt: new Date(started).toISOString() },
+      };
+      const event: SessionEvent = {
+        type: 'timing',
+        name: 'cli.startup',
+        eventId: randomUUID(),
+        offsetMs: 1,
+        durationMs: 1,
+      };
+      writeFileSync(file, JSON.stringify(saved) + '\n' + JSON.stringify(event) + '\n');
+      utimesSync(file, new Date(eligibility), new Date(eligibility));
+      return file;
+    }
+    const deferred = Array.from({ length: 36 }, (_, i) => writeBatch(now - 60_000 + i, now + 3_600_000));
+    const foreign = writeBatch(now - 80_000, now, 'https://other.example');
+    const inFlight = writeBatch(now - 90_000, now, origin, 'busy');
+    const fresh = writeBatch(now - 1000, now - 1000);
+    expect(pendingFiles(directory, undefined, origin)).toEqual([fresh]);
+    expect(
+      readdirSync(directory)
+        .map((name) => join(directory, name))
+        .sort(),
+    ).toEqual([...deferred.slice(5), fresh, foreign, inFlight].sort());
   });
 });

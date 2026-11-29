@@ -14,12 +14,14 @@ import type { SessionBatch, SessionEvent, SessionHeader } from '#session/types.t
 
 export const MAX_BATCH_BYTES = 65_536;
 export const MAX_BATCH_EVENTS = 1_000;
+export const MAX_SESSION_BYTES = 95 * 1024;
 const MAX_PENDING = 32;
+const SUMMARY_CHECKPOINT_MS = 1000;
 export const MAX_AGE = 24 * 60 * 60 * 1_000;
-const FILE_NAME = /^([0-9a-f-]{36})\.([0-9a-f-]{36})\.(open|ready|busy)$/;
+const FILE_NAME = /^([0-9a-f-]{36})\.([0-9a-f-]{36})\.(open|ready|busy|summary|tmp)$/;
 
 export function queueDirectory(profileRoot: string): string {
-  return join(profileRoot, 'telemetry', 'pending');
+  return join(profileRoot, 'sessions', 'pending');
 }
 
 function list(directory: string): string[] {
@@ -41,14 +43,20 @@ function discard(file: string): void {
 }
 
 /** With a policy, preserve every journal whose originating directory still permits delivery. */
-export function discardPending(profileRoot: string, enabled?: (cwd: string) => boolean): void {
+export function discardPending(
+  profileRoot: string,
+  keep?: (cwd: string, startedAt: string, apiOrigin?: string) => boolean,
+): void {
   const directory = queueDirectory(profileRoot);
   for (const name of list(directory)) {
     const file = join(directory, name);
-    if (enabled) {
+    if (keep) {
+      // An active collector publishes temporary snapshots atomically. Its final journal
+      // is checked again on delivery; abandoned temporary files expire with the queue.
+      if (name.endsWith('.tmp')) continue;
       try {
         const journal = readJournal(file);
-        if (journal && enabled(journal.cwd)) continue;
+        if (journal && keep(journal.cwd, journal.header.startedAt, journal.apiOrigin)) continue;
       } catch {
         /* Unknown provenance cannot authorize delivery. */
       }
@@ -57,34 +65,89 @@ export function discardPending(profileRoot: string, enabled?: (cwd: string) => b
   }
 }
 
-export function pendingFiles(directory: string, currentSession?: string): string[] {
-  const pending: { path: string; modified: number }[] = [];
+/** Called only by the foreground at completion or its own sender after IPC disconnect.
+ * A durable summary supersedes every private detail batch, even after a hard exit
+ * between publishing the summary snapshot and deleting an old detail file. */
+function publishSession(directory: string, sessionId: string): void {
+  const owned = list(directory).filter((name) => name.startsWith(sessionId + '.'));
+  const summary = owned.find((name) => name.endsWith('.summary'));
+  for (const name of owned) {
+    const file = join(directory, name);
+    if (name.endsWith('.tmp')) discard(file);
+    if (name.endsWith('.open')) {
+      if (summary) unlinkSync(file);
+      else renameSync(file, file.replace(/\.open$/, '.ready'));
+    }
+  }
+  if (summary) {
+    const file = join(directory, summary);
+    // A hard kill during the first checkpoint can leave the old detail file under
+    // this name. Only publish a completed marker snapshot.
+    let events: SessionEvent[] | undefined;
+    try {
+      events = readBatch(file)?.events;
+    } catch {
+      // A damaged snapshot also supersedes the details.
+    }
+    if (
+      events?.[0]?.type === 'session_size_reached' &&
+      (events.length === 1 || (events.length === 2 && events[1]?.type === 'crash'))
+    ) {
+      renameSync(file, file.replace(/\.summary$/, '.ready'));
+    } else discard(file);
+  }
+}
+
+export function pendingFiles(directory: string, currentSession?: string, apiOrigin?: string): string[] {
+  if (currentSession) {
+    try {
+      publishSession(directory, currentSession);
+    } catch {
+      // A concurrent opt-out can discard the session.
+    }
+  }
+  const pending: { path: string; started: number; modified: number }[] = [];
+  const now = Date.now();
   for (const name of list(directory)) {
     let file = join(directory, name);
     try {
       const stat = lstatSync(file);
-      const age = Date.now() - stat.mtimeMs;
-      if (age > MAX_AGE) {
+      const modified = stat.mtime.getTime();
+      const age = now - modified;
+      const ready = name.endsWith('.ready');
+      const busy = name.endsWith('.busy');
+      if (!ready && !busy && age <= MAX_AGE) continue;
+      // A sender that was killed while waiting for HTTP can leave a claim behind.
+      if (busy && age < 60_000) continue;
+      let journal: ReturnType<typeof readJournal>;
+      try {
+        journal = readJournal(file);
+      } catch (error) {
+        // A corrupt header cannot identify a session or authorize a delivery.
+        if (error instanceof SyntaxError) discard(file);
+        continue;
+      }
+      if (apiOrigin && journal?.apiOrigin && journal.apiOrigin !== apiOrigin) continue;
+      const started = Date.parse(journal?.header.startedAt ?? '');
+      if (!Number.isFinite(started) || age > MAX_AGE || now - started > MAX_AGE) {
         discard(file);
         continue;
       }
-      if (age < 0 && name.endsWith('.ready')) continue;
-      if (name.endsWith('.open') && !name.startsWith(currentSession + '.')) continue;
-      // A sender that was killed while waiting for HTTP can leave a claim behind.
-      if (name.endsWith('.busy') && age < 60_000) continue;
-      if (!name.endsWith('.ready')) {
-        const ready = file.replace(/\.(open|busy)$/, '.ready');
+      if (busy) {
+        const ready = file.replace(/\.busy$/, '.ready');
         renameSync(file, ready);
         file = ready;
       }
-      pending.push({ path: file, modified: stat.mtimeMs });
+      pending.push({ path: file, started, modified });
     } catch {
       /* Race with another sender. */
     }
   }
-  pending.sort((a, b) => a.modified - b.modified);
+  // Deferred and eligible batches share the same cap. A Retry-After updates the
+  // file's mtime, so use the invocation's original start to decide which to evict.
+  pending.sort((a, b) => a.started - b.started || a.modified - b.modified);
   for (const old of pending.splice(0, Math.max(0, pending.length - MAX_PENDING))) discard(old.path);
-  return pending.map((entry) => entry.path);
+  return pending.filter((entry) => entry.modified <= now).map((entry) => entry.path);
 }
 
 function shrinkCrash(event: SessionEvent, available: number): string | undefined {
@@ -111,55 +174,124 @@ function shrinkCrash(event: SessionEvent, available: number): string | undefined
   return Buffer.byteLength(json) <= available ? json : undefined;
 }
 
-/** An append-only local journal lets the detached sender recover events after a hard exit.
- * A completed batch is published by atomic rename. The foreground never waits for HTTP. */
+/** Keep ordinary batches private until the invocation ends. Once their estimated
+ * JSON bodies exceed the session allowance, retain only counts and a critical crash. */
 export class BatchJournal {
   private active?: string;
-  private bytes = 0;
-  private count = 0;
+  private batchBytes = 0;
+  private batchCount = 0;
+  private sessionBytes = 0;
+  private eventBytes = 0;
+  private eventCount = 0;
+  private summary?: { path: string; eventId: string; offsetMs: number; nextCheckpoint: number; savedCount: number };
+  private crash?: string;
   constructor(
     private readonly directory: string,
     private readonly header: SessionHeader,
     private readonly wake: () => void,
     private readonly cwd = process.cwd(),
+    private readonly apiOrigin?: string,
   ) {}
 
   append(event: SessionEvent): void {
+    const original = JSON.stringify(event);
+    const originalBytes = Buffer.byteLength(original);
+    this.eventCount++;
+    this.eventBytes += originalBytes;
+    if (this.summary) {
+      if (event.type === 'crash') this.crash = original;
+      // Normal completion and a captured crash flush exact counts. A killed process
+      // can recover the last snapshot without foreground disk I/O on every event.
+      if (event.type === 'crash' || performance.now() >= this.summary.nextCheckpoint) this.checkpointSummary();
+      return;
+    }
     const emptyBytes = Buffer.byteLength(JSON.stringify({ ...this.header, events: [] }));
-    let json = JSON.stringify(event);
-    if (Buffer.byteLength(json) > MAX_BATCH_BYTES - emptyBytes) {
-      const smaller = shrinkCrash(event, MAX_BATCH_BYTES - emptyBytes);
-      if (!smaller) return;
-      json = smaller;
+    if (event.type === 'crash') {
+      this.crash =
+        originalBytes <= MAX_BATCH_BYTES - emptyBytes ? original : shrinkCrash(event, MAX_BATCH_BYTES - emptyBytes);
     }
-    const size = Buffer.byteLength(json);
-    if (this.count && (this.bytes + 1 + size > MAX_BATCH_BYTES || this.count === MAX_BATCH_EVENTS)) this.seal();
-    if (!this.active) {
-      mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-      this.active = join(this.directory, this.header.sessionId + '.' + randomUUID() + '.open');
-      // The local journal carries the policy location separately from the wire envelope.
-      writeFileSync(this.active, JSON.stringify({ cwd: this.cwd, header: this.header }) + '\n', {
-        flag: 'wx',
-        mode: 0o600,
-      });
-      this.bytes = emptyBytes;
+    const newBatch =
+      !this.active || this.batchCount === MAX_BATCH_EVENTS || this.batchBytes + 1 + originalBytes > MAX_BATCH_BYTES;
+    this.sessionBytes += originalBytes + (newBatch ? emptyBytes : 1);
+    if (this.sessionBytes > MAX_SESSION_BYTES) {
+      const path = this.active ? this.active.replace(/\.open$/, '.summary') : this.newPath('summary');
+      this.summary = { path, eventId: randomUUID(), offsetMs: event.offsetMs, nextCheckpoint: 0, savedCount: 0 };
+      try {
+        // Establish the discard decision before replacing the details with the marker.
+        if (this.active) renameSync(this.active, path);
+        this.checkpointSummary();
+      } finally {
+        for (const name of list(this.directory)) {
+          if (name.startsWith(this.header.sessionId + '.') && name.endsWith('.open'))
+            discard(join(this.directory, name));
+        }
+        this.active = undefined;
+      }
+      return;
     }
-    appendFileSync(this.active, json + '\n');
-    this.bytes += size + (this.count ? 1 : 0);
-    this.count++;
-    if (this.bytes === MAX_BATCH_BYTES || this.count === MAX_BATCH_EVENTS) this.seal();
+    const json =
+      originalBytes <= MAX_BATCH_BYTES - emptyBytes ? original : event.type === 'crash' ? this.crash : undefined;
+    if (json === undefined) return;
+    if (newBatch) {
+      this.active = this.newPath('open');
+      writeFileSync(this.active, this.journalHeader(), { flag: 'wx', mode: 0o600 });
+      this.batchCount = 0;
+      this.batchBytes = emptyBytes;
+    }
+    appendFileSync(this.active!, json + '\n');
+    this.batchBytes += Buffer.byteLength(json) + (this.batchCount ? 1 : 0);
+    this.batchCount++;
+  }
+
+  private newPath(extension: string): string {
+    mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+    return join(this.directory, this.header.sessionId + '.' + randomUUID() + '.' + extension);
+  }
+
+  private journalHeader(): string {
+    return JSON.stringify({ cwd: this.cwd, apiOrigin: this.apiOrigin, header: this.header }) + '\n';
+  }
+
+  private checkpointSummary(): void {
+    const summary = this.summary!;
+    summary.nextCheckpoint = performance.now() + SUMMARY_CHECKPOINT_MS;
+    if (summary.savedCount === this.eventCount) return;
+    const { path, eventId, offsetMs } = summary;
+    const marker = JSON.stringify({
+      type: 'session_size_reached',
+      eventId,
+      offsetMs,
+      eventCount: this.eventCount,
+      eventBytes: this.eventBytes,
+    });
+    const emptyBytes = Buffer.byteLength(JSON.stringify({ ...this.header, events: [] }));
+    const available = MAX_BATCH_BYTES - emptyBytes - Buffer.byteLength(marker) - 1;
+    if (this.crash && Buffer.byteLength(this.crash) > available)
+      this.crash = shrinkCrash(JSON.parse(this.crash), available);
+    const tmp = path.replace(/\.summary$/, '.tmp');
+    writeFileSync(tmp, this.journalHeader() + marker + '\n' + (this.crash ? this.crash + '\n' : ''), { mode: 0o600 });
+    renameSync(tmp, path);
+    summary.savedCount = this.eventCount;
   }
 
   seal(): void {
-    if (!this.active) return;
-    renameSync(this.active, this.active.replace(/\.open$/, '.ready'));
+    if (!this.active && !this.summary) return;
+    if (this.summary) this.checkpointSummary();
+    publishSession(this.directory, this.header.sessionId);
     this.active = undefined;
-    this.count = 0;
     this.wake();
+  }
+
+  discard(): void {
+    for (const name of list(this.directory)) {
+      if (name.startsWith(this.header.sessionId + '.')) discard(join(this.directory, name));
+    }
   }
 }
 
-function readJournal(file: string): { cwd: string; header: SessionHeader; lines: string[] } | undefined {
+function readJournal(
+  file: string,
+): { cwd: string; apiOrigin?: string; header: SessionHeader; lines: string[] } | undefined {
   // Allow local path metadata in addition to the bounded wire payload.
   if (lstatSync(file).size > MAX_BATCH_BYTES + MAX_BATCH_EVENTS + 128 * 1024) return undefined;
   const lines = readFileSync(file, 'utf8').split('\n');
@@ -167,12 +299,21 @@ function readJournal(file: string): { cwd: string; header: SessionHeader; lines:
   if (typeof saved?.cwd !== 'string' || !isAbsolute(saved.cwd) || saved.header?.schemaVersion !== 1) return undefined;
   // An abruptly interrupted append may leave an incomplete final line.
   lines.pop();
-  return { cwd: saved.cwd, header: saved.header, lines };
+  return { cwd: saved.cwd, apiOrigin: saved.apiOrigin, header: saved.header, lines };
 }
 
-export function readBatch(file: string, enabled?: (cwd: string) => boolean): SessionBatch | undefined {
+export function readBatch(
+  file: string,
+  enabled?: (cwd: string) => boolean,
+  apiOrigin?: string,
+): SessionBatch | undefined {
   const journal = readJournal(file);
-  if (!journal || (enabled && !enabled(journal.cwd))) return undefined;
+  if (
+    !journal ||
+    (enabled && !enabled(journal.cwd)) ||
+    (apiOrigin && journal.apiOrigin && apiOrigin !== journal.apiOrigin)
+  )
+    return undefined;
   const { header, lines } = journal;
   if (lines.length === 0 || lines.length > MAX_BATCH_EVENTS) return undefined;
   const body = { ...header, events: lines.map((line) => JSON.parse(line) as SessionEvent) };

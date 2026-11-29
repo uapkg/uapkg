@@ -147,14 +147,14 @@ test('captures unexpected exceptions and partial hard exits independently from o
   assert.match(final.diagnosticCode, /^[A-Z_]+$/);
 });
 
-test('either opt-out suppresses requests and cleanup retires any pending work', async (t) => {
+test('either opt-out suppresses requests and global opt-out discards pending batches', async (t) => {
   const h = await harness(t, (res) => res.writeHead(204).end());
   assert.equal((await h.run(['--version'], { UAPKG_NO_TELEMETRY: '1' })).code, 0);
   assert.equal((await h.run(['config', 'set', 'telemetry', 'false', '--global'])).code, 0);
   // The generated build selects one of these two roots; enforce only the active global setting.
   const profile = (await readdir(h.home)).find((name) => name === '.uapkg-development' || name === '.uapkg');
   assert.ok(profile);
-  const queue = join(h.home, profile, 'telemetry', 'pending');
+  const queue = join(h.home, profile, 'sessions', 'pending');
   await mkdir(queue, { recursive: true });
   await writeFile(
     join(queue, '00000000-0000-4000-8000-000000000000.11111111-1111-4111-8111-111111111111.ready'),
@@ -230,7 +230,7 @@ test('a detached sender rechecks the originating project before retrying a lost 
 
 test('a project opt-out preserves queued work from a sibling project', async (t) => {
   const h = await harness(t, (response, count) => {
-    if (count <= 2) response.writeHead(429, { 'Retry-After': '600' }).end();
+    if (count <= 2) response.writeHead(503, { 'Retry-After': '600' }).end();
     else response.writeHead(204).end();
   });
   const a = await h.project('project-a');
@@ -244,7 +244,7 @@ test('a project opt-out preserves queued work from a sibling project', async (t)
   assert.equal((await h.run(['config', 'set', 'telemetry', 'false', '--local'], {}, a)).code, 0);
   const profile = (await readdir(h.home)).find((name) => name === '.uapkg-development' || name === '.uapkg');
   assert.ok(profile);
-  const queue = join(h.home, profile, 'telemetry', 'pending');
+  const queue = join(h.home, profile, 'sessions', 'pending');
   const ready = (await readdir(queue)).filter((name) => name.endsWith('.ready'));
   assert.ok(ready.some((name) => name.startsWith(h.uploads[1].body.sessionId)));
   // Advance the retry eligibility timestamps without a ten-minute sleep.
@@ -259,4 +259,83 @@ test('a project opt-out preserves queued work from a sibling project', async (t)
   await h.waitForSender(current.body.sessionId);
   assert.equal(h.uploads.length, 4);
   assert.ok(h.uploads.every((upload) => !JSON.stringify(upload.body).includes('project-')));
+});
+
+test('a monthly 429 purges older retries and suppresses the sender across projects', async (t) => {
+  const h = await harness(t, (response, count) => {
+    if (count === 1) response.writeHead(503, { 'Retry-After': '600' }).end();
+    else response.writeHead(429, { 'Retry-After': String(30 * 86400) }).end();
+  });
+  const a = await h.project('a');
+  const b = await h.project('b');
+  for (const [i, project] of [a, b].entries()) {
+    const result = await h.run(['--version'], {}, project);
+    assert.equal(result.code, 0, result.stderr);
+    await h.waitFor(i + 1);
+    await h.waitForSender(h.uploads[i].body.sessionId);
+  }
+  const profile = (await readdir(h.home)).find((name) => name === '.uapkg-development' || name === '.uapkg');
+  assert.ok(profile);
+  const sessions = join(h.home, profile, 'sessions');
+  const queue = join(sessions, 'pending');
+  assert.deepEqual(await readdir(queue), []);
+  const origins = await readdir(join(sessions, 'cooldown'));
+  assert.equal(origins.length, 1);
+  assert.equal((await readdir(join(sessions, 'cooldown', origins[0]))).length, 1);
+  await assert.rejects(readdir(join(h.home, profile, 'telemetry')), { code: 'ENOENT' });
+  for (const project of [a, b]) {
+    const result = await h.run(['--version'], {}, project);
+    assert.equal(result.code, 0, result.stderr);
+  }
+  assert.equal(h.uploads.length, 2);
+  assert.deepEqual(await readdir(queue), []);
+  assert.equal((await readdir(join(h.home, 'completed-senders'))).length, 2);
+});
+
+test('after Retry-After expires the next command sends only its own session', async (t) => {
+  const h = await harness(t, (response, count) => {
+    if (count === 1) response.writeHead(429, { 'Retry-After': '1' }).end();
+    else response.writeHead(204).end();
+  });
+  assert.equal((await h.run(['--version'])).code, 0);
+  await h.waitFor(1);
+  await h.waitForSender(h.uploads[0].body.sessionId);
+  await delay(1_050);
+  assert.equal((await h.run(['--version'])).code, 0);
+  await h.waitFor(2);
+  await h.waitForSender(h.uploads[1].body.sessionId);
+  assert.notEqual(h.uploads[0].body.sessionId, h.uploads[1].body.sessionId);
+  assert.equal(h.uploads.length, 2);
+});
+
+test('a 429 on the first batch drops the unsent remainder of that session', async (t) => {
+  const h = await harness(t, (response) => response.writeHead(429, { 'Retry-After': '600' }).end());
+  assert.equal((await h.run([], { UAPKG_TEST_SESSION_WORKLOAD: 'split' })).code, 0);
+  await h.waitFor(1);
+  await h.waitForSender(h.uploads[0].body.sessionId);
+  assert.equal(h.uploads.length, 1);
+  assert.ok(h.uploads[0].body.events.length < 601);
+  assert.ok(h.uploads[0].body.events.every((event) => event.type !== 'session_size_reached'));
+});
+
+test('oversized sessions send a single summary with their final counts and preserve a crash', async (t) => {
+  const h = await harness(t, (response) => response.writeHead(204).end());
+  for (const [i, workload] of ['summary', 'summary-crash'].entries()) {
+    const result = await h.run([], { UAPKG_TEST_SESSION_WORKLOAD: workload });
+    assert.equal(result.code, 0, result.stderr);
+    await h.waitFor(i + 1);
+    const { body } = h.uploads[i];
+    await h.waitForSender(body.sessionId);
+    assert.equal(h.uploads.length, i + 1);
+    const summary = body.events.find((e) => e.type === 'session_size_reached');
+    assert.equal(summary?.eventCount, 1801);
+    assert.ok(summary.eventBytes > 95 * 1024);
+    assert.equal(body.events.length, i + 1);
+    if (workload === 'summary-crash') {
+      assert.match(
+        body.events.find((event) => event.type === 'crash')?.stack ?? '',
+        /Synthetic oversized session crash/,
+      );
+    }
+  }
 });

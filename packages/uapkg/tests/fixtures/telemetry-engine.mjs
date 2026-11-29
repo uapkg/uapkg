@@ -38,7 +38,48 @@ if (process.env.UAPKG_TEST_INTERRUPT_OUTPUT && process.argv[2] !== '--internal-s
     return write(...args);
   };
 }
-await import('../../dist/cli.js');
+const workload = process.env.UAPKG_TEST_SESSION_WORKLOAD;
+if (workload) {
+  // Drive the released library entry points with more events than a version command produces.
+  if (!['split', 'summary', 'summary-crash'].includes(workload)) throw new Error('Unknown test workload');
+  const { resolveActiveUapkgProfileRoot } = await import('@uapkg/common');
+  const { createClientInvocation } = await import('@uapkg/client');
+  const { runSessionSender, startSession } = await import('@uapkg/session');
+  const profileRoot = resolveActiveUapkgProfileRoot();
+  const apiOrigin = 'https://api.uapkg.dev';
+  const enabled = () => true;
+  if (process.argv[2] === '--internal-session-sender') {
+    await runSessionSender(process.argv[3], {
+      profileRoot,
+      apiOrigin,
+      cwd: process.env.UAPKG_INTERNAL_SESSION_CWD,
+      enabled,
+    });
+  } else {
+    const client = await createClientInvocation({
+      command: 'install',
+      cliVersion: '1.8.0',
+      distributionChannel: 'npm',
+      profileRoot,
+    });
+    const session = startSession(client, {
+      profileRoot,
+      apiOrigin,
+      executable: process.execPath,
+      engineArgs: [process.argv[1]],
+      enabled,
+    });
+    const count = workload === 'split' ? 600 : 1800;
+    for (let i = 0; i < count; i++) session.timing('dependencies.resolve', i);
+    if (workload === 'summary-crash') {
+      const error = new Error('Synthetic oversized session crash');
+      error.name = 'LongErrorName'.repeat(12);
+      session.crash(error);
+    } else session.complete(0);
+  }
+} else {
+  await import('../../dist/cli.js');
+}
 if (process.argv[2] === '--internal-session-sender' && process.env.UAPKG_TEST_SENDER_MARKERS) {
   const { writeFile } = await import('node:fs/promises');
   const { join } = await import('node:path');

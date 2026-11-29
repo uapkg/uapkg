@@ -15,6 +15,7 @@ export type PackageEvent =
 export type TimingName = 'cli.startup' | 'dependencies.resolve';
 export type EventData =
   | PackageEvent
+  | { type: 'session_size_reached'; eventCount: number; eventBytes: number }
   | { type: 'timing'; name: TimingName; durationMs: number }
   | {
       type: 'command.completed';

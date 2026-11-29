@@ -30,10 +30,11 @@ export function startSession(
   client: ClientInvocation,
   options: {
     profileRoot: string;
+    apiOrigin?: string;
     cwd?: string;
     executable: string;
     engineArgs: string[];
-    enabled: (cwd: string) => boolean;
+    enabled: (cwd: string, refresh?: boolean) => boolean;
   },
 ): Recorder {
   const cwd = options.cwd ?? process.cwd();
@@ -56,14 +57,14 @@ export function startSession(
       }
   };
   const header = { schemaVersion: 1 as const, ...client, startedAt: new Date(performance.timeOrigin).toISOString() };
-  const journal = new BatchJournal(queueDirectory(options.profileRoot), header, wake, cwd);
+  const journal = new BatchJournal(queueDirectory(options.profileRoot), header, wake, cwd, options.apiOrigin);
   let done = false;
   let firstCode: string | undefined;
   const remember = (event: EventData) => {
     if (done) return;
     try {
       if (!options.enabled(cwd)) {
-        finish();
+        finish(false);
         return;
       }
       journal.append({ ...event, eventId: randomUUID(), offsetMs: Math.max(0, Math.round(performance.now())) });
@@ -71,10 +72,12 @@ export function startSession(
       /* A read-only/full filesystem has no bearing on command behavior. */
     }
   };
-  const finish = () => {
+  const finish = (publish = true) => {
+    if (done) return;
     done = true;
     try {
-      journal.seal();
+      if (publish && options.enabled(cwd, true)) journal.seal();
+      else journal.discard();
     } catch {
       /* The worker also sees any surviving open journal. */
     }
@@ -110,7 +113,8 @@ export function startSession(
       try {
         remember({
           type: 'crash',
-          name: error instanceof Error ? error.name : 'Error',
+          name:
+            error instanceof Error && typeof error.name === 'string' ? error.name.slice(0, 128) || 'Error' : 'Error',
           message: error instanceof Error ? error.message : String(error),
           ...(error instanceof Error && error.stack ? { stack: error.stack } : {}),
         });
