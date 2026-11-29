@@ -10,6 +10,7 @@ import { getValueByPath } from '#config/schema/pathSchema.ts';
 import { ConfigSemanticValidator } from '#config/core/ConfigSemanticValidator.ts';
 import { isValidatedConfigPath, projectValidatedLayers } from '#config/core/ValidatedConfigProjection.ts';
 import { isRecordValue } from '#config/schema/runtime/ConfigSchemaIntrospection.ts';
+import { telemetrySetting } from '#config/files/TelemetryConfig.ts';
 
 export class ConfigResolver {
   constructor(
@@ -22,7 +23,7 @@ export class ConfigResolver {
     const merged = this.merger.mergeLayers(projected.layers);
     const semanticDiagnostics = this.semanticValidator.validate(merged.value);
     return {
-      value: merged.value,
+      value: { ...merged.value, telemetry: telemetrySetting(layers).value },
       diagnostics: [...projected.diagnostics, ...merged.diagnostics, ...semanticDiagnostics],
     };
   }
@@ -36,6 +37,7 @@ export class ConfigResolver {
   }
 
   getWithOrigin(layers: ConfigLayer[], pathToProperty: string): ConfigValueWithOrigin {
+    if (pathToProperty === 'telemetry') return telemetrySetting(layers);
     let value: unknown = null;
     let source: ConfigLayer['source'] = 'default';
     let file: string | undefined;
@@ -71,6 +73,21 @@ export class ConfigResolver {
   }
 
   trace(layers: ConfigLayer[], pathToProperty: string): ConfigTraceEntry[] {
+    if (pathToProperty === 'telemetry') {
+      const winner = telemetrySetting(layers);
+      const trace: ConfigTraceEntry[] = layers.map((layer) => ({
+        source: layer.source,
+        file: layer.file,
+        value: layer.values.telemetry ?? null,
+        ...(typeof layer.values.telemetry === 'boolean'
+          ? ({
+              status: layer.file === winner.file && layer.source === winner.source ? 'accepted' : 'ignored',
+            } as const)
+          : {}),
+      }));
+      if (winner.source === 'environment') trace.push({ ...winner, status: 'accepted' });
+      return trace;
+    }
     const projection = isValidatedConfigPath(pathToProperty) ? projectValidatedLayers(layers) : null;
     return layers.map((layer, index) => {
       const decisions = projection?.decisions[index];

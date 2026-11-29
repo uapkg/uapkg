@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { addFirstPartyHeaders } from '#cli/control-plane/InvocationClient.ts';
 import * as oauth from 'oauth4webapi';
 import { z } from 'zod';
 import { parseRetryAfter } from '#cli/control-plane/RetryAfter.ts';
@@ -307,6 +308,7 @@ export class ControlPlaneClient {
   ): Promise<unknown> {
     const url = new URL(path, this.apiBaseUrl);
     const headers = new Headers(init.headers);
+    addFirstPartyHeaders(url, headers);
     let response: Response;
 
     if (credential.kind === 'dpop') {

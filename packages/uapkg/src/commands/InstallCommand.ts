@@ -37,13 +37,17 @@ export class InstallCommand implements Command {
         ...(this.options.dryRun ? ['--dry-run'] : []),
         ...(this.options.outputFormat === 'json' ? ['--json'] : []),
       ]);
-    const installResult = await pm.installWithReport({
-      ...this.options.resolution,
-      frozen: this.options.frozen,
-      ignoreReleaseAge: this.options.ignoreReleaseAge === true,
-      nowMs: this.options.resolution?.nowMs ?? Date.now(),
-      overrideCommand,
-    });
+    const resolvePackages = () =>
+      pm.installWithReport({
+        ...this.options.resolution,
+        frozen: this.options.frozen,
+        ignoreReleaseAge: this.options.ignoreReleaseAge === true,
+        nowMs: this.options.resolution?.nowMs ?? Date.now(),
+        overrideCommand,
+      });
+    const installResult = this.root.session
+      ? await this.root.session.measure('dependencies.resolve', resolvePackages)
+      : await resolvePackages();
     if (!installResult.ok) return this.fail([...commandDiagnostics, ...installResult.diagnostics]);
     commandDiagnostics.push(...installResult.diagnostics);
     const { manifest, lockfile, previousLockfile, heldBack, minimumReleaseAge } = installResult.value;

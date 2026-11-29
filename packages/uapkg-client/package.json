@@ -1,0 +1,43 @@
+{
+  "name": "@uapkg/client",
+  "version": "1.7.6",
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/uapkg/uapkg.git",
+    "directory": "packages/uapkg-client"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "vp pack",
+    "prepack": "vp run build",
+    "build:watch": "vp pack --watch"
+  },
+  "dependencies": {
+    "@uapkg/common": "workspace:^",
+    "is-ci": "4.1.0"
+  },
+  "optionalDependencies": {
+    "@mongodb-js/native-machine-id": "1.0.6"
+  },
+  "imports": {
+    "#client/*.ts": {
+      "uapkg-source": "./src/*.ts",
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    }
+  }
+}

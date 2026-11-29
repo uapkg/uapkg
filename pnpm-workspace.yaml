@@ -3,6 +3,7 @@ packages:
   - launcher
 
 allowBuilds:
+  '@mongodb-js/native-machine-id': true
   esbuild: true
 
 pmOnFail: error

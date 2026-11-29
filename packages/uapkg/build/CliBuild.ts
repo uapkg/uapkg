@@ -90,7 +90,7 @@ import { UAPKG_BUILD_METADATA } from './build/BuildMetadata.js';
 process.env[INTERNAL_BUILD_MODE_ENV] = UAPKG_BUILD_METADATA.mode;
 process.env[INTERNAL_PROFILE_HOME_ENV] = resolveUapkgProfileRoot(UAPKG_BUILD_METADATA.mode);
 
-if (UAPKG_BUILD_METADATA.mode === 'development') {
+if (UAPKG_BUILD_METADATA.mode === 'development' && process.argv[2] !== '--internal-session-sender') {
   const colorDisabled =
     Object.hasOwn(process.env, 'NO_COLOR') || process.env.FORCE_COLOR === '0';
   const supportsColor =

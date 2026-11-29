@@ -1,4 +1,5 @@
 import type { Diagnostic } from '@uapkg/diagnostics';
+import { recordDiagnosticCode } from '#cli/control-plane/InvocationClient.ts';
 import { DiagnosticDeduplicator } from '#cli/reporting/DiagnosticDeduplicator.ts';
 import type { DiagnosticRenderer } from '#cli/reporting/DiagnosticRenderer.ts';
 import { InkDiagnosticRenderer } from '#cli/reporting/InkDiagnosticRenderer.ts';
@@ -23,6 +24,7 @@ export class DiagnosticReporter {
   ) {}
 
   public reportAll(diagnostics: readonly Diagnostic[]): void {
+    recordDiagnosticCode(diagnostics);
     if (diagnostics.length === 0) return;
     const deduped = this.deduplicator.filter(diagnostics);
     if (deduped.length === 0) return;

@@ -1,11 +1,13 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { normalizeUrl } from '@uapkg/common';
+import { officialRegistryUrl } from '@uapkg/config';
 import type { AssetHash, InstallPath, PackageName, PackageVersion, RegistryName } from '@uapkg/common-schema';
 import { DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
 import type { Lockfile } from '@uapkg/package-manifest-schema';
 import { getRegistryRepoPath, type RegistryCore } from '@uapkg/registry-core';
-import { RegistryMetaSchema, type RegistryType, type RegistryVersion } from '@uapkg/registry-schema';
+import { type RegistryMeta, RegistryMetaSchema, type RegistryType, type RegistryVersion } from '@uapkg/registry-schema';
 import type { InstallAction, InstallPlan, InstallSummary } from '#installer/contracts/InstallerTypes.ts';
 import type { DiskStateEntry } from '#installer/core/DiskStateInspector.ts';
 
@@ -23,6 +25,12 @@ import type { DiskStateEntry } from '#installer/core/DiskStateInspector.ts';
  * actions. Pure with respect to disk (planner only reads registry metadata).
  */
 export class InstallPlanner {
+  private readonly publicRegistryIds = new WeakMap<RegistryVersion, string>();
+
+  publicRegistryId(action: InstallAction): string | undefined {
+    return action.registryEntry && this.publicRegistryIds.get(action.registryEntry);
+  }
+
   constructor(private readonly registryCore: RegistryCore) {}
 
   async plan(
@@ -165,12 +173,13 @@ export class InstallPlanner {
       );
       return bag.toFailure();
     }
-    const registryType = await this.readRegistryType(locked.registry, registryResult.value.shortId);
-    if (!registryType.ok) {
-      bag.mergeArray(registryType.diagnostics);
+    const registry = await this.readRegistryMetadata(locked.registry, registryResult.value.shortId);
+    if (!registry.ok) {
+      bag.mergeArray(registry.diagnostics);
       return bag.toFailure();
     }
-    if (registryType.value === 'public' && versionEntry.gitTree === undefined) {
+    const { registryType, id } = registry.value;
+    if (registryType === 'public' && versionEntry.gitTree === undefined) {
       bag.addError(
         'INSTALL_PUBLIC_REGISTRY_GITTREE_REQUIRED',
         `Public registry version "${name}@${locked.version}" does not include the required gitTree.`,
@@ -178,11 +187,21 @@ export class InstallPlanner {
       );
       return bag.toFailure();
     }
+    const url = registryResult.value.descriptor?.url;
+    if (
+      registryType === 'public' &&
+      !versionEntry.private &&
+      url &&
+      /^(https:\/\/|ssh:\/\/|git@)/i.test(url) &&
+      normalizeUrl(url) === officialRegistryUrl()
+    ) {
+      this.publicRegistryIds.set(versionEntry, id);
+    }
     return ok({
       downloadUrl: versionEntry.releaseFiles.package.url,
       sizeBytes: versionEntry.releaseFiles.package.integrity.size,
       registryEntry: versionEntry,
-      registryType: registryType.value,
+      registryType,
     });
   }
 
@@ -191,7 +210,10 @@ export class InstallPlanner {
    * Missing, invalid, or unsupported metadata fails closed because package
    * validation cannot safely choose public or private policy without it.
    */
-  private async readRegistryType(registry: RegistryName, shortId: string): Promise<Result<RegistryType>> {
+  private async readRegistryMetadata(
+    registry: RegistryName,
+    shortId: string,
+  ): Promise<Result<RegistryMeta['registry']>> {
     function invalidRegistryMetaResult(issues: readonly string[]): Result<never> {
       const bag = new DiagnosticBag();
       bag.addError(
@@ -212,7 +234,7 @@ export class InstallPlanner {
       if (!parsed.success) {
         return invalidRegistryMetaResult(parsed.error.issues.map((issue) => issue.message));
       }
-      return ok(parsed.data.registry.registryType);
+      return ok(parsed.data.registry);
     } catch (error) {
       return invalidRegistryMetaResult([error instanceof Error ? error.message : String(error)]);
     }

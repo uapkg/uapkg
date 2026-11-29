@@ -16,6 +16,8 @@
     "verbatimModuleSyntax": true,
     "types": ["node"],
     "paths": {
+      "@uapkg/client": ["./packages/uapkg-client/src/index.ts"],
+      "@uapkg/session": ["./packages/uapkg-session/src/index.ts"],
       "@uapkg/config": ["./packages/uapkg-config/src/index.ts"],
       "@uapkg/config/slim-schema": ["./packages/uapkg-config/src/slim-schema.ts"],
       "@uapkg/log": ["./packages/uapkg-log/src/index.ts"],

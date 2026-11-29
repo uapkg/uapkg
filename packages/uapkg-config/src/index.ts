@@ -47,3 +47,5 @@ export {
 } from '#config/schema/pathSchema.ts';
 export { parseConfigCliValue } from '#config/schema/runtime/ConfigSchemaRuntimeProvider.ts';
 export { ConfigInstance, createConfig };
+export { isTelemetryEnabled } from '#config/files/TelemetryConfig.ts';
+export { officialRegistryUrl } from '#config/schema/configSchema.ts';

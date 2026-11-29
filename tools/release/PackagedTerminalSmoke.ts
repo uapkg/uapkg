@@ -13,7 +13,12 @@ export function smokePackagedTerminal(engineRoot: string, launcher: string): voi
     harness ? ['--test-threads=1'] : ['test', '--locked', '--', '--test-threads=1'],
     {
       cwd: path.resolve(import.meta.dirname, 'terminal-smoke'),
-      env: { ...process.env, UAPKG_TEST_ENGINE: path.resolve(engineRoot), UAPKG_TEST_LAUNCHER: path.resolve(launcher) },
+      env: {
+        ...process.env,
+        UAPKG_NO_TELEMETRY: '1',
+        UAPKG_TEST_ENGINE: path.resolve(engineRoot),
+        UAPKG_TEST_LAUNCHER: path.resolve(launcher),
+      },
       stdio: 'inherit',
       timeout: 300_000,
       windowsHide: true,

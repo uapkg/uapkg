@@ -5,6 +5,10 @@ import { z } from 'zod';
 const DEVELOPMENT_REGISTRY_URL = 'https://github.com/uapkg/registry-dev-tmp';
 const PRODUCTION_REGISTRY_URL = 'https://github.com/uapkg/registry';
 
+export function officialRegistryUrl(): string {
+  return resolveUapkgBuildMode() === 'development' ? DEVELOPMENT_REGISTRY_URL : PRODUCTION_REGISTRY_URL;
+}
+
 // Accepted lifecycle policy values. The `prompt` value is intentionally
 // omitted — uapkg commands must remain non-interactive.
 const lifecyclePolicySchema = z.enum(['allow', 'deny']);
@@ -89,6 +93,7 @@ const partialRegistryConfigSchema = z
 
 export const configSchema = z
   .object({
+    telemetry: z.boolean(),
     registry: z.string().min(1),
     registries: z.record(z.string(), registryConfigSchema),
     launcher: launcherConfigSchema,
@@ -141,6 +146,7 @@ export const configSchema = z
 
 export const partialConfigSchema = z
   .object({
+    telemetry: z.boolean().optional(),
     registry: z.string().min(1).optional(),
     registries: z.record(z.string(), partialRegistryConfigSchema).optional(),
     launcher: launcherConfigSchema.partial().optional(),
@@ -217,9 +223,8 @@ function resolveShellDefault() {
 }
 
 export function getDefaultConfig(): ResolvedConfig {
-  const defaultRegistryUrl =
-    resolveUapkgBuildMode() === 'development' ? DEVELOPMENT_REGISTRY_URL : PRODUCTION_REGISTRY_URL;
   const defaults: ResolvedConfig = {
+    telemetry: true,
     registry: 'default',
     launcher: {
       defaultCliVersion: CliVersionSelectorSchema.parse('latest'),
@@ -235,7 +240,7 @@ export function getDefaultConfig(): ResolvedConfig {
     },
     registries: {
       default: {
-        url: registryUrlConfigSchema.parse(defaultRegistryUrl),
+        url: registryUrlConfigSchema.parse(officialRegistryUrl()),
         ref: {
           type: 'branch',
           value: 'main',

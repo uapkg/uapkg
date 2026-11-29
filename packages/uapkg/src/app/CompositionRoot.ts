@@ -1,5 +1,6 @@
 import { ConfigInstance } from '@uapkg/config';
 import { Installer } from '@uapkg/installer';
+import type { Recorder } from '@uapkg/session';
 import { PackageManifest } from '@uapkg/package-manifest';
 import { RegistryCore } from '@uapkg/registry-core';
 import { AccountManager } from '#cli/control-plane/AccountManager.ts';
@@ -11,6 +12,7 @@ import { JsonReporter } from '#cli/reporting/JsonReporter.ts';
 export interface CompositionRootOptions {
   readonly cwd: string;
   readonly invocation?: readonly string[];
+  readonly session?: Recorder;
 }
 
 /**
@@ -51,6 +53,10 @@ export class CompositionRoot {
     return this.options.cwd;
   }
 
+  public get session(): Recorder | undefined {
+    return this.options.session;
+  }
+
   public get config(): InstanceType<typeof ConfigInstance> {
     if (!this._config) {
       this._config = new ConfigInstance({ cwd: this.options.cwd });
@@ -87,9 +93,11 @@ export class CompositionRoot {
 
   public get installer(): Installer {
     if (!this._installer) {
+      const session = this.session;
       this._installer = new Installer({
         registryCore: this.registryCore,
         config: this.config,
+        observePackage: session?.client ? (event) => session.package(event) : undefined,
       });
     }
     return this._installer;

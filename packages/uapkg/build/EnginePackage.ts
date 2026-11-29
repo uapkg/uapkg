@@ -79,14 +79,16 @@ export function createRuntimePackageManifest(
     types: './dist/types/uapkg/index.d.ts',
     exports: { '.': { types: './dist/types/uapkg/index.d.ts', default: './dist/index.js' } },
     dependencies: runtime.dependencies,
+    optionalDependencies: runtime.optionalDependencies,
   };
 }
 
 export function stampRuntimeLock(lock: RuntimeLock, source: PackageManifest, runtime: PackageManifest): RuntimeLock {
   if (lock.lockfileVersion !== 3 || !lock.packages['']) throw new Error('The CLI runtime requires a v3 npm lockfile.');
-  const lockedDependencies = lock.packages[''].dependencies;
-  if (JSON.stringify(lockedDependencies) !== JSON.stringify(runtime.dependencies)) {
-    throw new Error('The CLI runtime lock is stale. Update build/runtime/package-lock.json before packaging.');
+  for (const kind of ['dependencies', 'optionalDependencies'] as const) {
+    if (JSON.stringify(lock.packages[''][kind]) !== JSON.stringify(runtime[kind])) {
+      throw new Error('The CLI runtime lock is stale. Update build/runtime/package-lock.json before packaging.');
+    }
   }
   return {
     ...lock,
@@ -192,7 +194,8 @@ export async function prepareNpmPackage(): Promise<string> {
   await verifyProductionBuild();
   const source = readJson<PackageManifest>(path.join(CLI_ROOT, 'package.json'));
   const runtime = readJson<PackageManifest>(path.join(RUNTIME_TEMPLATE_ROOT, 'package.json'));
-  validateRuntimeDependencyPins(workspacePackages(), runtime.dependencies ?? {});
+  const runtimePins = { ...runtime.dependencies, ...runtime.optionalDependencies };
+  validateRuntimeDependencyPins(workspacePackages(), runtimePins);
   const lock = readJson<RuntimeLock>(path.join(RUNTIME_TEMPLATE_ROOT, 'package-lock.json'));
   const stampedLock = stampRuntimeLock(lock, source, runtime);
   const destination = path.resolve(NPM_PACKAGE_ROOT);
@@ -203,10 +206,11 @@ export async function prepareNpmPackage(): Promise<string> {
   writeJson(path.join(destination, 'package.json'), createRuntimePackageManifest(source, runtime));
   writeJson(path.join(destination, 'dist/runtime-lock.json'), stampedLock);
 
-  const external = Object.keys(runtime.dependencies ?? {});
+  const external = Object.keys(runtimePins);
   // Keep profile initialization ahead of importing application modules. Bundling the
   // wrapper and application together can move module initialization across this boundary.
   const jobs = [
+    ['client-context', path.join(WORKSPACE_ROOT, 'packages/uapkg-client/dist/index.js')],
     ['cli-bootstrap', path.join(CLI_ROOT, 'dist/cli-bootstrap.js')],
     ['index', path.join(CLI_ROOT, 'dist/index.js')],
     ['profile', path.join(WORKSPACE_ROOT, 'packages/uapkg-common/dist/runtime/UapkgRuntimeProfile.js')],
@@ -221,6 +225,14 @@ export async function prepareNpmPackage(): Promise<string> {
       format: 'esm',
       target: 'node26',
       external,
+      plugins: [
+        {
+          name: 'shared-client-context',
+          setup(build) {
+            build.onResolve({ filter: /^@uapkg\/client$/ }, () => ({ path: './client-context.js', external: true }));
+          },
+        },
+      ],
       tsconfigRaw: { compilerOptions: {} },
       conditions: ['node', 'import', 'default'],
       banner: {

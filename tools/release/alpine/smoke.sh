@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+dbus-uuidgen --ensure
 cd /work
 # Containers share the host kernel; the pinned userspace alone cannot qualify
 # Node's documented kernel floor.

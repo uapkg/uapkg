@@ -6,6 +6,7 @@ import type { RegistryCore } from '@uapkg/registry-core';
 import pLimit from 'p-limit';
 import type {
   InstallAction,
+  InstallPackageObservation,
   InstallerOptions,
   InstallReport,
   PackageInstallOutcome,
@@ -19,6 +20,7 @@ import { SlotTable } from '#installer/status/SlotTable.ts';
 import { StatusStream } from '#installer/status/StatusStream.ts';
 import { ClaimsVerifier } from '#installer/core/ClaimsVerifier.ts';
 import { DiskStateInspector } from '#installer/core/DiskStateInspector.ts';
+import { readProjectEngineVersion } from '#installer/core/EngineVersion.ts';
 import { InstallPlanner } from '#installer/core/InstallPlanner.ts';
 import { IntegrityVerifier } from '#installer/core/IntegrityVerifier.ts';
 import { PackageDownloader } from '#installer/core/PackageDownloader.ts';
@@ -33,6 +35,7 @@ interface ExecutionRuntime {
 export interface InstallerConstructorOptions {
   readonly registryCore: RegistryCore;
   readonly config: InstanceType<typeof ConfigInstance>;
+  readonly observePackage?: (observation: InstallPackageObservation) => void;
 }
 
 /**
@@ -210,6 +213,10 @@ export class Installer {
     // Trusted roots: the root manifest's declared dependencies (or every
     // lockfile entry when the caller supplied no seeds).
     const seeds = new Set(options.rootDependencies ?? Object.keys(lockfile.packages));
+    const engineVersion =
+      this.deps.observePackage && allowedActions.some((action) => this.planner.publicRegistryId(action))
+        ? await readProjectEngineVersion(options.manifestRoot)
+        : undefined;
 
     const verified = new Set<string>();
 
@@ -240,6 +247,8 @@ export class Installer {
               net,
               runtime,
               releases.get(action.packageName)!,
+              seeds.has(action.packageName) ? 'direct' : 'transitive',
+              engineVersion,
             );
             if (result.ok) {
               verified.add(action.packageName);
@@ -421,6 +430,8 @@ export class Installer {
     net: { readonly retries: number; readonly timeoutMs: number },
     runtime: ExecutionRuntime,
     release: VerifiedRelease,
+    dependencyType: 'direct' | 'transitive',
+    engineVersion: string | undefined,
   ): Promise<Result<void>> {
     const { slots, stream } = runtime;
 
@@ -509,6 +520,13 @@ export class Installer {
         return claims as Result<never>;
       }
 
+      const registryId = this.planner.publicRegistryId(action);
+      const observed =
+        this.deps.observePackage && registryId
+          ? { registryId, package: action.packageName, version: action.targetVersion }
+          : undefined;
+      if (observed) this.observe({ type: 'package.download', ...observed });
+
       // Extract (activation) — only after every verification passed.
       slots.update(slotId, { state: 'extracting' });
       stream.publish();
@@ -519,6 +537,14 @@ export class Installer {
         return ex as Result<never>;
       }
       await this.releases.record(manifestRoot, release);
+      if (observed)
+        this.observe({
+          type: 'package.install',
+          ...observed,
+          dependencyType,
+          cacheHit: false,
+          ...(engineVersion && { engineVersion }),
+        });
 
       if (action.sizeBytes) slots.addBytesDone(action.sizeBytes);
       slots.update(slotId, { state: 'done' });
@@ -542,6 +568,14 @@ export class Installer {
       { packageName, reason: String(err) },
     );
     return bag.toFailure();
+  }
+
+  private observe(event: InstallPackageObservation): void {
+    try {
+      this.deps.observePackage?.(event);
+    } catch {
+      // An observer cannot interrupt a verified installation.
+    }
   }
 
   private readMaxConcurrent(): number {

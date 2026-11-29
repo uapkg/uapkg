@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import type { Recorder } from '@uapkg/session';
 import { FileRegistryGrantLock } from '#cli/control-plane/RegistryGrantLock.ts';
 import { PermissionsCommand } from '#cli/commands/PermissionsCommand.ts';
 import type { UAPKGCommandLine } from '#cli/cli/UAPKGCommandLine.ts';
@@ -34,8 +35,8 @@ import { CompositionRoot } from '#cli/app/CompositionRoot.ts';
  * folders in Phase 10).
  */
 export class UAPKGApplication {
-  async run(commandLine: UAPKGCommandLine, invocation?: readonly string[]): Promise<number> {
-    const root = new CompositionRoot({ cwd: commandLine.cwd, invocation });
+  async run(commandLine: UAPKGCommandLine, invocation?: readonly string[], session?: Recorder): Promise<number> {
+    const root = new CompositionRoot({ cwd: commandLine.cwd, invocation, session });
 
     const changingWorkspace = ['add', 'install', 'update', 'remove', 'pack', 'lifecycle-retry', 'permissions'].includes(
       commandLine.command,

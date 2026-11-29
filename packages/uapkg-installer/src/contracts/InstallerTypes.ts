@@ -6,6 +6,23 @@ import type { RegistryVersion } from '@uapkg/registry-schema';
  */
 export type InstallActionType = 'add' | 'update' | 'remove' | 'unchanged';
 
+interface ObservedPackage {
+  readonly registryId: string;
+  readonly package: string;
+  readonly version: string;
+}
+
+export type InstallPackageObservation = ObservedPackage &
+  (
+    | { readonly type: 'package.download' }
+    | {
+        readonly type: 'package.install';
+        readonly dependencyType: 'direct' | 'transitive';
+        readonly cacheHit: boolean;
+        readonly engineVersion?: string;
+      }
+  );
+
 /**
  * A single planned action — fully self-describing so the executor does not
  * need to re-query the lockfile or registry at execution time.

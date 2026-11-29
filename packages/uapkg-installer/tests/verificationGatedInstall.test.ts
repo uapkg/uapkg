@@ -10,8 +10,10 @@ import type { Lockfile } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import { PackageRegistryManifestSchema } from '@uapkg/registry-schema';
 import { c as createTar } from 'tar';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { Installer } from '../src/core/Installer.ts';
+import type { InstallPackageObservation } from '../src/contracts/InstallerTypes.ts';
+import { PackageExtractor } from '../src/core/PackageExtractor.ts';
 import {
   registryMetaFixture,
   type RegistryMetaFixtureFormat,
@@ -117,11 +119,16 @@ function serveRawArtifact(name: string, version: string, bytes: Buffer): Fixture
   };
 }
 
-function buildRegistryCore(fixtures: Map<string, RegistryFixtureVersion>, shortId: string): RegistryCore {
+function buildRegistryCore(
+  fixtures: Map<string, RegistryFixtureVersion>,
+  shortId: string,
+  url = 'https://github.com/team/registry',
+): RegistryCore {
   return {
     getOrCreateRegistry: () =>
       ok({
         shortId,
+        descriptor: { url },
         id: createHash('sha256').update(shortId).digest('hex'),
         getPackageManifest: async (packageName: string) => {
           const versions: Record<string, unknown> = {};
@@ -224,6 +231,82 @@ function fixtureKey(name: string, version: string): string {
 }
 
 describe('verification-gated partial installation', () => {
+  it('observes verified public downloads and receipted activations without counting retries or other registries', async () => {
+    await writeRegistryMeta('testshortid', 'public');
+    const version = '1.0.0';
+    const rootName = 'root-pkg';
+    const child = 'child-pkg';
+    const dependencies = { [child]: version };
+    const rootArtifact = await makeArtifact(rootName, version, {
+      name: rootName,
+      kind: 'plugin',
+      version,
+      dependencies,
+    });
+    const childArtifact = await makeArtifact(child, version, { name: child, kind: 'plugin', version });
+    const fixtures = new Map([
+      [fixtureKey(rootName, version), { artifact: rootArtifact, recordDependencies: dependencies }],
+      [fixtureKey(child, version), { artifact: childArtifact }],
+    ]);
+    const lock = buildLockfile({
+      [rootName]: { version, sha256: rootArtifact.sha256, dependencies },
+      [child]: { version, sha256: childArtifact.sha256 },
+    });
+    const events: InstallPackageObservation[] = [];
+    const make = (url: string) =>
+      new Installer({
+        registryCore: buildRegistryCore(fixtures, 'testshortid', url),
+        config: buildConfig(),
+        observePackage: (event) => {
+          events.push(event);
+        },
+      });
+    const official = 'https://github.com/uapkg/registry.git';
+    const options = { manifestRoot: await makeTempDir('uapkg-install-observations-'), rootDependencies: [rootName] };
+    await writeFile(join(options.manifestRoot, 'Example.uproject'), '{"EngineAssociation":"5.7.3"}');
+    const installer = make(official);
+    await installer.execute(lock, null, { ...options, dryRun: true });
+    expect(events).toEqual([]);
+
+    const extractor = new PackageExtractor();
+    const original = extractor.extract.bind(extractor);
+    const spy = vi.spyOn(PackageExtractor.prototype, 'extract').mockImplementation(function (...args) {
+      if (args[0] === child) throw new Error('simulated activation failure');
+      return original(...args);
+    });
+    try {
+      await installer.execute(lock, null, options);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(events.map((e) => [e.type, e.package])).toEqual([
+      ['package.download', rootName],
+      ['package.install', rootName],
+      ['package.download', child],
+    ]);
+    expect(events[1]).toMatchObject({
+      registryId: registryMetaFixture({}).registry.id,
+      dependencyType: 'direct',
+      cacheHit: false,
+      engineVersion: '5.7.3',
+    });
+    events.length = 0;
+    await installer.execute(lock, null, options);
+    expect(events.map((e) => [e.type, e.package])).toEqual([
+      ['package.download', child],
+      ['package.install', child],
+    ]);
+    expect(events[1]).toMatchObject({ dependencyType: 'transitive' });
+    events.length = 0;
+    await installer.execute(lock, null, options);
+    await make('https://github.com/team/registry').execute(lock, null, {
+      ...options,
+      manifestRoot: await makeTempDir('uapkg-fork-'),
+    });
+    await writeRegistryMeta('testshortid', 'private');
+    await make(official).execute(lock, null, { ...options, manifestRoot: await makeTempDir('uapkg-private-') });
+    expect(events).toEqual([]);
+  });
   it('preserves old directories during a partial install and cleans them on an unchanged-lock retry', async () => {
     const version = '1.0.0';
     const fixtures = new Map<string, RegistryFixtureVersion>();

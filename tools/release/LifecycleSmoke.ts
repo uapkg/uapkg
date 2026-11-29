@@ -75,6 +75,7 @@ export async function smokeLifecycle(executable: string, engineArgs: readonly st
   const home = path.join(temp, 'home');
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    UAPKG_NO_TELEMETRY: '1',
     HOME: home,
     USERPROFILE: home,
     UAPKG_INTERNAL_CONFIG_CACHE_HOME: path.join(home, '.uapkg'),

@@ -7,7 +7,7 @@ import type {
   ResolvedConfig,
 } from '#config/schema/configSchema.ts';
 
-export type ConfigLayerSource = 'default' | 'global' | 'intermediary' | 'local';
+export type ConfigLayerSource = 'default' | 'global' | 'intermediary' | 'local' | 'environment';
 
 export type ConfigValue = unknown;
 

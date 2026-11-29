@@ -21,6 +21,11 @@ describe('published CLI engine contract', () => {
       false,
     );
     expect(published.engines).toEqual({ node: '>=26.0.0', npm: '>=11.12.1' });
+    const addon = '@mongodb-js/native-machine-id';
+    const client = JSON.parse(readFileSync(path.join(CLI_ROOT, '../uapkg-client/package.json'), 'utf8'));
+    expect(published.dependencies).not.toHaveProperty(addon);
+    expect(client.dependencies).not.toHaveProperty(addon);
+    expect(published.optionalDependencies).toMatchObject({ [addon]: client.optionalDependencies[addon] });
   });
 
   it('stamps package identity without resolving or changing the frozen dependency graph', () => {
@@ -35,6 +40,10 @@ describe('published CLI engine contract', () => {
     expect(stamped.packages['node_modules/@napi-rs/keyring-win32-arm64-msvc']).toBeDefined();
     expect(stamped.packages['node_modules/@napi-rs/keyring-linux-arm64-gnu']).toBeDefined();
     expect(stamped.packages['node_modules/@napi-rs/keyring-darwin-x64']).toBeDefined();
+    expect(stamped.packages['node_modules/@mongodb-js/native-machine-id'].optional).toBe(true);
+    expect(() =>
+      stampRuntimeLock(lock, { name: '@uapkg/cli', version: '2.3.4' }, { ...runtime, optionalDependencies: {} }),
+    ).toThrow('runtime lock is stale');
     expect(() =>
       stampRuntimeLock(lock, { name: '@uapkg/cli', version: '2.3.4' }, { ...runtime, dependencies: {} }),
     ).toThrow('runtime lock is stale');

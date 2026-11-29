@@ -31,5 +31,8 @@
     "winston": "3.19.0",
     "yargs": "18.0.0",
     "zod": "4.3.6"
+  },
+  "optionalDependencies": {
+    "@mongodb-js/native-machine-id": "1.0.6"
   }
 }

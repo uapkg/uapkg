@@ -8,6 +8,7 @@ export type {
   InstallActionType,
   InstallerOptions,
   InstallPlan,
+  InstallPackageObservation,
   InstallReport,
   InstallSummary,
   PackageInstallOutcome,

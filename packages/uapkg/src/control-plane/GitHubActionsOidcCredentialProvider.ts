@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { addFirstPartyHeaders } from '#cli/control-plane/InvocationClient.ts';
 import { parseRetryAfter, retryBackoff } from '#cli/control-plane/RetryAfter.ts';
 import {
   ControlPlaneError,
@@ -152,11 +153,14 @@ export class GitHubActionsOidcCredentialProvider {
       );
     }
 
+    const exchangeUrl = new URL('/v1/oidc/github-actions/exchange', trust.apiBaseUrl);
+    const exchangeHeaders = new Headers({ 'content-type': 'application/json' });
+    addFirstPartyHeaders(exchangeUrl, exchangeHeaders);
     const exchangeResponse = await this.fetchWithRetry(
-      new URL('/v1/oidc/github-actions/exchange', trust.apiBaseUrl),
+      exchangeUrl,
       {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: exchangeHeaders,
         body: JSON.stringify({
           provider: 'github_actions',
           audience: UAPKG_GITHUB_OIDC_AUDIENCE,

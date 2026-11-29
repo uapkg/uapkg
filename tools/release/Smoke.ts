@@ -102,11 +102,31 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 const engineRoot = ${virtual ? 'import.meta.dirname' : JSON.stringify(engineRoot)};
 const require = createRequire(path.join(engineRoot, 'package.json'));
 const api = await import(${virtual ? "new URL('./dist/index.js', import.meta.url)" : JSON.stringify(pathToFileURL(path.join(engineRoot, 'dist/index.js')).href)});
 assert.equal(typeof api.runUAPKGCLI, 'function');
 assert.equal(typeof api.CredentialStore, 'function');
+const { createClientInvocation } = await import(pathToFileURL(path.join(engineRoot, 'dist/client-context.js')).href);
+let raw;
+if (process.platform === 'win32') {
+  const value = execFileSync('reg.exe', ['query', 'HKLM\\\\SOFTWARE\\\\Microsoft\\\\Cryptography', '/v', 'MachineGuid', '/reg:64'], {encoding:'utf8'});
+  raw = /MachineGuid\\s+REG_SZ\\s+(\\S+)/i.exec(value)?.[1];
+} else if (process.platform === 'darwin') {
+  const value = execFileSync('/usr/sbin/ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], {encoding:'utf8'});
+  raw = /"IOPlatformUUID"\\s*=\\s*"([^"]+)"/.exec(value)?.[1];
+} else {
+  for (const file of ['/var/lib/dbus/machine-id', '/etc/machine-id']) {
+    try { raw = fs.readFileSync(file, 'utf8').trim(); } catch {}
+    if (raw) break;
+  }
+}
+assert.ok(raw, 'Qualification requires an independent OS identity source');
+const hex = createHash('sha256').update('uapkg:installation-id:v1').update(Buffer.from([0])).update(raw).digest('hex');
+const expectedId = hex.slice(0,8)+'-'+hex.slice(8,12)+'-8'+hex.slice(13,16)+'-'+((parseInt(hex[16],16)&3)|8).toString(16)+hex.slice(17,20)+'-'+hex.slice(20,32);
+const identity = await createClientInvocation({cliVersion:'1.0.0',command:'version',distributionChannel:'native',profileRoot:process.cwd()});
+assert.ok(identity.installationId === expectedId, 'Packaged machine-ID addon or derivation failed');
 const browser = await import(pathToFileURL(require.resolve('open')).href);
 assert.equal(typeof browser.default, 'function');
 if (process.platform === 'linux') assert.equal(fs.existsSync(path.join(path.dirname(require.resolve('open')), 'xdg-open')), true);
@@ -144,7 +164,14 @@ export function smokeEngine(
   mkdirSync(cwd);
   const emptyPath = path.join(scratch, 'no system binaries');
   mkdirSync(emptyPath);
-  const env = { ...process.env, NODE_OPTIONS: '', NODE_PATH: '', NO_COLOR: '1', FORCE_COLOR: '0' };
+  const env = {
+    ...process.env,
+    UAPKG_NO_TELEMETRY: '1',
+    NODE_OPTIONS: '',
+    NODE_PATH: '',
+    NO_COLOR: '1',
+    FORCE_COLOR: '0',
+  };
   try {
     const output = runChecked(command.executable, [...command.args, '--version'], cwd, env);
     if (output.trim() !== version) throw new Error(`Unexpected engine version: ${output.trim()}`);

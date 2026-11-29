@@ -1,4 +1,5 @@
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
   BUILD_NODE_VERSION,
@@ -59,6 +60,27 @@ export function installRuntimeDependencies(directory: string, npmVersion = BUILD
     )
   ) {
     throw new Error('npm changed the frozen engine dependency lock.');
+  }
+  // Build this one reviewed addon on the actual target (including Alpine musl).
+  // Keep npm lifecycle scripts off for the rest of the frozen graph and ship only the resulting binary.
+  const addon = path.join(directory, 'node_modules/@mongodb-js/native-machine-id');
+  const buildRoot = mkdtempSync(path.join(directory, 'node_modules/.machine-id-build-'));
+  try {
+    for (const file of ['binding.cc', 'binding.gyp']) cpSync(path.join(addon, file), path.join(buildRoot, file));
+    const nodeGyp = createRequire(npmCliPath()).resolve('node-gyp/bin/node-gyp.js');
+    runChecked(process.execPath, [nodeGyp, 'rebuild'], buildRoot, {
+      ...process.env,
+      NODE_OPTIONS: '',
+      NODE_PATH: '',
+      PATH: path.dirname(process.execPath) + path.delimiter + (process.env.PATH ?? ''),
+    });
+    mkdirSync(path.join(addon, 'build/Release'), { recursive: true });
+    cpSync(
+      path.join(buildRoot, 'build/Release/native_machine_id.node'),
+      path.join(addon, 'build/Release/native_machine_id.node'),
+    );
+  } finally {
+    rmSync(buildRoot, { recursive: true, force: true });
   }
 }
 

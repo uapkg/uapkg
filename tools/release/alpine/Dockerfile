@@ -8,4 +8,4 @@ FROM runtime AS qualification
 RUN apk add --no-cache binutils bash
 
 FROM qualification AS build
-RUN apk add --no-cache tar xz
+RUN apk add --no-cache tar xz python3 make g++
