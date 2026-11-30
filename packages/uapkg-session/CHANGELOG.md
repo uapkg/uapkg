@@ -1,5 +1,16 @@
 # @uapkg/session
 
+## 1.8.1
+
+### Patch Changes
+
+- [`8e454cc`](https://github.com/uapkg/uapkg/commit/8e454cc688cde688e28a5c30527fcdbe893ebb62) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - Honor registry telemetry cooldowns across CLI invocations and discard unsent batches after a rate limit. Sessions above 95 KiB report their event count and size, along with any crash.
+
+  Store session batches and cooldowns under `sessions/` in the active CLI profile.
+
+- Updated dependencies []:
+  - @uapkg/client@1.8.1
+
 ## 1.8.0
 
 ### Minor Changes

@@ -1,5 +1,33 @@
 # uapkg
 
+## 1.8.1
+
+### Patch Changes
+
+- [`8e454cc`](https://github.com/uapkg/uapkg/commit/8e454cc688cde688e28a5c30527fcdbe893ebb62) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - Honor registry telemetry cooldowns across CLI invocations and discard unsent batches after a rate limit. Sessions above 95 KiB report their event count and size, along with any crash.
+
+  Store session batches and cooldowns under `sessions/` in the active CLI profile.
+
+- Updated dependencies [[`8e454cc`](https://github.com/uapkg/uapkg/commit/8e454cc688cde688e28a5c30527fcdbe893ebb62)]:
+  - @uapkg/session@1.8.1
+  - @uapkg/client@1.8.1
+  - @uapkg/common@1.8.1
+  - @uapkg/common-schema@1.8.1
+  - @uapkg/config@1.8.1
+  - @uapkg/diagnostics@1.8.1
+  - @uapkg/diagnostics-format@1.8.1
+  - @uapkg/installer@1.8.1
+  - @uapkg/integration@1.8.1
+  - @uapkg/lifecycle@1.8.1
+  - @uapkg/log@1.8.1
+  - @uapkg/node-version-manager@1.8.1
+  - @uapkg/pack@1.8.1
+  - @uapkg/package-claims@1.8.1
+  - @uapkg/package-manifest@1.8.1
+  - @uapkg/package-manifest-schema@1.8.1
+  - @uapkg/registry-core@1.8.1
+  - @uapkg/registry-schema@1.8.1
+
 ## 1.8.0
 
 ### Minor Changes
