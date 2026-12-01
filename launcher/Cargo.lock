@@ -2552,7 +2552,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "uapkg-launcher"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "anyhow",
  "cargo-cyclonedx",
@@ -2578,7 +2578,7 @@ dependencies = [
 
 [[package]]
 name = "uapkg-slim-config"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "jsonschema",
  "serde",
@@ -2588,7 +2588,7 @@ dependencies = [
 
 [[package]]
 name = "uapkg-windows-environment"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "windows-sys 0.61.2",
  "winreg",

@@ -1,5 +1,11 @@
 # uapkg-launcher
 
+## 0.3.8
+
+### Patch Changes
+
+- [`0a4da3f`](https://github.com/uapkg/uapkg/commit/0a4da3fa75d700eb1b0b2127dfa7db13878efe89) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - Install, repair, and remove the standalone launcher with the UAPKG setup program. Windows users can download a native installer, and macOS and Linux users can run the verified-archive shell bootstrap.
+
 ## 0.3.7
 
 ### Patch Changes
