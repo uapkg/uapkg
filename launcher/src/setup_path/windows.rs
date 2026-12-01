@@ -12,11 +12,57 @@ pub(crate) struct PathPlan {
 
 impl PathPlan {
     pub(crate) fn activation(&self) -> String {
-        format!(
-            "Open a new terminal to use uapkg. In this terminal, you can run \"{}\\uapkg.exe\" by its full path.",
-            self.directory
-        )
+        let current_path = env::var_os("PATH").unwrap_or_default();
+        activation(&self.directory, &current_path.to_string_lossy())
     }
+}
+
+fn activation(directory: &str, current_path: &str) -> String {
+    if path_contains(current_path, directory, false) {
+        return "The install directory is already on PATH.".to_owned();
+    }
+
+    let mut literal = String::new();
+    for ch in directory.chars() {
+        // PowerShell treats these typographic apostrophes as single-quote delimiters too.
+        if matches!(ch, '\'' | '\u{2018}'..='\u{201b}') {
+            literal.push(ch);
+        }
+        literal.push(ch);
+    }
+    let update = format!(
+        "$dir = '{literal}'; $dirs = ($env:Path -split ';').Trim().Trim([char]34).Replace('/','\\').TrimEnd('\\'); if ($dir.TrimEnd('\\') -notin $dirs) {{ $env:Path = (([string]$env:Path, $dir) -ne '') -join ';' }}"
+    );
+    let mut text = format!(
+        "To update PATH in an open terminal, run the command for your shell below. You can also open a new terminal from Start.\n\nPowerShell\n& {{ {update} }}"
+    );
+    if let Some(command) = cmd_activation(directory, current_path, &update) {
+        text.push_str(&format!("\n\nCommand Prompt\n{command}"));
+    }
+    text
+}
+
+fn cmd_activation(directory: &str, current_path: &str, update: &str) -> Option<String> {
+    let windows = env::var("SystemRoot").ok()?;
+    if !windows
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ":\\_-.".contains(ch))
+        || !directory.is_ascii()
+        || directory.contains(['%', '!', '"', '\r', '\n'])
+        || !current_path.is_ascii()
+        || current_path.contains(['!', '\r', '\n'])
+        || current_path.len() + directory.len() + 1 > 8180
+    {
+        return None;
+    }
+    // FOR substitutes %P as data after cmd parses shell operators. Expanding %PATH%
+    // in the command itself would instead parse the receiving shell's PATH as code.
+    // Protect the returned value from code-page loss, delayed ! expansion and cmd's
+    // 8191-character limit, even when pasted into a different CMD than ran setup.
+    let command = format!(
+        r#"for /f "delims=" %P in ('{windows}\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -Command "{update}; if ($env:Path -match '\A[ \x22-\x7e]{{1,8180}}\z') {{ 'PATH=' + $env:Path }} else {{ [Console]::Error.WriteLine('Open a new terminal from Start.') }}"') do @set "%P""#
+    );
+    (command.len() <= 8191).then_some(command)
 }
 
 fn normalize(value: &str, expand: bool) -> String {
@@ -47,11 +93,13 @@ fn normalize(value: &str, expand: bool) -> String {
 }
 
 fn contains(value: &UserPath, dir: &str) -> bool {
+    path_contains(&value.text, dir, value.expandable)
+}
+
+fn path_contains(path: &str, dir: &str, expand: bool) -> bool {
     let wanted = normalize(dir, false);
-    value
-        .text
-        .split(';')
-        .any(|entry| !entry.is_empty() && normalize(entry, value.expandable) == wanted)
+    path.split(';')
+        .any(|entry| !entry.is_empty() && normalize(entry, expand) == wanted)
 }
 
 pub(crate) fn plan(dir: &Path) -> Result<PathPlan> {
@@ -80,7 +128,8 @@ pub(crate) fn plan(dir: &Path) -> Result<PathPlan> {
 pub(crate) fn pending(plan: &PathPlan) -> Result<PathPlan> {
     let mut next = plan.clone();
     if plan.owned {
-        next.owned = !registry::read()?.is_some_and(|v| contains(&v, &plan.directory));
+        next.owned = !registry::read()?.is_some_and(|v| contains(&v, &plan.directory))
+            && !registry::machine_path()?.is_some_and(|v| contains(&v, &plan.directory));
     }
     Ok(next)
 }
@@ -101,16 +150,21 @@ pub(crate) fn apply(plan: &PathPlan) -> Result<()> {
         text: String::new(),
         expandable: true,
     });
-    if contains(&value, &plan.directory) {
+    if contains(&value, &plan.directory)
+        || registry::machine_path()?.is_some_and(|v| contains(&v, &plan.directory))
+    {
         return Ok(());
     }
-    value.text = if value.text.is_empty() {
-        plan.directory.clone()
-    } else {
-        format!("{};{}", plan.directory, value.text)
-    };
+    append_directory(&mut value.text, &plan.directory);
     registry::write(Some(&value))?;
     Ok(())
+}
+
+fn append_directory(path: &mut String, dir: &str) {
+    if !path.is_empty() {
+        path.push(';');
+    }
+    path.push_str(dir);
 }
 
 fn without_entry(value: &str, dir: &str) -> Option<String> {
@@ -142,8 +196,118 @@ pub(crate) fn remove(plan: &PathPlan) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printed_commands_enable_uapkg_in_an_existing_shell() {
+        use std::{
+            fs,
+            io::Write,
+            process::{Command, Stdio},
+        };
+
+        let system = Path::new(&env::var_os("SystemRoot").unwrap()).join("System32");
+        let cmd = system.join("cmd.exe");
+        let powershell = system.join("WindowsPowerShell/v1.0/powershell.exe");
+        let home = tempfile::tempdir().unwrap();
+        let cmd_in_temp =
+            activation(home.path().to_str().unwrap(), "").contains("\nCommand Prompt");
+        for (folder, original, expect_cmd) in [
+            (
+                "custom & (tools)",
+                r#"C:\session only;"C:\quoted & safe";C:\%literal%"#,
+                true,
+            ),
+            ("clean shell", "", true),
+            (
+                "O'Brien ‘left’ ‚low‛ $tools! 5%",
+                r#""C:\user & tools";C:\preserve!"#,
+                false,
+            ),
+        ] {
+            let bin = home.path().join(folder);
+            fs::create_dir(&bin).unwrap();
+            fs::copy(&cmd, bin.join("uapkg.exe")).unwrap();
+            let directory = bin.to_str().unwrap();
+            let mut expected = original.to_owned();
+            append_directory(&mut expected, directory);
+            let guidance = activation(directory, r"C:\installer");
+            let assignment = guidance.lines().find(|s| s.starts_with("& {")).unwrap();
+            let script = format!(
+                "{assignment}\n{assignment}\nif ($env:Path -cne $env:EXPECTED_PATH) {{ exit 1 }}\nuapkg /d /c exit 37\nexit $LASTEXITCODE"
+            );
+            let result = Command::new(&powershell)
+                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .env("PATH", original)
+                .env("EXPECTED_PATH", &expected)
+                .current_dir(home.path())
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(37), "{result:?}");
+
+            let assignment = guidance.lines().find(|s| s.starts_with("for /f "));
+            assert_eq!(assignment.is_some(), expect_cmd && cmd_in_temp);
+            if let Some(assignment) = assignment {
+                let mut child = Command::new(&cmd)
+                    .args(["/d", "/q", "/v:on"])
+                    .env("PATH", original)
+                    .env("EXPECTED_PATH", &expected)
+                    .env("UNSUPPORTED_PATH", r"C:\preserve!")
+                    .current_dir(home.path())
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                write!(
+                    child.stdin.take().unwrap(),
+                    "{assignment}\r\n{assignment}\r\n\
+                     if not \"!PATH!\"==\"!EXPECTED_PATH!\" exit 1\r\n\
+                     uapkg /d /c exit 37\r\n\
+                     if not \"!errorlevel!\"==\"37\" exit 1\r\n\
+                     set \"PATH=!UNSUPPORTED_PATH!\"\r\n\
+                     {assignment}\r\n\
+                     if not \"!PATH!\"==\"!UNSUPPORTED_PATH!\" exit 1\r\n\
+                     exit 37\r\n"
+                )
+                .unwrap();
+                let result = child.wait_with_output().unwrap();
+                assert_eq!(result.status.code(), Some(37), "{result:?}");
+                assert!(String::from_utf8_lossy(&result.stderr).contains("Open a new terminal"));
+            }
+        }
+    }
+
+    #[test]
+    fn avoids_cmd_expansion_of_unsafe_existing_paths() {
+        for path in [r"C:\café", r"C:\excited!", &"a".repeat(8191)] {
+            assert!(!activation(r"C:\bin", path).contains("\nCommand Prompt"));
+        }
+    }
+
+    #[test]
+    fn activation_matches_the_current_process_path_without_expanding_it() {
+        let dir = r"C:\Local Tools";
+        let present = activation(dir, r#"C:\other;"c:/local tools/""#);
+        assert!(!present.contains("$env:Path") && !present.contains("\nCommand Prompt"));
+        let system_root = env::var("SystemRoot").unwrap();
+        assert!(activation(&system_root, "%SystemRoot%").contains("$env:Path"));
+    }
+
     #[test]
     fn preserves_raw_segments_and_removes_only_one_owned_entry() {
+        for (original, expected) in [
+            ("", r"C:\bin"),
+            (r"C:\old", r"C:\old;C:\bin"),
+            (r#"C:\old;;"%TOOLS%";"#, r#"C:\old;;"%TOOLS%";;C:\bin"#),
+        ] {
+            let mut updated = original.to_owned();
+            append_directory(&mut updated, r"C:\bin");
+            assert_eq!(updated, expected);
+            assert_eq!(
+                without_entry(&updated, r"C:\bin").as_deref(),
+                Some(original)
+            );
+        }
         assert!(contains(
             &UserPath {
                 text: r#";"C:\Test Path\";"#.to_owned(),

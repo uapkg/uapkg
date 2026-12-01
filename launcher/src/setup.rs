@@ -445,43 +445,6 @@ fn repair_payload(
     Ok((replacement, owner.launcher_version.clone(), true))
 }
 
-fn conflicts(directory: &Path) -> Vec<PathBuf> {
-    let mut result = vec![];
-    let names: &[&str] = if cfg!(windows) {
-        &[
-            "uapkg.exe",
-            "uapkg.cmd",
-            "uapkg.ps1",
-            "uapkg.bat",
-            "uapkg.com",
-        ]
-    } else {
-        &["uapkg"]
-    };
-    for item in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
-        for name in names {
-            let candidate = item.join(name);
-            if candidate.is_file()
-                && !(normalized(&item).ok().as_deref() == Some(directory)
-                    && *name == executable_name())
-                && !result.contains(&candidate)
-            {
-                result.push(candidate);
-            }
-        }
-    }
-    result
-}
-
-fn report_conflicts(directory: &Path) {
-    for other in conflicts(directory) {
-        eprintln!(
-            "uapkg: Another command exists at {}. Check which command your new terminal resolves.",
-            other.display()
-        );
-    }
-}
-
 fn install(
     context: &ContextPaths,
     source: &Path,
@@ -501,9 +464,6 @@ fn install(
             "A manual or unowned installation exists at {}. Use --adopt to adopt a matching official launcher.",
             target.display()
         );
-    }
-    if options.yes {
-        report_conflicts(directory);
     }
     let temp = tempfile::Builder::new()
         .prefix(".uapkg-setup-")
@@ -652,6 +612,7 @@ fn install(
             directory.display()
         );
     }
+    setup_path::warn_if_shadowed(target);
     Ok(())
 }
 

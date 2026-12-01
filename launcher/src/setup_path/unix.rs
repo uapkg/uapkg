@@ -1,7 +1,9 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
 };
@@ -19,11 +21,7 @@ enum Shell {
 
 impl Shell {
     fn detect() -> Self {
-        match env::var_os("SHELL")
-            .as_deref()
-            .and_then(|p| Path::new(p).file_name())
-            .and_then(|n| n.to_str())
-        {
+        match env::var_os("SHELL").as_deref().and_then(shell_name) {
             Some("bash") => Self::Bash,
             Some("zsh") => Self::Zsh,
             Some("fish") => Self::Fish,
@@ -38,7 +36,19 @@ impl Shell {
         };
         format!("'{escaped}'")
     }
-    fn command(self, dir: &str) -> String {
+    fn append_command(self, dir: &str) -> String {
+        let arg = self.quote(dir);
+        if matches!(self, Self::Fish) {
+            format!(
+                "contains -- {arg} $PATH; or contains -- {arg}/ $PATH; or set -gx PATH $PATH {arg}"
+            )
+        } else {
+            format!(
+                "case \":${{PATH-}}:\" in *:{arg}:*|*:{arg}/:*) ;; *) export PATH=${{PATH:+\"$PATH:\"}}{arg} ;; esac"
+            )
+        }
+    }
+    fn legacy_command(self, dir: &str) -> String {
         let arg = self.quote(dir);
         if matches!(self, Self::Fish) {
             format!("if not contains -- {arg} $PATH\n    set -gx PATH {arg} $PATH\nend")
@@ -50,11 +60,26 @@ impl Shell {
     }
 }
 
+fn shell_name(shell: &OsStr) -> Option<&str> {
+    Path::new(shell).file_name()?.to_str()
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+enum ProfileEdit {
+    // Journals written by 0.3.8 have no edit field and used the prepend block.
+    #[default]
+    Prepend,
+    Append,
+    ReplacePrepend,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Profile {
     path: PathBuf,
     created: bool,
     leading_newline: bool,
+    #[serde(default)]
+    edit: ProfileEdit,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -66,23 +91,59 @@ pub(crate) struct PathPlan {
 
 impl PathPlan {
     pub(crate) fn activation(&self) -> String {
-        if matches!(self.shell, Shell::Other) {
-            return format!(
-                "Add {} to PATH in your shell configuration.",
-                self.directory
-            );
-        }
-        format!(
-            "Open a new terminal, or run this in the current shell:\n{}",
-            self.shell.command(&self.directory)
+        self.activation_in(
+            env::var_os("SHELL").as_deref().and_then(shell_name),
+            env::var_os("PATH").as_deref(),
         )
     }
-    fn block(&self, profile: &Profile) -> String {
-        let prefix = if profile.leading_newline { "\n" } else { "" };
+
+    fn activation_in(&self, shell: Option<&str>, path: Option<&OsStr>) -> String {
+        if path
+            .is_some_and(|path| env::split_paths(path).any(|dir| dir == Path::new(&self.directory)))
+        {
+            return format!("{} is already on PATH in this terminal.", self.directory);
+        }
+        let command = match shell {
+            Some("fish") => Shell::Fish.append_command(&self.directory),
+            Some("bash" | "zsh" | "sh" | "dash" | "ash" | "ksh" | "ksh93" | "mksh" | "yash") => {
+                Shell::Bash.append_command(&self.directory)
+            }
+            _ => {
+                return format!(
+                    "Append {} to PATH in your shell configuration.",
+                    self.directory
+                );
+            }
+        };
         format!(
-            "{prefix}{BEGIN}\n{}\n{END}\n",
-            self.shell.command(&self.directory)
+            "Run this command to add the installation directory to PATH in this terminal.\n{command}"
         )
+    }
+    fn block(&self, profile: &Profile, edit: ProfileEdit) -> String {
+        let prefix = if profile.leading_newline { "\n" } else { "" };
+        let command = if edit == ProfileEdit::Prepend {
+            self.shell.legacy_command(&self.directory)
+        } else {
+            self.shell.append_command(&self.directory)
+        };
+        format!("{prefix}{BEGIN}\n{command}\n{END}\n")
+    }
+
+    fn replace_block(
+        &self,
+        profile: &Profile,
+        text: &str,
+        from: ProfileEdit,
+        to: ProfileEdit,
+    ) -> Result<()> {
+        let old = self.block(profile, from);
+        if text.contains(&old) {
+            write_profile(
+                &profile.path,
+                &text.replacen(&old, &self.block(profile, to), 1),
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -153,6 +214,7 @@ fn make_plan(dir: &Path, shell: Shell, paths: Vec<PathBuf>) -> Result<PathPlan> 
             path,
             created: current.is_none(),
             leading_newline: current.is_some_and(|s| !s.is_empty() && !s.ends_with('\n')),
+            edit: ProfileEdit::Append,
         });
     }
     Ok(PathPlan {
@@ -171,15 +233,32 @@ fn select(plan: &PathPlan, present: bool) -> Result<PathPlan> {
     selected.profiles.clear();
     for profile in &plan.profiles {
         let contents = read(&profile.path)?.unwrap_or_default();
-        let matches = contents.contains(&plan.block(profile));
-        if (present && matches) || (!present && !marked(&contents)) {
-            selected.profiles.push(profile.clone());
-        } else if marked(&contents) && !matches {
+        let edit = if contents.contains(&plan.block(profile, ProfileEdit::Prepend)) {
+            if present {
+                ProfileEdit::Prepend
+            } else {
+                ProfileEdit::ReplacePrepend
+            }
+        } else if contents.contains(&plan.block(profile, ProfileEdit::Append)) {
+            if !present {
+                continue;
+            }
+            ProfileEdit::Append
+        } else if marked(&contents) {
             eprintln!(
                 "uapkg: keeping the edited setup block in {}",
                 profile.path.display()
             );
-        }
+            continue;
+        } else if present {
+            continue;
+        } else {
+            ProfileEdit::Append
+        };
+        selected.profiles.push(Profile {
+            edit,
+            ..profile.clone()
+        });
     }
     Ok(selected)
 }
@@ -206,6 +285,10 @@ fn write_profile(path: &Path, contents: &str) -> Result<()> {
 pub(crate) fn apply(plan: &PathPlan) -> Result<()> {
     for p in &plan.profiles {
         let current = read(&p.path)?.unwrap_or_default();
+        if p.edit == ProfileEdit::ReplacePrepend {
+            plan.replace_block(p, &current, ProfileEdit::Prepend, ProfileEdit::Append)?;
+            continue;
+        }
         if marked(&current) {
             continue;
         }
@@ -213,7 +296,7 @@ pub(crate) fn apply(plan: &PathPlan) -> Result<()> {
         if !next.is_empty() && !next.ends_with('\n') && !p.leading_newline {
             next.push('\n');
         }
-        next.push_str(&plan.block(p));
+        next.push_str(&plan.block(p, p.edit));
         write_profile(&p.path, &next)?;
     }
     Ok(())
@@ -224,7 +307,11 @@ pub(crate) fn remove(plan: &PathPlan) -> Result<()> {
         let Some(current) = read(&p.path)? else {
             continue;
         };
-        let block = plan.block(p);
+        if p.edit == ProfileEdit::ReplacePrepend {
+            plan.replace_block(p, &current, ProfileEdit::Append, ProfileEdit::Prepend)?;
+            continue;
+        }
+        let block = plan.block(p, p.edit);
         let Some(start) = current.find(&block) else {
             continue;
         };
@@ -254,6 +341,98 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     #[test]
+    fn printed_activation_uses_the_selected_directory_in_the_current_shell() -> Result<()> {
+        use std::{os::unix::fs::PermissionsExt, process::Command};
+        let home = tempfile::tempdir()?;
+        let directory = home.path().canonicalize()?.join(r"custom ' [$bin]\tools");
+        fs::create_dir(&directory)?;
+        let launcher = directory.join("uapkg");
+        fs::write(&launcher, "#!/bin/sh\nexit 0\n")?;
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700))?;
+        let plan = make_plan(&directory, Shell::Other, vec![])?;
+        let earlier = home.path().join("earlier");
+        fs::create_dir(&earlier)?;
+        let other_launcher = earlier.join("uapkg");
+        fs::hard_link(&launcher, &other_launcher)?;
+        let present = format!("{}:{}:/bin", earlier.display(), directory.display());
+        let trailing_slash = format!("{}:{}/:/bin", earlier.display(), directory.display());
+        let child = directory.join("child").display().to_string();
+        for path in [&present, &trailing_slash] {
+            assert_eq!(
+                plan.activation_in(Some("bash"), Some(OsStr::new(path))),
+                format!(
+                    "{} is already on PATH in this terminal.",
+                    directory.display()
+                )
+            );
+        }
+        assert_eq!(
+            plan.activation_in(Some("tcsh"), None),
+            format!(
+                "Append {} to PATH in your shell configuration.",
+                directory.display()
+            )
+        );
+        for shell in ["sh", "dash", "bash", "zsh", "fish"] {
+            if Command::new(shell).arg("--version").output().is_err() {
+                continue;
+            }
+            let message = plan.activation_in(Some(shell), None);
+            let lines: Vec<_> = message.lines().collect();
+            assert_eq!(lines.len(), 2, "{message}");
+            let command = lines[1];
+            for (initial, expected_path, expected_launcher) in [
+                (String::new(), directory.display().to_string(), &launcher),
+                (
+                    earlier.display().to_string(),
+                    format!("{}:{}", earlier.display(), directory.display()),
+                    &other_launcher,
+                ),
+                (present.clone(), present.clone(), &other_launcher),
+                (
+                    trailing_slash.clone(),
+                    trailing_slash.clone(),
+                    &other_launcher,
+                ),
+                (
+                    child.clone(),
+                    format!("{child}:{}", directory.display()),
+                    &launcher,
+                ),
+            ] {
+                let check = if shell == "fish" {
+                    format!(
+                        "set -gx PATH (string split -n : -- \"$INITIAL\"); {command}; {command}; command -s uapkg; printf '%s\\n' \"$PATH\""
+                    )
+                } else {
+                    format!(
+                        "export PATH=\"$INITIAL\"; {command}; {command}; command -v uapkg; printf '%s\\n' \"$PATH\""
+                    )
+                };
+                let result = Command::new(shell)
+                    .args(["-c", &check])
+                    .env("INITIAL", initial)
+                    .env("HOME", home.path())
+                    .env("XDG_CONFIG_HOME", home.path())
+                    .env("ZDOTDIR", home.path())
+                    .output()?;
+                assert!(
+                    result.status.success(),
+                    "{shell}: {}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                assert_eq!(
+                    String::from_utf8(result.stdout)?,
+                    format!("{}\n{expected_path}\n", expected_launcher.display()),
+                    "{shell}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn shell_profiles_resolve_the_launcher_and_add_its_directory_only_once() -> Result<()> {
         use std::{os::unix::fs::PermissionsExt, process::Command};
         let home = tempfile::tempdir()?;
@@ -274,9 +453,9 @@ mod tests {
             let plan = make_plan(&directory, kind, vec![profile.clone()])?;
             apply(&plan)?;
             let check = if matches!(kind, Shell::Fish) {
-                "source \"$PROFILE\"; source \"$PROFILE\"; command -s uapkg; string join : $PATH"
+                "set -gx PATH /first /second; source \"$PROFILE\"; source \"$PROFILE\"; command -s uapkg; string join : $PATH"
             } else {
-                ". \"$PROFILE\"; . \"$PROFILE\"; command -v uapkg; printf '%s\\n' \"$PATH\""
+                "export PATH=/first:/second; . \"$PROFILE\"; . \"$PROFILE\"; command -v uapkg; printf '%s\\n' \"$PATH\""
             };
             let result = Command::new(shell)
                 .args(["-c", check])
@@ -294,13 +473,8 @@ mod tests {
             let mut lines = stdout.lines();
             assert_eq!(lines.next(), launcher.to_str(), "{shell}: {stdout}");
             assert_eq!(
-                lines
-                    .next()
-                    .unwrap()
-                    .split(':')
-                    .filter(|entry| Path::new(entry) == directory)
-                    .count(),
-                1
+                lines.next(),
+                Some(format!("/first:/second:{}", directory.display()).as_str())
             );
             remove(&plan)?;
             assert!(!profile.exists());
@@ -319,6 +493,71 @@ mod tests {
         assert_eq!(fs::read(file)?, before);
         Ok(())
     }
+
+    #[test]
+    fn repairs_and_rolls_back_only_exact_legacy_blocks() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let profile = home.path().join("profile");
+        for (shell, command) in [
+            (
+                "Bash",
+                "case \":$PATH:\" in\n    *:'/tools':*) ;;\n    *) export PATH='/tools'${PATH:+\":$PATH\"} ;;\nesac",
+            ),
+            (
+                "Fish",
+                "if not contains -- '/tools' $PATH\n    set -gx PATH '/tools' $PATH\nend",
+            ),
+        ] {
+            let old: PathPlan = serde_json::from_value(serde_json::json!({
+                "directory": "/tools", "shell": shell,
+                "profiles": [{ "path": profile, "created": false, "leading_newline": true }]
+            }))?;
+            let original = "# user profile";
+            let legacy = format!("{original}\n{BEGIN}\n{command}\n{END}\n");
+            fs::write(&profile, &legacy)?;
+
+            // A 0.3.8 journal can still undo either an install or an uninstall.
+            remove(&old)?;
+            assert_eq!(fs::read_to_string(&profile)?, original);
+            apply(&old)?;
+            assert_eq!(fs::read_to_string(&profile)?, legacy);
+            assert_eq!(installed(&old)?.profiles[0].edit, ProfileEdit::Prepend);
+
+            let with_trailing_line = format!("{legacy}# added later\n");
+            fs::write(&profile, &with_trailing_line)?;
+            let delta: PathPlan = serde_json::from_value(serde_json::to_value(pending(&old)?)?)?;
+            assert_eq!(delta.profiles[0].edit, ProfileEdit::ReplacePrepend);
+            remove(&delta)?;
+            assert_eq!(fs::read_to_string(&profile)?, with_trailing_line);
+            apply(&delta)?;
+            let updated = fs::read_to_string(&profile)?;
+            assert_eq!(
+                updated,
+                with_trailing_line.replace(command, &old.shell.append_command("/tools"))
+            );
+            assert!(pending(&old)?.profiles.is_empty());
+            assert_eq!(installed(&old)?.profiles[0].edit, ProfileEdit::Append);
+            remove(&delta)?;
+            assert_eq!(fs::read_to_string(&profile)?, with_trailing_line);
+
+            apply(&delta)?;
+            remove(&installed(&old)?)?;
+            assert_eq!(
+                fs::read_to_string(&profile)?,
+                format!("{original}\n# added later\n")
+            );
+
+            let edited = with_trailing_line.replace(command, "# customized");
+            fs::write(&profile, &edited)?;
+            assert!(pending(&old)?.profiles.is_empty());
+            assert!(installed(&old)?.profiles.is_empty());
+            apply(&delta)?;
+            remove(&delta)?;
+            assert_eq!(fs::read_to_string(&profile)?, edited);
+        }
+        Ok(())
+    }
+
     #[test]
     fn restores_exact_original_and_preserves_edited_blocks() -> Result<()> {
         let home = tempfile::tempdir()?;

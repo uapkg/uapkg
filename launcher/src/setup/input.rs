@@ -215,7 +215,6 @@ pub(super) fn confirm(options: &mut Options, default: &str) -> Result<bool> {
         "Install"
     };
     loop {
-        super::report_conflicts(&options.directory);
         eprintln!(
             "\n{verb} UAPKG in {}\nDefault CLI: {}\nPersistent PATH changes: {}",
             options.directory.display(),

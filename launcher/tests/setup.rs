@@ -21,7 +21,12 @@ fn sandboxed(exe: &Path, home: &Path, args: &[&str]) -> Output {
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env(
                 "PATH",
-                std::env::join_paths([home.join("custom bin"), home.join(".uapkg/bin")]).unwrap(),
+                std::env::join_paths([
+                    home.join("other bin"),
+                    home.join("custom bin"),
+                    home.join(".uapkg/bin"),
+                ])
+                .unwrap(),
             )
             .current_dir(home.join("project")),
     )
@@ -116,7 +121,16 @@ fn browser_setup_repair_and_uninstall_keep_the_profile_and_project_pin() {
         "--install-dir",
         bin.to_str().unwrap(),
     ];
-    ok(sandboxed(&source, home, &install));
+    let other_bin = home.join("other bin");
+    fs::create_dir(&other_bin).unwrap();
+    let other = other_bin.join(target.file_name().unwrap());
+    fs::hard_link(&source, &other).unwrap();
+    let output = sandboxed(&source, home, &install);
+    let warning = String::from_utf8_lossy(&output.stderr);
+    assert!(warning.contains(other.to_str().unwrap()), "{warning}");
+    assert!(warning.contains(target.to_str().unwrap()), "{warning}");
+    ok(output);
+    fs::remove_file(other).unwrap();
     let receipt = bin.join("uapkg-install.json");
     let sidecar = bin.join("uapkg-bootstrap.json");
     let original = fs::read(&receipt).unwrap();
