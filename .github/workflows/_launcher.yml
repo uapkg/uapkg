@@ -79,10 +79,11 @@ jobs:
       - name: Exercise setup, repair and uninstall using the release archive
         shell: bash
         env:
-          UAPKG_TEST_SETUP_LAUNCHER: ${{ runner.temp }}/uapkg-setup-qualification/${{ matrix.executable }}
+          UAPKG_TEST_SETUP_LAUNCHER: ${{ github.workspace }}/dist/native/setup-qualification/${{ matrix.executable }}
         run: |
-          mkdir -p "$(dirname "$UAPKG_TEST_SETUP_LAUNCHER")"
-          tar -xzf dist/native/launcher/*.tar.gz -C "$(dirname "$UAPKG_TEST_SETUP_LAUNCHER")"
+          # A workspace-relative directory works with GNU tar on Windows and BSD tar on macOS.
+          mkdir -p dist/native/setup-qualification
+          tar -xzf dist/native/launcher/*.tar.gz -C dist/native/setup-qualification
           vp run launcher:test -- --target '${{ matrix.target }}' --test setup
       - name: Inspect executable architecture and Linux ABI
         if: runner.os != 'macOS'
