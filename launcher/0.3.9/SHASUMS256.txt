@@ -1,0 +1,7 @@
+a2fb886bb8dd1c30effc7e9967fde610243709b7316f560721dfd90c61a5b2d9  uapkg-launcher-0.3.9-darwin-arm64.tar.gz
+606135d46eb94d940b14005473cbc2ed9a6c669d36f04617a0c9ea69620dd6e1  uapkg-launcher-0.3.9-darwin-x64.tar.gz
+9cf146f2aeae037d96135a86096347cbadb162e10034a8d60f6e24bff38b5463  uapkg-launcher-0.3.9-linux-arm64.tar.gz
+7a16d744c0feddf41f1a4e0ef1f2c02f9a3692a3aa697e4d142c3284773de7c1  uapkg-launcher-0.3.9-linux-x64-musl.tar.gz
+17deb90f2ab79592bba42fb96cbdd260c9769b8a7ff174d10d7ae91f5d3dcb0b  uapkg-launcher-0.3.9-linux-x64.tar.gz
+a9ea583a030c29b9d928caf438b8c7d5fb688aeaec01c28b5324d095cd688e36  uapkg-launcher-0.3.9-win-arm64.tar.gz
+5b3a011a9c6aec2b097ff1e74bbac3304a11f8498a478946450dd09f37ab7804  uapkg-launcher-0.3.9-win-x64.tar.gz
