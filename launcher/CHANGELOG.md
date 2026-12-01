@@ -1,5 +1,11 @@
 # uapkg-launcher
 
+## 0.3.10
+
+### Patch Changes
+
+- [`2cb1d8a`](https://github.com/uapkg/uapkg/commit/2cb1d8ab4afb7b2e1ed218cdb3d3ff614382cb6c) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - Setup prompts you to open a new terminal after updating PATH. When the default CLI is pinned, the setup summary shows where the pin came from and which version `latest` selects, when available.
+
 ## 0.3.9
 
 ### Patch Changes
