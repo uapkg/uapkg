@@ -7,6 +7,7 @@ pub mod github;
 mod listings;
 mod maintenance;
 pub mod model;
+pub mod notices;
 mod preparation;
 pub mod release_age;
 pub mod routing;
@@ -152,16 +153,16 @@ fn launcher_command(context: &ContextPaths, invocation: &Invocation) -> Result<i
         (Some("version"), ["install", version]) => {
             let _check = track_explicit_cli_check(context, version, invocation.offline)?;
             let resolution = catalog::resolve(context, "cli", version, invocation.offline, true)?;
-            catalog::emit(&resolution.messages);
+            notices::emit(&resolution.messages, false);
             let installed =
                 engines::ensure_installed(context, &resolution.version, invocation.offline)?;
             catalog::activate(context, "cli", &resolution)?;
-            println!(
+            notices::status(format_args!(
                 "CLI {} is installed at {}.",
                 installed.engine.version,
                 installed.root.display()
-            );
-            catalog::emit(&resolution.messages);
+            ));
+            notices::emit(&resolution.messages, false);
         }
         (Some("version"), ["list"]) => {
             print!(
@@ -245,9 +246,9 @@ fn launcher_command(context: &ContextPaths, invocation: &Invocation) -> Result<i
             };
             let resolution =
                 catalog::resolve(context, "cli", &version, invocation.offline, explicit)?;
-            catalog::emit(&resolution.messages);
+            notices::emit(&resolution.messages, false);
             println!("{}", resolution.version);
-            catalog::emit(&resolution.messages);
+            notices::emit(&resolution.messages, false);
         }
         (Some("version"), ["--help"] | ["-h"] | []) => println!(
             "Usage: uapkg version install <version-selector> | list [available] | default [version-selector] | current"
@@ -308,6 +309,6 @@ fn delegate_development(
         .args(args)
         .env("UAPKG_LAUNCHER_VERSION", VERSION)
         .env("UAPKG_LAUNCHER_EXECUTABLE", &context.executable);
-    catalog::apply_notices(&mut command, &[])?;
+    notices::apply(&mut command, &[]);
     engines::execute(command, diagnostic, invocation)
 }

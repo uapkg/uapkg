@@ -109,11 +109,16 @@ Run `vp run launcher:schema` to regenerate the embedded schema and
 wrappers regenerate before native compilation, and CI rejects stale generated
 artifacts. Direct Cargo builds use the checked-in artifact without invoking Node.
 
-The launcher preserves Unix process replacement and direct Windows terminal
-inheritance. Startup notices use stderr; the narrow versioned
-`UAPKG_LAUNCHER_NOTICES` payload asks the CLI to repeat them at normal completion.
-Older engines may only show startup notices. No footer is guaranteed after forced
-termination. Machine stdout and delegated exit codes remain unchanged.
+The launcher preserves Unix process replacement, direct Windows terminal
+inheritance, and delegated exit codes. It writes routine update progress and
+notices to stdout, including when redirected. Errors and release moderation
+warnings go to stderr.
+
+The launcher passes routine notices in `UAPKG_LAUNCHER_UPDATE_NOTICES` and
+moderation warnings in `UAPKG_LAUNCHER_NOTICES`. The CLI repeats each group on
+its original stream at normal exit. Older engines ignore the routine notice
+payload and display those notices only at launcher startup. A new CLI paired
+with an older launcher repeats its original notice payload on stderr.
 
 `launcher-update` verifies the independent launcher artifact, checks the staged
 executable, and preserves the existing journal, verified backup, rollback, and

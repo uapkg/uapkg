@@ -3,6 +3,7 @@ use crate::{
     catalog::{self, Resolution},
     engines, maintenance,
     model::{Engine, Receipt, Settings, platform},
+    notices::Notice,
     routing::Invocation,
     storage::{ContextPaths, atomic_json},
 };
@@ -458,7 +459,7 @@ fn missing_quarantined_engines_still_follow_required_fallback() -> Result<()> {
             .resolution
             .messages
             .iter()
-            .any(|message| message.contains("quarantined"))
+            .any(|notice| matches!(notice, Notice::Warning(text) if text.contains("quarantined")))
     );
     Ok(())
 }
@@ -616,7 +617,9 @@ fn preview_replacements_install_the_published_target_instead_of_a_cached_preview
         },
     )?;
     assert_eq!(prepared.installed.engine.version, "2.0.0");
-    assert!(prepared.resolution.messages[0].contains("2.0.0-alpha.1 -> 2.0.0"));
+    assert!(
+        matches!(&prepared.resolution.messages[0], Notice::Info(text) if text.contains("2.0.0-alpha.1 -> 2.0.0"))
+    );
     Ok(())
 }
 

@@ -3,6 +3,7 @@ use crate::{
     catalog::{self, Index, Selector},
     github, maintenance,
     model::{exact_version, platform, read_json, relative_path},
+    notices::{self, Notice},
     release_age::{self, MinimumReleaseAge, automatic_candidate},
     storage::{ContextPaths, ExtraFields, atomic_json, lock},
 };
@@ -352,7 +353,7 @@ pub fn ownership_instructions(method: &str) -> Result<()> {
 #[derive(Default)]
 pub struct UpdateMaintenance {
     pub restart: bool,
-    pub notices: Vec<String>,
+    pub notices: Vec<Notice>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -378,7 +379,7 @@ fn tracked_selector(context: &ContextPaths) -> Result<String> {
     Ok(tracking.selector)
 }
 
-fn update_notices(current: &str, next: &str, owner: &str, requested: &str) -> Vec<String> {
+fn update_notices(current: &str, next: &str, owner: &str, requested: &str) -> Vec<Notice> {
     let action = match owner {
         "standalone" if requested == "latest" => {
             "Use `uapkg launcher-update` to install it.".into()
@@ -391,8 +392,10 @@ fn update_notices(current: &str, next: &str, owner: &str, requested: &str) -> Ve
         _ => "Update UAPKG through its original installation method.".into(),
     };
     vec![
-        format!("A new UAPKG launcher update is available. {current} -> {next}"),
-        action,
+        Notice::Info(format!(
+            "A new UAPKG launcher update is available. {current} -> {next}"
+        )),
+        Notice::Info(action),
     ]
 }
 
@@ -465,7 +468,7 @@ fn maintain_selected(
             Ok(Replacement::Installed) => {
                 // Maintenance keeps following the existing selector. The next
                 // launcher can reuse that intent with the timestamp we saved.
-                eprintln!("uapkg: Updated launcher to {next}.");
+                notices::status(format_args!("uapkg: Updated launcher to {next}."));
                 return Ok(UpdateMaintenance {
                     restart: true,
                     notices: Vec::new(),
@@ -512,10 +515,10 @@ pub fn update(context: &ContextPaths, requested: Option<&str>) -> Result<()> {
             .is_le()
     {
         catalog::activate(context, "launcher", &resolution)?;
-        println!("The launcher is up to date.");
+        notices::status(format_args!("The launcher is up to date."));
         return Ok(());
     }
-    catalog::emit(&resolution.messages);
+    notices::emit(&resolution.messages, false);
     let mode = if required {
         UpdateMode::Required
     } else if selector == Selector::Latest {
@@ -527,13 +530,13 @@ pub fn update(context: &ContextPaths, requested: Option<&str>) -> Result<()> {
     match install(context, &resolution.version, &index, mode)? {
         Replacement::Installed => {
             catalog::activate(context, "launcher", &resolution)?;
-            println!("Updated launcher to {}.", resolution.version);
-            catalog::emit(&resolution.messages);
+            notices::status(format_args!("Updated launcher to {}.", resolution.version));
+            notices::emit(&resolution.messages, false);
         }
         Replacement::AlreadyPresent(version) => {
             resolution.version = version;
             catalog::activate(context, "launcher", &resolution)?;
-            println!("The launcher is up to date.");
+            notices::status(format_args!("The launcher is up to date."));
         }
     }
     Ok(())
@@ -1216,7 +1219,11 @@ mod tests {
             assert_eq!(attempted, expected.is_some());
             assert_eq!(result.restart, expected.is_some());
             if !result.restart && current != "1.2.0" {
-                assert!(result.notices.iter().any(|notice| notice.contains("1.2.0")));
+                assert!(
+                    result.notices.iter().any(
+                        |notice| matches!(notice, Notice::Info(text) if text.contains("1.2.0"))
+                    )
+                );
             }
             assert_eq!(index.aliases["latest"], "1.2.0");
             assert!(!context.home.exists());

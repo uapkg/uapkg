@@ -1,6 +1,7 @@
 use crate::{
     archive, catalog, diagnostics, github,
     model::{Engine, exact_version, platform, read_json, relative_path},
+    notices,
     storage::{ContextPaths, atomic_json, lock},
 };
 use anyhow::{Context, Result, ensure};
@@ -8,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
     fs,
-    io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -301,9 +301,9 @@ fn install_release(
         };
         let progress = format!("Installing UAPKG CLI {version}...");
         if let Some(reason) = reason {
-            eprintln!("{reason}\n{progress}");
+            notices::status(format_args!("{reason}\n{progress}"));
         } else {
-            eprintln!("{progress}");
+            notices::status(format_args!("{progress}"));
         }
         let archive_path = stage.join("engine.tar.gz");
         github::download_artifact(&client, "cli", version, target, &archive_path)?;
@@ -459,6 +459,7 @@ fn install_cache(
 pub(crate) fn engine_command(
     context: &ContextPaths,
     installed: &InstalledEngine,
+    messages: &[notices::Notice],
 ) -> Result<Command> {
     let mut command = Command::new(
         installed
@@ -472,12 +473,13 @@ pub(crate) fn engine_command(
         .env("UAPKG_LAUNCHER_VERSION", crate::model::VERSION)
         .env("UAPKG_LAUNCHER_EXECUTABLE", &context.executable)
         .env("UAPKG_CLI_VERSION", &installed.engine.version);
+    notices::apply(&mut command, messages);
     Ok(command)
 }
 
 fn probe_engine(context: &ContextPaths, installed: &InstalledEngine) -> Result<()> {
     let version = crate::updater::probe_version(
-        engine_command(context, installed)?
+        engine_command(context, installed, &[])?
             .arg("--version")
             .env("UAPKG_OFFLINE", "1")
             .current_dir(&context.home),
@@ -523,19 +525,12 @@ pub fn delegate(
     installed: &InstalledEngine,
     args: &[OsString],
     diagnostic: Option<&diagnostics::LauncherContext>,
-    notices: &[String],
+    messages: &[notices::Notice],
     invocation: &crate::routing::Invocation,
 ) -> Result<i32> {
     known_policy(context, &installed.engine.version)?;
-    let mut command = engine_command(context, installed)?;
-    catalog::apply_notices(&mut command, notices)?;
-    if !notices.is_empty() {
-        let mut stderr = std::io::stderr().lock();
-        for notice in notices {
-            let _ = writeln!(stderr, "uapkg: {notice}");
-        }
-        let _ = writeln!(stderr);
-    }
+    let mut command = engine_command(context, installed, messages)?;
+    notices::emit(messages, true);
     command.args(args);
     execute(command, diagnostic, invocation)
 }

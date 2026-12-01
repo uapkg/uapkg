@@ -11,12 +11,15 @@ use std::{
 };
 
 fn sandboxed(exe: &Path, home: &Path, args: &[&str]) -> Output {
+    let inherited_footer = r#"{"schemaVersion":1,"messages":["Notice from the parent command"]}"#;
     support::output(
         Command::new(exe)
             .args(args)
             .env("HOME", home)
             .env("USERPROFILE", home)
             .env("UAPKG_OFFLINE", "1")
+            .env("UAPKG_LAUNCHER_NOTICES", inherited_footer)
+            .env("UAPKG_LAUNCHER_UPDATE_NOTICES", inherited_footer)
             .env("ZDOTDIR", home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env(
@@ -72,6 +75,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const argv = process.argv.slice(2);
 if (argv[0] === '--version' && process.env.UAPKG_OFFLINE === '1') {
+  if (process.env.UAPKG_LAUNCHER_UPDATE_NOTICES || process.env.UAPKG_LAUNCHER_NOTICES) {
+    throw new Error('The setup version probe inherited notices from the parent command');
+  }
   console.log(process.env.UAPKG_CLI_VERSION);
 } else if (argv[0] === 'config' && argv[1] === 'set' && argv[2] === 'launcher.defaultCliVersion' && argv[4] === '--global') {
   const configPath = path.join(process.env.HOME, '.uapkg', 'config.json');

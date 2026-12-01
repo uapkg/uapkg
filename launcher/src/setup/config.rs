@@ -58,7 +58,7 @@ impl Change {
         if let Some(prior) = before.as_ref() {
             fs::write(&staged, prior)?;
         }
-        let result = engines::engine_command(context, engine)?
+        let result = engines::engine_command(context, engine, &[])?
             .args([
                 "config",
                 "set",

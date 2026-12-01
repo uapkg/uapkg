@@ -24,8 +24,13 @@ const noticesSchema = z
 
 /** Consume once so nested CLI processes cannot repeat their parent's notices. */
 export function registerLauncherNoticeFooter(): void {
-  const raw = process.env.UAPKG_LAUNCHER_NOTICES;
-  delete process.env.UAPKG_LAUNCHER_NOTICES;
+  registerFooter('UAPKG_LAUNCHER_NOTICES', 2);
+  registerFooter('UAPKG_LAUNCHER_UPDATE_NOTICES', 1);
+}
+
+function registerFooter(envName: string, fd: 1 | 2): void {
+  const raw = process.env[envName];
+  delete process.env[envName];
   let messages: string[] = [];
   if (raw && raw.length <= 16_384) {
     try {
@@ -37,12 +42,12 @@ export function registerLauncherNoticeFooter(): void {
   }
   if (messages.length === 0) return;
   process.once('exit', () => {
-    // Run after bootstrap reports command errors. Synchronous stderr writes
+    // Run after bootstrap reports command errors. Synchronous writes
     // also work when the argument parser exits without returning.
     try {
-      writeSync(2, `\n${messages.map((message) => `uapkg: ${message}\n`).join('')}`);
+      writeSync(fd, `\n${messages.map((message) => `uapkg: ${message}\n`).join('')}`);
     } catch {
-      /* Preserve command status when stderr is closed. */
+      /* Preserve command status and other notices when a stream is closed. */
     }
   });
 }

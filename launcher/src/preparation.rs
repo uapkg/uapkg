@@ -4,6 +4,7 @@ use crate::{
     engines::{self, InstalledEngine},
     maintenance,
     model::Settings,
+    notices::Notice,
     routing::{self, Invocation, Scope, VersionSelection},
     storage::ContextPaths,
 };
@@ -103,7 +104,7 @@ fn prepare_with(
         // notices still apply to diagnostics and disabled automatic updates.
         resolution
             .messages
-            .retain(|message| !message.starts_with("A new cli version is available:"));
+            .retain(|notice| matches!(notice, Notice::Warning(_)));
     }
     let updated = if known_active && allow_optional_maintenance {
         update(&mut resolution)

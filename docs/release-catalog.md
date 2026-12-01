@@ -217,7 +217,8 @@ project pins keep their values. Set `launcher.autoCLIUpdate` to `false` to recei
 notices and install updates manually. Offline or site-unavailable operation uses
 the last verified metadata and installed versions. Known replacements apply, and a
 required version missing locally fails clearly. Preview replacement notices report
-the requested and resolved versions on stderr.
+the requested and resolved versions on stdout. Warnings about yanked or quarantined
+releases go to stderr.
 
 ## Signing and trust
 

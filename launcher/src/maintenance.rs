@@ -2,6 +2,7 @@ use crate::{
     catalog::{self, Index, Resolution},
     engines::{self, InstalledEngine},
     model::{exact_version, platform, read_json},
+    notices::Notice,
     release_age::{self, MinimumReleaseAge, automatic_candidate},
     storage::{ContextPaths, ExtraFields, atomic_json, lock, open_lock, preserve_json_fields},
 };
@@ -235,16 +236,16 @@ fn maintain_cli_selected(
                 .unwrap_or(update.version);
             return (installed.engine.version == resolution.version).then_some(installed);
         }
-        resolution
-            .messages
-            .push("Could not automatically update the UAPKG CLI.".into());
+        resolution.messages.push(Notice::Warning(
+            "Could not automatically update the UAPKG CLI.".into(),
+        ));
     }
     resolution.messages.extend([
-        format!(
+        Notice::Info(format!(
             "A new UAPKG CLI update is available. {} -> {latest}",
             resolution.version
-        ),
-        "Use `uapkg version install latest` to install it.".into(),
+        )),
+        Notice::Info("Use `uapkg version install latest` to install it.".into()),
     ]);
     None
 }
@@ -387,11 +388,15 @@ mod tests {
             );
             assert_eq!(attempted, auto_update);
             assert_eq!(active.version, "1.9.0");
-            assert!(
+            assert!(active.messages.iter().any(
+                |notice| matches!(notice, Notice::Info(text) if text.contains("1.9.0 -> 2.0.0"))
+            ));
+            assert_eq!(
                 active
                     .messages
                     .iter()
-                    .any(|line| line.contains("1.9.0 -> 2.0.0"))
+                    .any(|notice| matches!(notice, Notice::Warning(_))),
+                auto_update
             );
             assert_eq!(
                 catalog::active_version(&context, "cli", "latest")?.as_deref(),
@@ -525,17 +530,14 @@ mod tests {
             .is_none()
         );
         assert_eq!(active.version, "1.10.0");
-        assert!(
-            active
-                .messages
-                .iter()
-                .any(|message| message.contains("1.10.0 -> 2.0.0"))
-        );
+        assert!(active.messages.iter().any(
+            |notice| matches!(notice, Notice::Info(text) if text.contains("1.10.0 -> 2.0.0"))
+        ));
         assert!(
             !active
                 .messages
                 .iter()
-                .any(|message| message.contains("Could not automatically"))
+                .any(|notice| matches!(notice, Notice::Warning(_)))
         );
         Ok(())
     }

@@ -1,6 +1,7 @@
 use crate::{
     github,
     model::{exact_version, read_json},
+    notices::Notice,
     storage::{ContextPaths, ExtraFields, atomic_json, lock, preserve_json_fields},
 };
 use anyhow::{Context, Result, ensure};
@@ -271,7 +272,7 @@ impl Index {
     }
 
     /// Moderation never changes channels or treats build metadata as precedence.
-    pub fn resolve_release(&self, version: &str, platform: &str) -> Result<(String, Vec<String>)> {
+    pub fn resolve_release(&self, version: &str, platform: &str) -> Result<(String, Vec<Notice>)> {
         let Some((kind, status)) = self.release(version).and_then(Release::unavailable) else {
             return Ok((version.into(), Vec::new()));
         };
@@ -305,11 +306,11 @@ impl Index {
             .with_context(|| format!("Release {version} is {kind}: {}. No previous un-yanked, un-quarantined release is available for {platform} in this channel.", status.display_reason()))?;
         Ok((
             replacement.clone(),
-            vec![format!(
+            vec![Notice::Warning(format!(
                 "The requested {} release is {kind}: {version} -> {replacement}. Reason: {}",
                 self.product,
                 status.display_reason()
-            )],
+            ))],
         ))
     }
 }
@@ -408,7 +409,7 @@ pub(crate) struct Tracking {
 pub struct Resolution {
     pub requested: String,
     pub version: String,
-    pub messages: Vec<String>,
+    pub messages: Vec<Notice>,
 }
 
 fn read_resolutions(path: &std::path::Path) -> Result<Resolutions> {
@@ -536,7 +537,7 @@ fn optional_resolution(
                 requested.to_owned()
             } else if let Some(replacements) = replacements(context, product, offline)? {
                 if let Some(target) = replacements.replacements.get(requested) {
-                    messages.push(format!("The requested {product} preview has retired: {requested} -> {target}. Update the configured version selector."));
+                    messages.push(Notice::Info(format!("The requested {product} preview has retired: {requested} -> {target}. Update the configured version selector.")));
                     target.clone()
                 } else {
                     requested.to_owned()
@@ -559,7 +560,7 @@ fn optional_resolution(
                         .cmp_precedence(&exact_version(active)?)
                         .is_gt()
                 {
-                    messages.push(format!("A new {product} version is available: {active} -> {latest}. Run `uapkg {}` to update.", if product == "cli" { "version install latest" } else { "launcher-update" }));
+                    messages.push(Notice::Info(format!("A new {product} version is available: {active} -> {latest}. Run `uapkg {}` to update.", if product == "cli" { "version install latest" } else { "launcher-update" })));
                 }
                 active.clone()
             } else {
@@ -580,7 +581,7 @@ fn optional_resolution(
     if let Selector::Preview { .. } = selector(requested)?
         && exact_version(&version)?.pre.is_empty()
     {
-        messages.push(format!("The requested {product} preview is now stable: {requested} -> {version}. Update the configured version selector."));
+        messages.push(Notice::Info(format!("The requested {product} preview is now stable: {requested} -> {version}. Update the configured version selector.")));
     }
     Ok(Some(Resolution {
         requested: requested.to_owned(),
@@ -632,21 +633,6 @@ pub fn activate(context: &ContextPaths, product: &str, resolution: &Resolution) 
         .active
         .insert(resolution.requested.clone(), resolution.version.clone());
     atomic_json(&path, &state)
-}
-pub fn emit(messages: &[String]) {
-    for message in messages {
-        eprintln!("uapkg: {message}");
-    }
-}
-pub fn apply_notices(command: &mut std::process::Command, messages: &[String]) -> Result<()> {
-    command.env_remove("UAPKG_LAUNCHER_NOTICES");
-    if !messages.is_empty() {
-        command.env(
-            "UAPKG_LAUNCHER_NOTICES",
-            serde_json::to_string(&serde_json::json!({"schemaVersion":1,"messages":messages}))?,
-        );
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -960,7 +946,9 @@ mod tests {
         .unwrap();
         let ordinary = resolve(&context, "cli", "latest", true, false).unwrap();
         assert_eq!(ordinary.version, "1.9.0");
-        assert!(ordinary.messages[0].contains("1.9.0 -> 2.0.0"));
+        assert!(
+            matches!(&ordinary.messages[0], Notice::Info(text) if text.contains("1.9.0 -> 2.0.0"))
+        );
         let explicit = resolve(&context, "cli", "latest", true, true).unwrap();
         assert_eq!(explicit.version, "2.0.0");
         assert_eq!(
@@ -1001,7 +989,9 @@ mod tests {
         );
         let retired = resolve(&context, "cli", "2.0.0-alpha.1", true, false).unwrap();
         assert_eq!(retired.version, "2.0.0");
-        assert!(retired.messages[0].contains("2.0.0-alpha.1 -> 2.0.0"));
+        assert!(
+            matches!(&retired.messages[0], Notice::Info(text) if text.contains("2.0.0-alpha.1 -> 2.0.0"))
+        );
         assert!(
             crate::engines::ensure_installed(&context, &retired.version, true).is_err(),
             "Known replacement cannot fall back to an old preview when binary is missing"
@@ -1083,10 +1073,9 @@ mod tests {
             let resolution = resolve(&context, "cli", requested, true, false).unwrap();
             assert_eq!(resolution.version, "1.7.0");
             assert!(
-                resolution
-                    .messages
-                    .iter()
-                    .any(|message| message.contains("Reason:"))
+                resolution.messages.iter().any(
+                    |notice| matches!(notice, Notice::Warning(text) if text.contains("Reason:"))
+                )
             );
         }
         let resolution = resolve(&context, "cli", "latest", true, false).unwrap();

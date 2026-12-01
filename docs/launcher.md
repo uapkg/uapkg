@@ -230,10 +230,8 @@ can only select the stable version of the same base, such as `2.0.0`.
 
 The launcher never infers promotion from a missing release, a 404, or elapsed time.
 It uses the release site's published policy. A retired-preview notice displays
-both the requested and resolved version; project manifests are never rewritten.
-Update and promotion notices go to stderr at startup and normal CLI completion.
-Older CLIs may show only the startup notice. Forced termination cannot guarantee
-a completion notice.
+both the requested and resolved version. See [Launcher and CLI updates](#launcher-and-cli-updates)
+for where update and preview promotion notices appear. Project manifests keep their original pins.
 
 ## Offline execution and recovery
 
@@ -339,7 +337,18 @@ meaning.
 Use `uapkg config get <key>` to see the effective value. Both settings default to
 `true`. They require CLI 1.7.1 or later. To edit these settings while using an
 older pinned CLI, select a newer version for the config command with
-`--cli-version`. Availability notices appear before and after CLI output on stderr.
+`--cli-version`.
+
+The launcher writes routine update progress and notices to stdout. When an update
+or preview promotion notice applies, it appears before the CLI's output and the
+CLI repeats it on normal exit. Errors and warnings about yanked or quarantined
+releases go to stderr. With an older CLI, the new launcher prints routine notices
+only at startup. With an older launcher, the new CLI repeats that launcher's
+notices on stderr.
+
+Piped or redirected stdout can include these messages alongside the CLI's
+`--version` or `--json` result. A script parsing the complete stream must account
+for them. For the launcher version alone, use `uapkg launcher --version`.
 
 `uapkg launcher-update` checks immediately and resets the launcher check interval.
 It follows the independent launcher catalog and its published selectors. An
