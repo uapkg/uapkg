@@ -127,8 +127,29 @@ fn browser_setup_repair_and_uninstall_keep_the_profile_and_project_pin() {
     fs::hard_link(&source, &other).unwrap();
     let output = sandboxed(&source, home, &install);
     let warning = String::from_utf8_lossy(&output.stderr);
-    assert!(warning.contains(other.to_str().unwrap()), "{warning}");
-    assert!(warning.contains(target.to_str().unwrap()), "{warning}");
+    // Windows can supply a short temp path while setup reports the long path.
+    for (prefix, suffix, expected) in [
+        (
+            "uapkg: warning: Your current PATH finds ",
+            " first.",
+            &other,
+        ),
+        (
+            "To use the launcher installed by setup, run ",
+            " by its full path.",
+            &target,
+        ),
+    ] {
+        let reported = warning
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix)?.strip_suffix(suffix))
+            .unwrap_or_else(|| panic!("{warning}"));
+        assert_eq!(
+            Path::new(reported).canonicalize().unwrap(),
+            expected.canonicalize().unwrap(),
+            "{warning}"
+        );
+    }
     ok(output);
     fs::remove_file(other).unwrap();
     let receipt = bin.join("uapkg-install.json");
