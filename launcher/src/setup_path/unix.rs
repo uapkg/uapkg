@@ -11,7 +11,7 @@ use std::{
 const BEGIN: &str = "# >>> uapkg installer >>>";
 const END: &str = "# <<< uapkg installer <<<";
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 enum Shell {
     Bash,
     Zsh,
@@ -91,34 +91,37 @@ pub(crate) struct PathPlan {
 
 impl PathPlan {
     pub(crate) fn activation(&self) -> String {
-        self.activation_in(
-            env::var_os("SHELL").as_deref().and_then(shell_name),
-            env::var_os("PATH").as_deref(),
-        )
+        self.activation_in(Shell::detect(), env::var_os("PATH").as_deref())
     }
 
-    fn activation_in(&self, shell: Option<&str>, path: Option<&OsStr>) -> String {
+    fn activation_in(&self, shell: Shell, path: Option<&OsStr>) -> String {
         if path
             .is_some_and(|path| env::split_paths(path).any(|dir| dir == Path::new(&self.directory)))
         {
             return format!("{} is already on PATH in this terminal.", self.directory);
         }
-        let command = match shell {
-            Some("fish") => Shell::Fish.append_command(&self.directory),
-            Some("bash" | "zsh" | "sh" | "dash" | "ash" | "ksh" | "ksh93" | "mksh" | "yash") => {
-                Shell::Bash.append_command(&self.directory)
-            }
-            _ => {
-                return format!(
-                    "Append {} to PATH in your shell configuration.",
-                    self.directory
-                );
-            }
-        };
+        if shell == self.shell
+            && self.profiles.iter().any(|profile| {
+                read(&profile.path)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|text| self.installed_edit(profile, &text).is_some())
+            })
+        {
+            return super::OPEN_NEW_TERMINAL.to_owned();
+        }
         format!(
-            "Run this command to add the installation directory to PATH in this terminal.\n{command}"
+            "Append {} to PATH in your shell configuration.",
+            self.directory
         )
     }
+
+    fn installed_edit(&self, profile: &Profile, contents: &str) -> Option<ProfileEdit> {
+        [ProfileEdit::Prepend, ProfileEdit::Append]
+            .into_iter()
+            .find(|&edit| contents.contains(&self.block(profile, edit)))
+    }
+
     fn block(&self, profile: &Profile, edit: ProfileEdit) -> String {
         let prefix = if profile.leading_newline { "\n" } else { "" };
         let command = if edit == ProfileEdit::Prepend {
@@ -233,27 +236,19 @@ fn select(plan: &PathPlan, present: bool) -> Result<PathPlan> {
     selected.profiles.clear();
     for profile in &plan.profiles {
         let contents = read(&profile.path)?.unwrap_or_default();
-        let edit = if contents.contains(&plan.block(profile, ProfileEdit::Prepend)) {
-            if present {
-                ProfileEdit::Prepend
-            } else {
-                ProfileEdit::ReplacePrepend
-            }
-        } else if contents.contains(&plan.block(profile, ProfileEdit::Append)) {
-            if !present {
+        let edit = match plan.installed_edit(profile, &contents) {
+            Some(edit) if present => edit,
+            Some(ProfileEdit::Prepend) => ProfileEdit::ReplacePrepend,
+            Some(_) => continue,
+            None if marked(&contents) => {
+                eprintln!(
+                    "uapkg: keeping the edited setup block in {}",
+                    profile.path.display()
+                );
                 continue;
             }
-            ProfileEdit::Append
-        } else if marked(&contents) {
-            eprintln!(
-                "uapkg: keeping the edited setup block in {}",
-                profile.path.display()
-            );
-            continue;
-        } else if present {
-            continue;
-        } else {
-            ProfileEdit::Append
+            None if present => continue,
+            None => ProfileEdit::Append,
         };
         selected.profiles.push(Profile {
             edit,
@@ -339,9 +334,34 @@ pub(crate) fn remove(plan: &PathPlan) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_guidance_matches_the_current_path_and_installed_profile() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let directory = Path::new("/tools/bin");
+        let profile = home.path().join(".bashrc");
+        let plan = make_plan(directory, Shell::Bash, vec![profile.clone()])?;
+        let manual = "Append /tools/bin to PATH in your shell configuration.";
+        assert_eq!(plan.activation_in(Shell::Bash, None), manual);
+        apply(&plan)?;
+        assert_eq!(
+            plan.activation_in(Shell::Bash, None),
+            "Open a new terminal to start using UAPKG."
+        );
+        assert_eq!(plan.activation_in(Shell::Other, None), manual);
+        let existing_path = env::join_paths(["/first", "/tools/bin/", "/last"])?;
+        assert_eq!(
+            plan.activation_in(Shell::Bash, Some(&existing_path)),
+            "/tools/bin is already on PATH in this terminal."
+        );
+        fs::write(profile, format!("{BEGIN}\n# edited\n{END}\n"))?;
+        assert_eq!(plan.activation_in(Shell::Bash, None), manual);
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
-    fn printed_activation_uses_the_selected_directory_in_the_current_shell() -> Result<()> {
+    fn profile_command_appends_once_and_preserves_existing_precedence() -> Result<()> {
         use std::{os::unix::fs::PermissionsExt, process::Command};
         let home = tempfile::tempdir()?;
         let directory = home.path().canonicalize()?.join(r"custom ' [$bin]\tools");
@@ -349,7 +369,6 @@ mod tests {
         let launcher = directory.join("uapkg");
         fs::write(&launcher, "#!/bin/sh\nexit 0\n")?;
         fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700))?;
-        let plan = make_plan(&directory, Shell::Other, vec![])?;
         let earlier = home.path().join("earlier");
         fs::create_dir(&earlier)?;
         let other_launcher = earlier.join("uapkg");
@@ -357,30 +376,16 @@ mod tests {
         let present = format!("{}:{}:/bin", earlier.display(), directory.display());
         let trailing_slash = format!("{}:{}/:/bin", earlier.display(), directory.display());
         let child = directory.join("child").display().to_string();
-        for path in [&present, &trailing_slash] {
-            assert_eq!(
-                plan.activation_in(Some("bash"), Some(OsStr::new(path))),
-                format!(
-                    "{} is already on PATH in this terminal.",
-                    directory.display()
-                )
-            );
-        }
-        assert_eq!(
-            plan.activation_in(Some("tcsh"), None),
-            format!(
-                "Append {} to PATH in your shell configuration.",
-                directory.display()
-            )
-        );
         for shell in ["sh", "dash", "bash", "zsh", "fish"] {
             if Command::new(shell).arg("--version").output().is_err() {
                 continue;
             }
-            let message = plan.activation_in(Some(shell), None);
-            let lines: Vec<_> = message.lines().collect();
-            assert_eq!(lines.len(), 2, "{message}");
-            let command = lines[1];
+            let kind = if shell == "fish" {
+                Shell::Fish
+            } else {
+                Shell::Bash
+            };
+            let command = kind.append_command(directory.to_str().unwrap());
             for (initial, expected_path, expected_launcher) in [
                 (String::new(), directory.display().to_string(), &launcher),
                 (

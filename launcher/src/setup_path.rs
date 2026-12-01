@@ -9,6 +9,8 @@ pub(crate) use unix::{PathPlan, apply, installed, pending, plan, remove};
 #[cfg(windows)]
 pub(crate) use windows::{PathPlan, apply, installed, pending, plan, remove};
 
+const OPEN_NEW_TERMINAL: &str = "Open a new terminal to start using UAPKG.";
+
 use std::{
     env,
     ffi::OsStr,

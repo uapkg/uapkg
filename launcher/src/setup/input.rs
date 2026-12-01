@@ -1,5 +1,7 @@
+use crate::{catalog, github, storage::ContextPaths};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
+    cell::LazyCell,
     ffi::OsString,
     fs::OpenOptions,
     io::{self, BufRead, IsTerminal, Write},
@@ -129,9 +131,9 @@ pub(super) fn help(action: Action) {
     println!("  --yes                      Accept defaults without prompting");
 }
 
-fn prompt(reader: &mut impl BufRead, message: &str) -> Result<String> {
-    eprint!("{message} ");
-    io::stderr().flush()?;
+fn prompt(reader: &mut impl BufRead, output: &mut impl Write, message: &str) -> Result<String> {
+    write!(output, "{message} ")?;
+    output.flush()?;
     let mut line = String::new();
     ensure!(
         reader.read_line(&mut line)? > 0,
@@ -163,13 +165,14 @@ pub(super) fn confirm_adoption(options: &mut Options, target: &Path) -> Result<b
         return Ok(options.adopt);
     }
     let mut reader = terminal()?;
+    let mut output = io::stderr();
     if !options.adopt {
         eprintln!(
             "A manual launcher exists at {}. Adopting it allows setup to replace and uninstall that executable after verifying its release.",
             target.display()
         );
         if !matches!(
-            prompt(&mut reader, "Adopt this launcher? [y/N]")?
+            prompt(&mut reader, &mut output, "Adopt this launcher? [y/N]")?
                 .to_ascii_lowercase()
                 .as_str(),
             "y" | "yes"
@@ -181,6 +184,7 @@ pub(super) fn confirm_adoption(options: &mut Options, target: &Path) -> Result<b
     if options.adopt_version.is_none() {
         let answer = prompt(
             &mut reader,
+            &mut output,
             &format!(
                 "Which official launcher version did you install? [{}]",
                 crate::model::VERSION
@@ -194,51 +198,121 @@ pub(super) fn confirm_adoption(options: &mut Options, target: &Path) -> Result<b
     Ok(true)
 }
 
-pub(super) fn confirm(options: &mut Options, default: &str) -> Result<bool> {
+fn latest_note(context: &ContextPaths, offline: bool) -> Option<String> {
+    if !offline {
+        match github::preview_index("cli") {
+            Ok(index) => {
+                return Some(format!(
+                    "current latest is {}",
+                    index.target("latest").ok()?
+                ));
+            }
+            Err(error) if !github::network_unavailable(&error) => return None,
+            Err(_) => {}
+        }
+    }
+    let index = catalog::index(context, "cli", true).ok()??;
+    Some(format!("cached latest is {}", index.target("latest").ok()?))
+}
+
+pub(super) fn confirm(
+    options: &mut Options,
+    default: &str,
+    config_file: Option<&Path>,
+    context: &ContextPaths,
+) -> Result<bool> {
     if options.yes {
         return Ok(true);
     }
     let mut reader = terminal()?;
+    let mut output = io::stderr();
     if options.action == Action::Uninstall {
         eprintln!(
             "Remove the managed launcher from {}? Your CLI cache, configuration and credentials will be retained.",
             options.directory.display()
         );
         return Ok(matches!(
-            prompt(&mut reader, "[y/N]")?.to_ascii_lowercase().as_str(),
+            prompt(&mut reader, &mut output, "[y/N]")?
+                .to_ascii_lowercase()
+                .as_str(),
             "y" | "yes"
         ));
     }
+    let offline = options.offline;
+    choose_install_options(
+        options,
+        default,
+        config_file,
+        || latest_note(context, offline),
+        &mut reader,
+        &mut output,
+    )
+}
+
+fn choose_install_options(
+    options: &mut Options,
+    default: &str,
+    config_file: Option<&Path>,
+    fetch_latest: impl FnOnce() -> Option<String>,
+    reader: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<bool> {
     let verb = if options.action == Action::Repair {
         "Repair"
     } else {
         "Install"
     };
+    let latest = LazyCell::new(fetch_latest);
+    let mut source = if options.version.is_some() {
+        Some("set by --cli-version".to_owned())
+    } else {
+        config_file.map(|file| format!("set by {}", file.display()))
+    };
     loop {
-        eprintln!(
-            "\n{verb} UAPKG in {}\nDefault CLI: {}\nPersistent PATH changes: {}",
-            options.directory.display(),
-            options.version.as_deref().unwrap_or(default),
+        let selected = options.version.as_deref().unwrap_or(default);
+        writeln!(output, "\n{verb} UAPKG in {}", options.directory.display())?;
+        write!(output, "Default CLI: {selected}")?;
+        if let Some(source) = &source {
+            write!(output, " ({source}")?;
+            if selected != "latest"
+                && let Some(latest) = latest.as_deref()
+            {
+                write!(output, "; {latest}")?;
+            }
+            write!(output, ")")?;
+        }
+        writeln!(output)?;
+        writeln!(
+            output,
+            "Persistent PATH changes: {}",
             if options.skip_path { "skip" } else { "enable" }
-        );
+        )?;
         let choice = prompt(
-            &mut reader,
+            reader,
+            output,
             &format!("1) {verb}   2) Customize   3) Cancel  [1]"),
         )?;
         match choice.to_ascii_lowercase().as_str() {
             "" | "1" | "install" | "repair" => return Ok(true),
             "3" | "cancel" | "q" => return Ok(false),
             "2" | "customize" => {
-                let directory = prompt(&mut reader, "Installation directory (Enter to keep):")?;
+                let directory = prompt(reader, output, "Installation directory (Enter to keep):")?;
                 if !directory.is_empty() {
                     options.directory = directory.into();
                 }
-                let version = prompt(&mut reader, "Global CLI selector (Enter to keep):")?;
+                let version = prompt(
+                    reader,
+                    output,
+                    &format!(
+                        "Default CLI version [{selected}] (Enter to keep. Use \"latest\" for the recommended version):"
+                    ),
+                )?;
                 if !version.is_empty() {
                     crate::catalog::selector(&version)?;
                     options.version = Some(version);
+                    source = Some("selected in Customize".to_owned());
                 }
-                let path = prompt(&mut reader, "Configure PATH? (y/n, Enter to keep):")?;
+                let path = prompt(reader, output, "Configure PATH? (y/n, Enter to keep):")?;
                 match path.to_ascii_lowercase().as_str() {
                     "y" | "yes" => {
                         options.skip_path = false;
@@ -249,10 +323,10 @@ pub(super) fn confirm(options: &mut Options, default: &str) -> Result<bool> {
                         options.enable_path = false;
                     }
                     "" => {}
-                    _ => eprintln!("Expected y or n; keeping the previous setting."),
+                    _ => writeln!(output, "Expected y or n; keeping the previous setting.")?,
                 }
             }
-            _ => eprintln!("Enter 1, 2, or 3."),
+            _ => writeln!(output, "Enter 1, 2, or 3.")?,
         }
     }
 }
@@ -260,6 +334,115 @@ pub(super) fn confirm(options: &mut Options, default: &str) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn preview(
+        options: &mut Options,
+        default: &str,
+        config_file: Option<&Path>,
+        answers: &str,
+        latest: impl FnOnce() -> Option<String>,
+    ) -> String {
+        let mut output = Vec::new();
+        assert!(
+            choose_install_options(
+                options,
+                default,
+                config_file,
+                latest,
+                &mut answers.as_bytes(),
+                &mut output
+            )
+            .unwrap()
+        );
+        String::from_utf8(output).unwrap()
+    }
+
+    #[test]
+    fn preview_explains_a_configured_default_and_an_explicit_override() {
+        let config = Path::new("profile/config.json");
+        let mut options = parse(Action::Repair, "bin".into(), &[]).unwrap();
+        let text = preview(&mut options, "1.7.0", Some(config), "2\n\n\n\n1\n", || {
+            Some("current latest is 1.8.1".into())
+        });
+        assert_eq!(
+            text.matches(
+                "Default CLI: 1.7.0 (set by profile/config.json; current latest is 1.8.1)"
+            )
+            .count(),
+            2
+        );
+        assert!(text.contains(r#"Default CLI version [1.7.0] (Enter to keep. Use "latest" for the recommended version):"#));
+        assert!(options.version.is_none());
+
+        let mut options = parse(
+            Action::Install,
+            "bin".into(),
+            &["--cli-version=1.8.1".into()],
+        )
+        .unwrap();
+        let text = preview(&mut options, "1.7.0", Some(config), "1\n", || {
+            Some("current latest is 1.8.1".into())
+        });
+        assert!(
+            text.contains("Default CLI: 1.8.1 (set by --cli-version; current latest is 1.8.1)")
+        );
+        assert!(!text.contains("profile/config.json"));
+    }
+
+    #[test]
+    fn latest_needs_no_lookup_until_customize_selects_a_pin() {
+        let mut options = parse(Action::Install, "bin".into(), &[]).unwrap();
+        let text = preview(&mut options, "latest", None, "1\n", || {
+            panic!("unexpected lookup")
+        });
+        assert!(text.contains("Default CLI: latest\n"));
+        assert!(options.version.is_none());
+
+        let text = preview(
+            &mut options,
+            "latest",
+            None,
+            "2\n\n1.7.0\n\n2\n\nlatest\n\n1\n",
+            || None,
+        );
+        assert!(text.contains("Default CLI: 1.7.0 (selected in Customize)"));
+        assert!(text.contains("Default CLI: latest (selected in Customize)"));
+        assert_eq!(options.version.as_deref(), Some("latest"));
+
+        let mut options = parse(Action::Install, "bin".into(), &[]).unwrap();
+        let text = preview(
+            &mut options,
+            "latest",
+            Some(Path::new("config.json")),
+            "1\n",
+            || panic!("unexpected lookup"),
+        );
+        assert!(text.contains("Default CLI: latest (set by config.json)"));
+    }
+
+    #[test]
+    fn offline_preview_only_reports_an_authenticated_latest_alias() {
+        let root = tempfile::tempdir().unwrap();
+        let context = ContextPaths {
+            home: root.path().join(".uapkg"),
+            executable: root.path().join("uapkg-init"),
+            receipt: None,
+        };
+        assert!(latest_note(&context, true).is_none());
+        assert!(!context.home.exists());
+        catalog::cache_moderated_fixture(&context, "cli");
+        assert_eq!(
+            latest_note(&context, true).as_deref(),
+            Some("cached latest is 1.7.0")
+        );
+        let cache = context.home.join("catalog/cli/index.json.verified.json");
+        let tampered = std::fs::read_to_string(&cache)
+            .unwrap()
+            .replace("1.7.0", "9.9.9");
+        std::fs::write(cache, tampered).unwrap();
+        assert!(latest_note(&context, true).is_none());
+    }
+
     #[test]
     fn only_installer_names_enable_filename_dispatch() {
         for name in [

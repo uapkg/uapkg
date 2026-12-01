@@ -185,6 +185,19 @@ fn accept_document<T: DeserializeOwned>(
     Ok(value)
 }
 
+fn fetch_for_refresh(product: &str, name: &str) -> Result<SignedDocument> {
+    let timeout = Duration::from_secs(3);
+    fetch_document(&client_with_timeout(timeout)?, product, name, timeout)
+}
+
+/// A cancelled installer preview must not create a profile or modify the user's catalog.
+pub(crate) fn preview_index(product: &str) -> Result<crate::catalog::Index> {
+    let document = fetch_for_refresh(product, "index.json")?;
+    let index: crate::catalog::Index = parse(&document, catalog_key())?;
+    index.validate(product)?;
+    Ok(index)
+}
+
 /// Optional upgrade attempts only install from fresh authenticated metadata.
 pub fn refresh_document<T: DeserializeOwned>(
     context: &ContextPaths,
@@ -193,8 +206,7 @@ pub fn refresh_document<T: DeserializeOwned>(
     validate: impl FnOnce(&T) -> Result<()>,
 ) -> Result<T> {
     let key = catalog_key();
-    let timeout = Duration::from_secs(3);
-    let document = fetch_document(&client_with_timeout(timeout)?, product_name, name, timeout)?;
+    let document = fetch_for_refresh(product_name, name)?;
     accept_document(
         &catalog_cache(context, product_name, name),
         &document,

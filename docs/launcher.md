@@ -15,11 +15,13 @@ curl --proto '=https' --tlsv1.2 -sSfL https://sh.uapkg.dev | sh
 Setup installs the launcher in `~/.uapkg/bin` and verifies and installs the default CLI.
 It appends the install directory to PATH if it is missing. If another `uapkg` takes
 precedence on your current PATH, setup shows its path and the installed launcher's path.
-To run `uapkg --version` in your current terminal, follow the PATH instructions shown by setup.
-You can also open a new terminal. Use `uapkg --offline --version`
-outside a pinned project to verify the default CLI is ready to use offline.
+If setup updates PATH, open a new terminal and run `uapkg --version`. Use
+`uapkg --offline --version` outside a pinned project to verify the default CLI is ready to use offline.
 
-Choose the defaults or customize the installation interactively. For unattended
+Choose the defaults or customize the installation interactively. If your default CLI
+is pinned, the setup summary identifies the source, such as a configuration file or
+`--cli-version`. It also shows which version `latest` selects when known and labels
+cached release information. For unattended
 use, pass `--yes` directly to the Windows executable or after `sh -s --` on Unix.
 `--install-dir <directory>` changes the executable directory independently of the
 profile. `--cli-version <selector>` sets the global CLI selection, and

@@ -269,15 +269,18 @@ fn run(action: Action, args: &[OsString], from_browser: bool) -> Result<i32> {
         executable: source.clone(),
         receipt: None,
     };
-    let default = if action == Action::Uninstall {
-        String::new()
+    let (default, config_file) = if action == Action::Uninstall {
+        (String::new(), None)
     } else {
-        context
-            .settings()?
-            .global_cli_version
-            .context("No global CLI default is configured.")?
+        let settings = context.settings()?;
+        (
+            settings
+                .global_cli_version
+                .context("No global CLI default is configured.")?,
+            settings.config_file,
+        )
     };
-    if !input::confirm(&mut options, &default)? {
+    if !input::confirm(&mut options, &default, config_file.as_deref(), &context)? {
         println!("Cancelled.");
         return Ok(0);
     }

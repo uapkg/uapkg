@@ -11,58 +11,18 @@ pub(crate) struct PathPlan {
 }
 
 impl PathPlan {
-    pub(crate) fn activation(&self) -> String {
+    pub(crate) fn activation(&self) -> &'static str {
         let current_path = env::var_os("PATH").unwrap_or_default();
         activation(&self.directory, &current_path.to_string_lossy())
     }
 }
 
-fn activation(directory: &str, current_path: &str) -> String {
+fn activation(directory: &str, current_path: &str) -> &'static str {
     if path_contains(current_path, directory, false) {
-        return "The install directory is already on PATH.".to_owned();
+        "The install directory is already on PATH."
+    } else {
+        super::OPEN_NEW_TERMINAL
     }
-
-    let mut literal = String::new();
-    for ch in directory.chars() {
-        // PowerShell treats these typographic apostrophes as single-quote delimiters too.
-        if matches!(ch, '\'' | '\u{2018}'..='\u{201b}') {
-            literal.push(ch);
-        }
-        literal.push(ch);
-    }
-    let update = format!(
-        "$dir = '{literal}'; $dirs = ($env:Path -split ';').Trim().Trim([char]34).Replace('/','\\').TrimEnd('\\'); if ($dir.TrimEnd('\\') -notin $dirs) {{ $env:Path = (([string]$env:Path, $dir) -ne '') -join ';' }}"
-    );
-    let mut text = format!(
-        "To update PATH in an open terminal, run the command for your shell below. You can also open a new terminal from Start.\n\nPowerShell\n& {{ {update} }}"
-    );
-    if let Some(command) = cmd_activation(directory, current_path, &update) {
-        text.push_str(&format!("\n\nCommand Prompt\n{command}"));
-    }
-    text
-}
-
-fn cmd_activation(directory: &str, current_path: &str, update: &str) -> Option<String> {
-    let windows = env::var("SystemRoot").ok()?;
-    if !windows
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || ":\\_-.".contains(ch))
-        || !directory.is_ascii()
-        || directory.contains(['%', '!', '"', '\r', '\n'])
-        || !current_path.is_ascii()
-        || current_path.contains(['!', '\r', '\n'])
-        || current_path.len() + directory.len() + 1 > 8180
-    {
-        return None;
-    }
-    // FOR substitutes %P as data after cmd parses shell operators. Expanding %PATH%
-    // in the command itself would instead parse the receiving shell's PATH as code.
-    // Protect the returned value from code-page loss, delayed ! expansion and cmd's
-    // 8191-character limit, even when pasted into a different CMD than ran setup.
-    let command = format!(
-        r#"for /f "delims=" %P in ('{windows}\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -Command "{update}; if ($env:Path -match '\A[ \x22-\x7e]{{1,8180}}\z') {{ 'PATH=' + $env:Path }} else {{ [Console]::Error.WriteLine('Open a new terminal from Start.') }}"') do @set "%P""#
-    );
-    (command.len() <= 8191).then_some(command)
 }
 
 fn normalize(value: &str, expand: bool) -> String {
@@ -198,99 +158,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn printed_commands_enable_uapkg_in_an_existing_shell() {
-        use std::{
-            fs,
-            io::Write,
-            process::{Command, Stdio},
-        };
-
-        let system = Path::new(&env::var_os("SystemRoot").unwrap()).join("System32");
-        let cmd = system.join("cmd.exe");
-        let powershell = system.join("WindowsPowerShell/v1.0/powershell.exe");
-        let home = tempfile::tempdir().unwrap();
-        let cmd_in_temp =
-            activation(home.path().to_str().unwrap(), "").contains("\nCommand Prompt");
-        for (folder, original, expect_cmd) in [
-            (
-                "custom & (tools)",
-                r#"C:\session only;"C:\quoted & safe";C:\%literal%"#,
-                true,
-            ),
-            ("clean shell", "", true),
-            (
-                "O'Brien ‘left’ ‚low‛ $tools! 5%",
-                r#""C:\user & tools";C:\preserve!"#,
-                false,
-            ),
-        ] {
-            let bin = home.path().join(folder);
-            fs::create_dir(&bin).unwrap();
-            fs::copy(&cmd, bin.join("uapkg.exe")).unwrap();
-            let directory = bin.to_str().unwrap();
-            let mut expected = original.to_owned();
-            append_directory(&mut expected, directory);
-            let guidance = activation(directory, r"C:\installer");
-            let assignment = guidance.lines().find(|s| s.starts_with("& {")).unwrap();
-            let script = format!(
-                "{assignment}\n{assignment}\nif ($env:Path -cne $env:EXPECTED_PATH) {{ exit 1 }}\nuapkg /d /c exit 37\nexit $LASTEXITCODE"
-            );
-            let result = Command::new(&powershell)
-                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-                .env("PATH", original)
-                .env("EXPECTED_PATH", &expected)
-                .current_dir(home.path())
-                .output()
-                .unwrap();
-            assert_eq!(result.status.code(), Some(37), "{result:?}");
-
-            let assignment = guidance.lines().find(|s| s.starts_with("for /f "));
-            assert_eq!(assignment.is_some(), expect_cmd && cmd_in_temp);
-            if let Some(assignment) = assignment {
-                let mut child = Command::new(&cmd)
-                    .args(["/d", "/q", "/v:on"])
-                    .env("PATH", original)
-                    .env("EXPECTED_PATH", &expected)
-                    .env("UNSUPPORTED_PATH", r"C:\preserve!")
-                    .current_dir(home.path())
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                write!(
-                    child.stdin.take().unwrap(),
-                    "{assignment}\r\n{assignment}\r\n\
-                     if not \"!PATH!\"==\"!EXPECTED_PATH!\" exit 1\r\n\
-                     uapkg /d /c exit 37\r\n\
-                     if not \"!errorlevel!\"==\"37\" exit 1\r\n\
-                     set \"PATH=!UNSUPPORTED_PATH!\"\r\n\
-                     {assignment}\r\n\
-                     if not \"!PATH!\"==\"!UNSUPPORTED_PATH!\" exit 1\r\n\
-                     exit 37\r\n"
-                )
-                .unwrap();
-                let result = child.wait_with_output().unwrap();
-                assert_eq!(result.status.code(), Some(37), "{result:?}");
-                assert!(String::from_utf8_lossy(&result.stderr).contains("Open a new terminal"));
-            }
-        }
-    }
-
-    #[test]
-    fn avoids_cmd_expansion_of_unsafe_existing_paths() {
-        for path in [r"C:\café", r"C:\excited!", &"a".repeat(8191)] {
-            assert!(!activation(r"C:\bin", path).contains("\nCommand Prompt"));
-        }
-    }
-
-    #[test]
     fn activation_matches_the_current_process_path_without_expanding_it() {
-        let dir = r"C:\Local Tools";
-        let present = activation(dir, r#"C:\other;"c:/local tools/""#);
-        assert!(!present.contains("$env:Path") && !present.contains("\nCommand Prompt"));
+        assert_eq!(
+            activation(r"C:\Local Tools", r#"C:\other;"c:/local tools/""#),
+            "The install directory is already on PATH."
+        );
         let system_root = env::var("SystemRoot").unwrap();
-        assert!(activation(&system_root, "%SystemRoot%").contains("$env:Path"));
+        for (dir, path) in [
+            (system_root.as_str(), "%SystemRoot%"),
+            (r"C:\Local Tools", ""),
+            (r"C:\O'Brien $tools!", r"C:\unrelated"),
+        ] {
+            assert_eq!(
+                activation(dir, path),
+                "Open a new terminal to start using UAPKG."
+            );
+        }
     }
 
     #[test]
