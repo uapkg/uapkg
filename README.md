@@ -77,7 +77,8 @@ vp run launcher:test
 ```
 
 `vp check` runs Oxfmt, Oxlint, and type-aware TypeScript checks. The pre-commit
-hook runs `vp staged`, limiting fixable checks to staged files.
+hook runs `vp staged`, limiting fixable checks to staged files. The pre-push
+hook runs the workspace test suite with `vp test run`.
 
 ## Builds
 

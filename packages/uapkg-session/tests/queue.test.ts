@@ -121,9 +121,12 @@ describe('session journals', () => {
         rawBytes += Buffer.byteLength(JSON.stringify(event));
         journal.append(event);
       }
-      expect(pendingFiles(directory)).toEqual([]);
+      expect(readdirSync(directory).filter((name) => name.endsWith('.ready'))).toEqual([]);
       journal.seal();
-      const batches = pendingFiles(directory).map((file) => readBatch(file)!);
+      const batches = readdirSync(directory).map((name) => {
+        expect(name).toMatch(/\.ready$/);
+        return readBatch(join(directory, name))!;
+      });
       if (!extraByte) {
         expect(batches).toHaveLength(2);
         expect(batches.reduce((sum, batch) => sum + Buffer.byteLength(JSON.stringify(batch)), 0)).toBe(
@@ -222,6 +225,26 @@ describe('session journals', () => {
     renameSync(active, active.replace(/\.open$/, '.summary'));
     expect(pendingFiles(directory, header.sessionId)).toEqual([]);
     expect(readdirSync(directory)).toEqual([]);
+  });
+
+  it('makes a newly sealed batch eligible immediately and respects its retry deadline', () => {
+    const { directory, journal } = fixture();
+    journal.append({ type: 'timing', eventId: randomUUID(), offsetMs: 0, name: 'cli.startup', durationMs: 1 });
+    const open = join(directory, readdirSync(directory)[0]!);
+    const ready = open.replace(/\.open$/, '.ready');
+    const now = Math.floor(Date.now() / 1000) * 1000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const timestampSeconds = (now + 0.75) / 1000;
+    utimesSync(open, timestampSeconds, timestampSeconds);
+
+    journal.seal();
+    expect(pendingFiles(directory)).toEqual([ready]);
+
+    const retryAt = new Date(now + 1);
+    utimesSync(ready, retryAt, retryAt);
+    expect(pendingFiles(directory)).toEqual([]);
+    clock.mockReturnValue(retryAt.getTime());
+    expect(pendingFiles(directory)).toEqual([ready]);
   });
 
   it('caps deferred and eligible batches together without evicting a newer session, a live claim or another origin', () => {

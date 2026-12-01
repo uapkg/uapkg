@@ -7,6 +7,7 @@ import {
   readFileSync,
   renameSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -65,6 +66,13 @@ export function discardPending(
   }
 }
 
+function markReady(file: string): void {
+  // The sender compares mtime with Date.now(). A filesystem write can round up to the next millisecond.
+  const now = new Date(Date.now());
+  utimesSync(file, now, now);
+  renameSync(file, file.replace(/\.(open|summary)$/, '.ready'));
+}
+
 /** Called only by the foreground at completion or its own sender after IPC disconnect.
  * A durable summary supersedes every private detail batch, even after a hard exit
  * between publishing the summary snapshot and deleting an old detail file. */
@@ -76,7 +84,7 @@ function publishSession(directory: string, sessionId: string): void {
     if (name.endsWith('.tmp')) discard(file);
     if (name.endsWith('.open')) {
       if (summary) unlinkSync(file);
-      else renameSync(file, file.replace(/\.open$/, '.ready'));
+      else markReady(file);
     }
   }
   if (summary) {
@@ -93,7 +101,7 @@ function publishSession(directory: string, sessionId: string): void {
       events?.[0]?.type === 'session_size_reached' &&
       (events.length === 1 || (events.length === 2 && events[1]?.type === 'crash'))
     ) {
-      renameSync(file, file.replace(/\.summary$/, '.ready'));
+      markReady(file);
     } else discard(file);
   }
 }

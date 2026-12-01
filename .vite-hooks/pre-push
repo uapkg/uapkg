@@ -1,0 +1,4 @@
+# Use the global Vite+ launcher so .node-version also applies inside Git hooks.
+export PATH="${VP_HOME:-$HOME/.vite-plus}/bin:$PATH"
+# Leave CPU time for tests that run npm and build tools in child processes.
+vp test run --maxWorkers "${VITEST_MAX_WORKERS:-4}"
