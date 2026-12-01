@@ -1,7 +1,23 @@
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { assertExactVersion, assertProduct, CHECKSUM_FILE, CHECKSUM_SIGNATURE, releaseTag } from './ReleaseContract.ts';
+import {
+  artifactName,
+  assertExactVersion,
+  assertProduct,
+  CHECKSUM_FILE,
+  CHECKSUM_SIGNATURE,
+  releaseTag,
+} from './ReleaseContract.ts';
+import {
+  releasedSetupTemplate,
+  renderBootstrapRecord,
+  windowsBinaryDigest,
+  windowsTargets,
+  type WindowsTarget,
+} from './BootstrapRecord.ts';
+import { signDocument } from './publishRelease.ts';
+import { verifyMinisign } from './Minisign.ts';
 import {
   attachReleaseAssets,
   createAttachmentAdapter,
@@ -40,12 +56,28 @@ export function publishNative(args: string[]): void {
   }
   const scratch = mkdtempSync(path.join(os.tmpdir(), 'uapkg-published-release-'));
   try {
-    const entry = verifyPublishedRelease(scratch, product, version, adapter);
+    const template =
+      product === 'launcher' ? releasedSetupTemplate(repository, releaseTag(product, version)) : undefined;
+    const windows: Partial<Record<WindowsTarget, string>> = {};
+    const entry = verifyPublishedRelease(scratch, product, version, adapter, (name, file) => {
+      const target = windowsTargets.find((p) => name === artifactName('launcher', version, p));
+      if (template && target) windows[target] = windowsBinaryDigest(file);
+    });
+    const checksums = readFileSync(path.join(scratch, CHECKSUM_FILE));
     const result = publishCatalog(
       {
         entry,
-        checksums: readFileSync(path.join(scratch, CHECKSUM_FILE)),
+        checksums,
         signature: readFileSync(path.join(scratch, CHECKSUM_SIGNATURE)),
+        setup:
+          template === undefined
+            ? undefined
+            : {
+                ...renderBootstrapRecord(template, version, checksums, windows),
+                sign: (file) => signDocument(file, 'UAPKG launcher setup ' + version),
+                verify: (bytes, signature) =>
+                  verifyMinisign(bytes, process.env.UAPKG_RELEASE_PUBLIC_KEY!, signature.toString()),
+              },
       },
       createCatalogAdapter(repository),
     );

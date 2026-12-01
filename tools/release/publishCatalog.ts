@@ -16,6 +16,12 @@ export interface CatalogRecord {
   entry: CatalogEntry;
   checksums: Buffer;
   signature: Buffer;
+  setup?: {
+    script: Buffer;
+    manifest: Buffer;
+    sign: (filename: string) => void;
+    verify: (manifest: Buffer, signature: Buffer) => void;
+  };
 }
 export interface CatalogAttempt {
   directory: string;
@@ -41,12 +47,22 @@ export function publishCatalog(
     [CHECKSUM_FILE, record.checksums],
     [CHECKSUM_SIGNATURE, record.signature],
   ]);
+  if (record.setup) {
+    if (entry.product !== 'launcher') throw new Error('Bootstrap records belong to launcher releases.');
+    files.set('uapkg-init.sh', record.setup.script);
+    files.set('setup.json', record.setup.manifest);
+  }
   for (let count = 1; count <= attempts; count += 1) {
     const attempt = adapter.begin();
     try {
       const directory = path.join(attempt.directory, entry.product, entry.version);
+      if (
+        !record.setup &&
+        ['setup.json', 'setup.json.minisig', 'uapkg-init.sh'].some((name) => existsSync(path.join(directory, name)))
+      )
+        throw new Error('Immutable catalog bootstrap record differs.');
       const present = [...files].filter(([name]) => existsSync(path.join(directory, name)));
-      if (present.length) {
+      if (present.length || existsSync(path.join(directory, 'setup.json.minisig'))) {
         const matches = (name: string, bytes: Buffer): boolean => {
           const existing = readFileSync(path.join(directory, name));
           if (name !== 'entry.json') return existing.equals(bytes);
@@ -66,10 +82,17 @@ export function publishCatalog(
         };
         if (present.length !== files.size || present.some(([name, bytes]) => !matches(name, bytes)))
           throw new Error(`Immutable catalog record differs: ${entry.product}/${entry.version}.`);
+        if (record.setup)
+          record.setup.verify(record.setup.manifest, readFileSync(path.join(directory, 'setup.json.minisig')));
         return { changed: false, attempts: count };
       }
       mkdirSync(directory, { recursive: true });
       for (const [name, bytes] of files) writeFileSync(path.join(directory, name), bytes);
+      if (record.setup) {
+        const filename = path.join(directory, 'setup.json');
+        record.setup.sign(filename);
+        record.setup.verify(record.setup.manifest, readFileSync(filename + '.minisig'));
+      }
       if (attempt.push()) return { changed: true, attempts: count };
     } finally {
       attempt.close();

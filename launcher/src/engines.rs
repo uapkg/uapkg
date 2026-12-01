@@ -238,7 +238,16 @@ pub(crate) fn ensure_installed_with_reason(
     offline: bool,
     reason: Option<&str>,
 ) -> Result<InstalledEngine> {
-    install_release(context, version, offline, reason, None)
+    install_release(context, version, offline, reason, None, false)
+}
+
+/// Setup promises that the selected engine can actually run before changing PATH.
+pub(crate) fn prepare_for_setup(
+    context: &ContextPaths,
+    version: &str,
+    offline: bool,
+) -> Result<InstalledEngine> {
+    install_release(context, version, offline, None, None, true)
 }
 
 pub(crate) fn install_cli_update(
@@ -246,7 +255,7 @@ pub(crate) fn install_cli_update(
     version: &str,
     index: &catalog::Index,
 ) -> Result<InstalledEngine> {
-    install_release(context, version, false, None, Some(index))
+    install_release(context, version, false, None, Some(index), false)
 }
 
 fn install_release(
@@ -255,6 +264,7 @@ fn install_release(
     offline: bool,
     reason: Option<&str>,
     verified_index: Option<&catalog::Index>,
+    repair: bool,
 ) -> Result<InstalledEngine> {
     exact_version(version)?;
     let target = platform()?;
@@ -275,7 +285,7 @@ fn install_release(
         }
         index.ensure_runnable(version)?;
     }
-    install_cached(context, version, offline, |stage| {
+    install_cache(context, version, offline, repair, |stage| {
         let client = if let Some(index) = verified_index {
             index.supports(version, target)?;
             github::client_with_timeout(Duration::from_secs(30))?
@@ -306,26 +316,65 @@ fn install_release(
 /// The provider must authenticate its download before returning a staged engine.
 /// Cache locking, validation, and activation are shared by all installations;
 /// tests substitute only the downloader, never the lock or activation behavior.
+#[cfg(test)]
 pub(crate) fn install_cached(
     context: &ContextPaths,
     version: &str,
     offline: bool,
     install: impl FnOnce(&Path) -> Result<PathBuf>,
 ) -> Result<InstalledEngine> {
+    install_cache(context, version, offline, false, install)
+}
+
+fn install_cache(
+    context: &ContextPaths,
+    version: &str,
+    offline: bool,
+    repair: bool,
+    install: impl FnOnce(&Path) -> Result<PathBuf>,
+) -> Result<InstalledEngine> {
     exact_version(version)?;
     known_policy(context, version)?;
     let target = platform()?;
     let destination = context.cache_dir(version, target)?;
-    if destination.exists() {
-        let _guard = version_lock(context, version)?;
-        known_policy(context, version)?;
-        return cached(&destination, version, target);
+    let _version_lock = version_lock(context, version)?;
+    let previous = destination.with_file_name(format!(".{target}-repair-backup"));
+    let journal = destination.with_file_name(format!(".{target}-repair.json"));
+    // The old cache was moved only after its replacement had passed the offline probe.
+    if journal.try_exists()? {
+        let record: Installation = read_json(&journal)?;
+        ensure!(
+            record.schema_version == 1 && record.version == version && record.platform == target,
+            "The CLI repair journal belongs to a different installation."
+        );
+        if previous.try_exists()? {
+            managed_directory(context, &previous)?;
+            if destination.try_exists()? {
+                cached(&destination, version, target)?;
+                fs::remove_dir_all(&previous)?;
+            } else {
+                fs::rename(&previous, &destination)?;
+            }
+        }
+        fs::remove_file(&journal)?;
+    }
+    known_policy(context, version)?;
+    if destination.try_exists()? {
+        let result = cached(&destination, version, target).and_then(|installed| {
+            if repair {
+                probe_engine(context, &installed)?;
+            }
+            Ok(installed)
+        });
+        if result.is_ok() || !repair || offline {
+            return result;
+        }
+        managed_directory(context, &destination)?;
     }
     ensure!(
         !offline,
         "CLI {version} is not cached for {target}. Offline mode prevents downloading it. Disable offline mode and retry to install this version; no other version will be substituted."
     );
-    let _version_lock = version_lock(context, version)?;
     let _lock = lock(
         &context
             .home
@@ -333,9 +382,6 @@ pub(crate) fn install_cached(
             .join(format!("cli-{version}-{target}.lock")),
     )?;
     known_policy(context, version)?;
-    if destination.exists() {
-        return cached(&destination, version, target);
-    }
     let staging_parent = context.home.join("staging");
     fs::create_dir_all(&staging_parent)?;
     let temporary = tempfile::Builder::new()
@@ -372,10 +418,77 @@ pub(crate) fn install_cached(
             .parent()
             .context("Cache directory has no parent.")?,
     )?;
-    fs::rename(&root, &destination).context(
-        "Could not activate the downloaded CLI. Existing CLI versions were left unchanged.",
-    )?;
+    if repair {
+        probe_engine(context, &cached(&root, version, target)?)?;
+    }
+    let replacing = destination.try_exists()?;
+    if replacing {
+        ensure!(
+            !previous.try_exists()?,
+            "An earlier CLI repair backup is still present at {}.",
+            previous.display()
+        );
+        atomic_json(
+            &journal,
+            &Installation {
+                schema_version: 1,
+                version: version.into(),
+                platform: target.into(),
+                extra_fields: Default::default(),
+            },
+        )?;
+        fs::rename(&destination, &previous)?;
+    }
+    if let Err(error) = fs::rename(&root, &destination) {
+        if replacing {
+            fs::rename(&previous, &destination)?;
+            fs::remove_file(&journal)?;
+        }
+        return Err(error).context(
+            "Could not activate the downloaded CLI. Existing CLI versions were left unchanged.",
+        );
+    }
+    if replacing {
+        managed_directory(context, &previous)?;
+        fs::remove_dir_all(&previous)?;
+        fs::remove_file(journal)?;
+    }
     cached(&destination, version, target)
+}
+
+pub(crate) fn engine_command(
+    context: &ContextPaths,
+    installed: &InstalledEngine,
+) -> Result<Command> {
+    let mut command = Command::new(
+        installed
+            .root
+            .join(relative_path(&installed.engine.executable)?),
+    );
+    for arg in &installed.engine.args {
+        command.arg(installed.root.join(relative_path(arg)?));
+    }
+    command
+        .env("UAPKG_LAUNCHER_VERSION", crate::model::VERSION)
+        .env("UAPKG_LAUNCHER_EXECUTABLE", &context.executable)
+        .env("UAPKG_CLI_VERSION", &installed.engine.version);
+    Ok(command)
+}
+
+fn probe_engine(context: &ContextPaths, installed: &InstalledEngine) -> Result<()> {
+    let version = crate::updater::probe_version(
+        engine_command(context, installed)?
+            .arg("--version")
+            .env("UAPKG_OFFLINE", "1")
+            .current_dir(&context.home),
+        "installed default CLI offline",
+    )?;
+    ensure!(
+        version.as_ref() == Some(&installed.engine.version),
+        "The installed CLI did not report its expected version {} offline.",
+        installed.engine.version
+    );
+    Ok(())
 }
 
 pub fn list(context: &ContextPaths) -> Result<Vec<String>> {
@@ -414,11 +527,7 @@ pub fn delegate(
     invocation: &crate::routing::Invocation,
 ) -> Result<i32> {
     known_policy(context, &installed.engine.version)?;
-    let mut command = Command::new(
-        installed
-            .root
-            .join(relative_path(&installed.engine.executable)?),
-    );
+    let mut command = engine_command(context, installed)?;
     catalog::apply_notices(&mut command, notices)?;
     if !notices.is_empty() {
         let mut stderr = std::io::stderr().lock();
@@ -427,14 +536,7 @@ pub fn delegate(
         }
         let _ = writeln!(stderr);
     }
-    for arg in &installed.engine.args {
-        command.arg(installed.root.join(relative_path(arg)?));
-    }
-    command
-        .args(args)
-        .env("UAPKG_LAUNCHER_VERSION", crate::model::VERSION)
-        .env("UAPKG_LAUNCHER_EXECUTABLE", &context.executable)
-        .env("UAPKG_CLI_VERSION", &installed.engine.version);
+    command.args(args);
     execute(command, diagnostic, invocation)
 }
 
@@ -502,6 +604,54 @@ mod tests {
             executable: directory.join("launcher"),
             receipt: None,
         }
+    }
+
+    #[test]
+    fn setup_repairs_a_broken_engine_only_after_its_replacement_runs_offline() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = context(temp.path());
+        let version = "1.2.3";
+        let target = platform().unwrap();
+        let destination = context.cache_dir(version, target).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        fs::write(destination.join("previous"), b"old installation").unwrap();
+        assert!(
+            install_cache(&context, version, false, true, |_| anyhow::bail!(
+                "interrupted download"
+            ))
+            .is_err()
+        );
+        assert_eq!(
+            fs::read(destination.join("previous")).unwrap(),
+            b"old installation"
+        );
+
+        let node: PathBuf = std::env::var_os("UAPKG_TEST_NODE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let output = Command::new("node")
+                    .args(["-p", "process.execPath"])
+                    .output()
+                    .unwrap();
+                assert!(output.status.success());
+                String::from_utf8(output.stdout).unwrap().trim().into()
+            });
+        install_cache(&context,version,false,true,|stage| {
+            let root=stage.join("engine");
+            fs::create_dir(&root)?;
+            let exe=if cfg!(windows) {"node.exe"} else {"node"};
+            if fs::hard_link(&node,root.join(exe)).is_err(){fs::copy(&node,root.join(exe))?;}
+            fs::write(root.join("cli.cjs"), "if(process.env.UAPKG_OFFLINE!=='1')process.exit(1);console.log(process.env.UAPKG_CLI_VERSION);")?;
+            atomic_json(&root.join("engine.json"), &serde_json::json!({"schemaVersion":1,"version":version,"platform":target,"kind":"node","executable":exe,"args":["cli.cjs"]}))?;
+            Ok(root)
+        }).unwrap();
+        assert!(destination.join(".installed.json").is_file());
+        assert!(!destination.join("previous").exists());
+        assert!(
+            !destination
+                .with_file_name(format!(".{target}-repair-backup"))
+                .exists()
+        );
     }
 
     fn stage_engine(stage: &Path, version: &str) -> Result<PathBuf> {

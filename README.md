@@ -3,8 +3,8 @@
 A plugin manager for Unreal Engine plugins.
 
 The native `uapkg` launcher selects the CLI version pinned by a game project's
-`uapkg.json`. Download the launcher and its bundled CLI from a CLI release on
-[GitHub Releases](https://github.com/uapkg/uapkg/releases). See
+`uapkg.json`. [Install uapkg](https://setup.uapkg.dev/) to set up the launcher
+and its default CLI on Windows, macOS, or Linux. See
 [installation, version selection, and updates](docs/launcher.md).
 
 `@uapkg/cli` is the TypeScript engine package. It does not register a command;

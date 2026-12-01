@@ -94,6 +94,23 @@ publishes concurrently. It does not deploy the website or call infrastructure
 workflows. A failed catalog commit can be retried from the existing GitHub assets
 without rebuilding them.
 
+### Launcher bootstrap
+
+Setup-capable launcher receipts also include three immutable files at the same
+level as the original checksums. The publisher renders `uapkg-init.sh` from the
+template at the release's tag, inserting the exact version and verified Unix
+archive digests. `setup.json` contains `schemaVersion: 1`, `version`,
+`scriptSha256`, and `windows` mapping `win-x64` and `win-arm64` to SHA-256
+digests of the executable inside each verified archive. `setup.json.minisig`
+authenticates the exact manifest bytes with the artifact key. A publication
+retry verifies the existing signature and preserves its original bytes.
+
+The production releases Worker redirects `sh.uapkg.dev` to the script at the
+selected catalog Git revision. The script checks its selected archive locally
+before running the launcher. Windows downloads serve the extracted executable
+as `uapkg-init.exe` for the current healthy stable release. Original archives
+remain the manual installation and recovery format.
+
 ## Public documents
 
 Each product has an `index.json` and an independent `replacements.json`, each with

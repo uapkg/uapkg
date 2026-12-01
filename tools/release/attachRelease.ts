@@ -177,6 +177,7 @@ export function verifyPublishedRelease(
   product: ReleaseProduct,
   version: string,
   adapter: AttachmentAdapter,
+  verifiedArchive?: (name: string, file: string) => void,
 ): CatalogEntry {
   const release = checkRelease(adapter.getRelease(releaseTag(product, version)), product, version);
   if (!hasCompleteRelease(release, product, version)) throw new Error('Published release is missing required assets.');
@@ -193,6 +194,7 @@ export function verifyPublishedRelease(
     const file = path.join(directory, name);
     if (createHash('sha256').update(readFileSync(file)).digest('hex') !== expected)
       throw new Error(`Published archive checksum mismatch: ${name}`);
+    verifiedArchive?.(name, file);
     rmSync(file);
   }
   return validateCurrentEntry({

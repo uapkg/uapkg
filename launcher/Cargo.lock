@@ -2573,6 +2573,7 @@ dependencies = [
  "tar",
  "tempfile",
  "uapkg-slim-config",
+ "uapkg-windows-environment",
 ]
 
 [[package]]
@@ -2583,6 +2584,14 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "uapkg-windows-environment"
+version = "0.3.7"
+dependencies = [
+ "windows-sys 0.61.2",
+ "winreg",
 ]
 
 [[package]]

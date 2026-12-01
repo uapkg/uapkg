@@ -8,7 +8,7 @@ license = "MIT"
 description = "Native UAPKG launcher and verified CLI version manager"
 
 [workspace]
-members = ["crates/slim-config"]
+members = ["crates/slim-config", "crates/windows-environment"]
 default-members = [".", "crates/slim-config"]
 resolver = "3"
 
@@ -41,6 +41,7 @@ uapkg-slim-config = { path = "crates/slim-config" }
 
 [target.'cfg(windows)'.dependencies]
 ctrlc = "3.5.2"
+uapkg-windows-environment = { path = "crates/windows-environment" }
 
 [dev-dependencies]
 portable-pty = "0.9.0"

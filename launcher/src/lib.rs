@@ -10,6 +10,8 @@ pub mod model;
 mod preparation;
 pub mod release_age;
 pub mod routing;
+mod setup;
+mod setup_path;
 pub mod storage;
 pub mod updater;
 
@@ -21,6 +23,9 @@ use storage::ContextPaths;
 
 pub fn run(args: Vec<OsString>) -> Result<i32> {
     banner::development();
+    if let Some(result) = setup::dispatch(&args) {
+        return result;
+    }
     let invocation = Invocation::parse(args.clone())?;
     let debug_info = diagnostics::requested(&invocation.args);
     // Build identity checks validate staged executables without loading a
@@ -41,7 +46,10 @@ pub fn run(args: Vec<OsString>) -> Result<i32> {
             return Ok(0);
         }
     }
-    let context = ContextPaths::load()?;
+    let mut context = ContextPaths::load()?;
+    if setup::recover_before_use(&context)? {
+        context = ContextPaths::load()?;
+    }
     if !debug_info && let Some(target) = updater::recover_installation(&context)? {
         let recovered = ContextPaths::for_executable(target)?;
         return updater::resume_required(&recovered, &args);
@@ -138,7 +146,7 @@ fn launcher_command(context: &ContextPaths, invocation: &Invocation) -> Result<i
     match (invocation.command.as_deref(), args.as_slice()) {
         (Some("launcher"), ["--help"] | ["-h"] | []) => {
             println!(
-                "UAPKG launcher\n\n  launcher --version\n  launcher --platform\n  launcher --license\n  version install <version-selector>\n  version list [available]\n  version default [version-selector]\n  version current\n  launcher-update [launcher-version]\n\nSelectors: exact versions, latest, or a base-scoped preview such as 1.6.0-alpha.\n\nLauncher options may appear anywhere after uapkg, before --:\n  uapkg install --cli-version <version-selector>\n  uapkg --version --cli-version <version-selector>\n  uapkg version list --cli-version <version-selector>\n  uapkg install --offline\n\n--cli-version overrides CLI version selection.\n--offline requires cached launcher and lifecycle Node runtime artifacts.\nArguments after -- are passed to the CLI unchanged."
+                "UAPKG launcher\n\n  launcher --version\n  launcher --platform\n  launcher --license\n  launcher setup|repair|uninstall [--help]\n  version install <version-selector>\n  version list [available]\n  version default [version-selector]\n  version current\n  launcher-update [launcher-version]\n\nSelectors: exact versions, latest, or a base-scoped preview such as 1.6.0-alpha.\n\nLauncher options may appear anywhere after uapkg, before --:\n  uapkg install --cli-version <version-selector>\n  uapkg --version --cli-version <version-selector>\n  uapkg version list --cli-version <version-selector>\n  uapkg install --offline\n\n--cli-version overrides CLI version selection.\n--offline requires cached launcher and lifecycle Node runtime artifacts.\nArguments after -- are passed to the CLI unchanged."
             );
         }
         (Some("version"), ["install", version]) => {

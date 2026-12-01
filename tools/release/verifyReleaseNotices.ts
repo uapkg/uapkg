@@ -1,21 +1,15 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { type Readable } from 'node:stream';
 import { Version } from '@cyclonedx/cyclonedx-library/Spec';
 import { JsonValidator } from '@cyclonedx/cyclonedx-library/Validation';
 import { CLI_ROOT, readJson, runChecked } from '../../packages/uapkg/build/EnginePackage.ts';
 import { hasDeclaredLicense, NOTICE_FILENAME, type SbomLicenseChoice } from '../../packages/uapkg/build/Notices.ts';
 import { readLauncherCargoVersion } from '../launcher/LauncherVersion.ts';
-import type { EngineDescriptor } from './ReleaseArtifacts.ts';
+import { readArchiveMember, type EngineDescriptor } from './ReleaseArtifacts.ts';
 import { artifactName, PLATFORMS, type CurrentReleasePlatform } from './ReleaseContract.ts';
 
 type Delivery = 'npm' | 'node' | 'sea' | 'launcher';
-type ArchiveEntry = Readable & { path: string; type: string };
-const tar = createRequire(path.join(CLI_ROOT, 'package.json'))('tar') as {
-  list: (options: { file: string; strict: boolean; onentry: (entry: ArchiveEntry) => void }) => Promise<void>;
-};
 interface Component {
   name: string;
   group?: string;
@@ -64,28 +58,6 @@ export async function verifyNoticeDocument(text: string, delivery: Delivery, ver
   if (missing.length) throw new Error(`Missing license declarations: ${[...new Set(missing)].join(', ')}.`);
 }
 
-/** Read only the expected file. Never extract archive-provided paths or links onto disk. */
-async function member(archive: string, expected: string, singleExecutable: boolean): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let matches = 0;
-  let entries = 0;
-  let regular = false;
-  await tar.list({
-    file: archive,
-    strict: true,
-    onentry(entry) {
-      entries++;
-      if (entry.path !== expected) return;
-      matches++;
-      regular = entry.type === 'File';
-      entry.on('data', (chunk: Buffer) => chunks.push(chunk));
-    },
-  });
-  if (!regular || matches !== 1 || (singleExecutable && entries !== 1))
-    throw new Error(`Expected ${singleExecutable ? 'only ' : 'one regular '}${expected} in ${path.basename(archive)}.`);
-  return Buffer.concat(chunks);
-}
-
 export async function verifyArchiveNotices(
   archive: string,
   delivery: Delivery,
@@ -94,7 +66,7 @@ export async function verifyArchiveNotices(
 ) {
   if (delivery === 'launcher') {
     const name = target?.startsWith('win-') ? 'uapkg.exe' : 'uapkg';
-    const binary = await member(archive, name, true);
+    const binary = readArchiveMember(archive, name, true);
     const scratch = mkdtempSync(path.join(os.tmpdir(), 'uapkg-launcher-notices-'));
     try {
       const executable = path.join(scratch, name);
@@ -110,10 +82,16 @@ export async function verifyArchiveNotices(
       rmSync(scratch, { recursive: true, force: true });
     }
   } else {
-    const bytes = await member(archive, delivery === 'npm' ? 'package/' + NOTICE_FILENAME : NOTICE_FILENAME, false);
+    const bytes = readArchiveMember(
+      archive,
+      delivery === 'npm' ? 'package/' + NOTICE_FILENAME : NOTICE_FILENAME,
+      false,
+    );
     await verifyNoticeDocument(new TextDecoder('utf-8', { fatal: true }).decode(bytes), delivery, version);
     if (delivery !== 'npm') {
-      const descriptor = JSON.parse((await member(archive, 'engine.json', false)).toString('utf8')) as EngineDescriptor;
+      const descriptor = JSON.parse(
+        readArchiveMember(archive, 'engine.json', false).toString('utf8'),
+      ) as EngineDescriptor;
       if (descriptor.kind !== delivery || descriptor.platform !== target || descriptor.version !== version)
         throw new Error(`Expected ${delivery} engine ${version} for ${target}.`);
     }

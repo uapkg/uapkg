@@ -59,22 +59,26 @@ function run(command: string, args: string[], cwd: string): void {
 }
 
 export function signRelease(directory: string): ReleaseBuild {
+  const build = writeChecksums(directory);
+  signDocument(path.join(directory, CHECKSUM_FILE), 'UAPKG ' + build.product + ' ' + build.version);
+  return build;
+}
+
+export function signDocument(filename: string, comment: string): void {
+  filename = path.resolve(filename);
   const publicKey = process.env.UAPKG_RELEASE_PUBLIC_KEY?.trim();
   const secretKey = process.env.UAPKG_RELEASE_SECRET_KEY;
   if (!publicKey || !secretKey)
     throw new Error('Signing requires UAPKG_RELEASE_PUBLIC_KEY and UAPKG_RELEASE_SECRET_KEY.');
-  const build = writeChecksums(directory);
   const scratch = mkdtempSync(path.join(os.tmpdir(), 'uapkg-release-signing-'));
   try {
     const key = path.join(scratch, 'minisign.key');
     writeFileSync(key, secretKey, { mode: 0o600 });
-    const checksums = path.join(directory, CHECKSUM_FILE);
-    run('minisign', ['-S', '-s', key, '-m', checksums, '-t', `UAPKG ${build.product} ${build.version}`], directory);
-    run('minisign', ['-V', '-H', '-P', publicKey, '-m', checksums], directory);
+    run('minisign', ['-S', '-s', key, '-m', filename, '-t', comment], path.dirname(filename));
+    run('minisign', ['-V', '-H', '-P', publicKey, '-m', filename], path.dirname(filename));
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
-  return build;
 }
 
 /** npm publication remains independent of native artifacts and their signing keys. */

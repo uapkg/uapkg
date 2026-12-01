@@ -5,6 +5,38 @@ operations and authentication remain in the CLI.
 
 ## Install
 
+Open [Install uapkg](https://setup.uapkg.dev/) to download the Windows installer
+for x64 or ARM64. On macOS and Linux, run:
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSfL https://sh.uapkg.dev | sh
+```
+
+Setup installs the launcher in `~/.uapkg/bin` and verifies and installs the default CLI.
+Open a new terminal and run `uapkg --version`. Use `uapkg --offline --version`
+outside a pinned project to verify the default CLI is ready to use offline.
+
+Choose the defaults or customize the installation interactively. For unattended
+use, pass `--yes` directly to the Windows executable or after `sh -s --` on Unix.
+`--install-dir <directory>` changes the executable directory independently of the
+profile. `--cli-version <selector>` sets the global CLI selection, and
+`--no-modify-path` skips persistent PATH changes. Use `--adopt` only to transfer
+ownership of an authenticated manual standalone launcher. For an older manual
+binary, take its candidate version from the original release archive and supply
+`--adopt --adopt-version <exact-launcher-version>`. Setup verifies the binary
+against that signed release. Use the original manager for package-managed installations.
+
+Run `uapkg launcher repair` to repair a managed installation, or rerun the
+installer for the same directory when the launcher is missing. Run
+`uapkg launcher uninstall` to remove the managed launcher and its recorded
+environment changes. Uninstall retains configuration, CLI caches, and credentials.
+To remove credentials too, sign out of each registry with `uapkg logout` or
+`uapkg logout --registry <alias>` before uninstalling. See the
+[installation guide](https://docs.uapkg.dev/install/) for explicit Linux
+platform selection and optional data cleanup.
+
+### Manual installation
+
 Choose a launcher version from [UAPKG releases](https://releases.uapkg.dev/launcher/).
 Download `uapkg-launcher-<version>-<platform>.tar.gz` and the accompanying
 `SHASUMS256.txt` and `SHASUMS256.txt.minisig`. Verify the checksum signature with
@@ -309,8 +341,10 @@ It follows the independent launcher catalog and its published selectors. An
 explicit exact launcher version stays selected until the next manual update.
 
 Standalone launchers can update themselves. Use the original package manager to
-update installations owned by npm, WinGet, Homebrew, or Scoop. The installation
-receipt records which tool owns the launcher.
+update installations owned by npm, WinGet, Homebrew, or Scoop. The
+`uapkg-install.json` receipt beside the executable records which tool owns it.
+Setup stores the installed executable’s digest and its PATH changes separately
+in `uapkg-bootstrap.json`, so older launchers can still read the ownership receipt.
 
 A yanked or quarantined standalone launcher must update to healthy `latest` before
 ordinary commands can run, even if automatic updates are disabled. This recovery

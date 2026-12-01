@@ -442,6 +442,47 @@ pub fn active_version(
     Ok(active)
 }
 
+/// Only restore the selector activated by this installer. Concurrent updates to
+/// other selectors (or an intervening update of this selector) remain intact.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct ActivationChange {
+    requested: String,
+    before: Option<String>,
+    after: String,
+}
+
+impl ActivationChange {
+    pub(crate) fn capture(context: &ContextPaths, resolution: &Resolution) -> Result<Option<Self>> {
+        if selector(&resolution.requested)? == Selector::Exact {
+            return Ok(None);
+        }
+        let before = active_version(context, "cli", &resolution.requested)?;
+        if before.as_deref() == Some(&resolution.version) {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            requested: resolution.requested.clone(),
+            before,
+            after: resolution.version.clone(),
+        }))
+    }
+    pub(crate) fn undo(&self, context: &ContextPaths) -> Result<()> {
+        let directory = context.home.join("catalog/cli");
+        let _lock = lock(&directory.join("resolutions.lock"))?;
+        let path = directory.join("resolutions.json");
+        let mut state = read_resolutions(&path)?;
+        if state.active.get(&self.requested) == Some(&self.after) {
+            if let Some(old) = &self.before {
+                state.active.insert(self.requested.clone(), old.clone());
+            } else {
+                state.active.remove(&self.requested);
+            }
+            atomic_json(&path, &state)?;
+        }
+        Ok(())
+    }
+}
+
 /// Stable tracking is activated only after a successful installation.
 /// Preview movement is entirely published metadata; no local retirement clock exists.
 pub fn resolve(

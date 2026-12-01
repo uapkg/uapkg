@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import type { Readable } from 'node:stream';
 import { CLI_ROOT, readJson, writeJson } from '../../packages/uapkg/build/EnginePackage.ts';
 import {
   PLATFORMS,
@@ -45,6 +46,12 @@ export interface EngineDescriptor {
 
 const require = createRequire(path.join(CLI_ROOT, 'package.json'));
 const tar = require('tar') as {
+  list(options: {
+    file: string;
+    strict: boolean;
+    sync: true;
+    onentry: (entry: Readable & { path: string; type: string; size: number }) => void;
+  }): void;
   create(
     options: {
       cwd: string;
@@ -58,6 +65,37 @@ const tar = require('tar') as {
     files: string[],
   ): Promise<void>;
 };
+
+/** Read an ordinary archive member without extracting tar-controlled paths onto disk. */
+export function readArchiveMember(
+  archive: string,
+  expected: string,
+  singleExecutable: boolean,
+  maxBytes = Infinity,
+): Buffer {
+  const chunks: Buffer[] = [];
+  let matches = 0;
+  let entries = 0;
+  let regular = false;
+  tar.list({
+    file: archive,
+    sync: true,
+    strict: true,
+    onentry(entry) {
+      entries++;
+      if (entry.path !== expected) return;
+      matches++;
+      regular = entry.type === 'File';
+      if (entry.size > maxBytes) throw new Error('Archive member exceeds its delivery size limit.');
+      entry.on('data', (chunk: Buffer) => chunks.push(chunk));
+    },
+  });
+  if (!regular || matches !== 1 || (singleExecutable && entries !== 1))
+    throw new Error(
+      'Expected ' + (singleExecutable ? 'only ' : 'one regular ') + expected + ' in ' + path.basename(archive) + '.',
+    );
+  return Buffer.concat(chunks);
+}
 
 interface RuntimeReport {
   header?: { glibcVersionRuntime?: string };

@@ -64,6 +64,34 @@ function remote() {
   };
 }
 describe('durable release catalog publication', () => {
+  it('preserves the original bootstrap signature on a retry and checks the immutable script', () => {
+    const target = remote();
+    const published = record('launcher');
+    let signatures = 0;
+    const setup = {
+      manifest: Buffer.from('test manifest'),
+      script: Buffer.from('#!/bin/sh\n'),
+      sign(file: string) {
+        writeFileSync(file + '.minisig', String(++signatures));
+      },
+      verify(_manifest: Buffer, signature: Buffer) {
+        expect(signature.toString()).toBe('1');
+      },
+    };
+    expect(publishCatalog({ ...published, setup }, target.adapter).changed).toBe(true);
+    expect(publishCatalog({ ...published, setup }, target.adapter).changed).toBe(false);
+    expect(() =>
+      publishCatalog({ ...published, setup: { ...setup, script: Buffer.from('changed') } }, target.adapter),
+    ).toThrow('Immutable');
+    expect(() => publishCatalog(published, target.adapter)).toThrow('Immutable');
+    expect(signatures).toBe(1);
+    const partial = remote();
+    const folder = path.join(partial.directory, 'launcher', published.entry.version);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(folder, 'setup.json.minisig'), 'original signature');
+    expect(() => publishCatalog({ ...published, setup }, partial.adapter)).toThrow('Immutable');
+    expect(signatures).toBe(1);
+  });
   it('does not publish a historical six-target matrix as a new release', () => {
     const target = remote();
     const historical = record();

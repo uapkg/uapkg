@@ -189,13 +189,19 @@ fn paths(directory: &Path, transaction: &Transaction) -> Result<(PathBuf, PathBu
 }
 
 fn reported_version(executable: &Path) -> Result<Option<String>> {
-    let mut child = Command::new(executable)
-        .args(["launcher", "--version"])
+    probe_version(
+        Command::new(executable).args(["launcher", "--version"]),
+        "staged launcher",
+    )
+}
+
+pub(crate) fn probe_version(command: &mut Command, component: &str) -> Result<Option<String>> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .context("Could not start the staged launcher.")?;
+        .with_context(|| format!("Could not start the {component}."))?;
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -204,7 +210,7 @@ fn reported_version(executable: &Path) -> Result<Option<String>> {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("The staged launcher did not respond within 10 seconds.");
+            bail!("The {component} did not respond within 10 seconds.");
         }
         std::thread::sleep(Duration::from_millis(25));
     };
@@ -212,7 +218,7 @@ fn reported_version(executable: &Path) -> Result<Option<String>> {
     child
         .stdout
         .take()
-        .context("Launcher health output is unavailable.")?
+        .context("Version probe output is unavailable.")?
         .take(1024)
         .read_to_end(&mut stdout)?;
     Ok(status
@@ -220,7 +226,7 @@ fn reported_version(executable: &Path) -> Result<Option<String>> {
         .then(|| String::from_utf8_lossy(&stdout).trim().to_owned()))
 }
 
-fn health(executable: &Path, expected_version: &str) -> Result<()> {
+pub(crate) fn health(executable: &Path, expected_version: &str) -> Result<()> {
     ensure!(
         reported_version(executable)?.as_deref() == Some(expected_version),
         "The staged launcher did not pass its version check."
@@ -283,6 +289,12 @@ pub fn recover(executable: &Path) -> Result<()> {
     if current_hash.as_deref() == Some(&transaction.next_sha256)
         && health(&target, &transaction.next_version).is_ok()
     {
+        crate::setup::track_update(
+            directory,
+            &transaction.previous_sha256,
+            &transaction.next_sha256,
+            &transaction.next_version,
+        )?;
         return finish_transaction(directory, &backup);
     }
     if current_hash.as_deref() == Some(&transaction.previous_sha256) {
@@ -817,6 +829,12 @@ fn replace_staged_with_policy(
         return Err(error)
             .context("The updated launcher failed its check; the previous launcher was restored.");
     }
+    crate::setup::track_update(
+        directory,
+        &transaction.previous_sha256,
+        &transaction.next_sha256,
+        &transaction.next_version,
+    )?;
     finish_transaction(directory, &backup)?;
     Ok(Replacement::Installed)
 }
