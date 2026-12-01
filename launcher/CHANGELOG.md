@@ -1,5 +1,11 @@
 # uapkg-launcher
 
+## 0.3.9
+
+### Patch Changes
+
+- [`6f50ff7`](https://github.com/uapkg/uapkg/commit/6f50ff7245c098b96ad7d41baaf491beed80979a) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - Append the launcher directory to PATH when missing and show a one-line command for the current terminal. Warn when another uapkg takes precedence on PATH.
+
 ## 0.3.8
 
 ### Patch Changes
