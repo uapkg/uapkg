@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "product": "launcher",
+  "version": "0.3.8",
+  "publishedAt": "2026-12-01T09:17:16Z",
+  "tag": "uapkg-launcher@0.3.8",
+  "files": [
+    "win-x64",
+    "win-arm64",
+    "darwin-x64",
+    "darwin-arm64",
+    "linux-x64",
+    "linux-arm64",
+    "linux-x64-musl"
+  ]
+}
