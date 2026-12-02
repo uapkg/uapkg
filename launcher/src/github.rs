@@ -1,7 +1,8 @@
 use crate::{
     archive,
     model::{exact_version, relative_path},
-    storage::{ContextPaths, atomic_json, lock, preserve_json_fields},
+    storage::{ContextPaths, atomic_json, preserve_json_fields},
+    transfer::{self, Transfer},
 };
 use anyhow::{Context, Result, ensure};
 use minisign_verify::{PublicKey, Signature};
@@ -104,16 +105,23 @@ pub fn verify(bytes: &[u8], signature: &str, key: &str) -> Result<()> {
         )
         .context("Release signature verification failed. Nothing was installed.")
 }
-fn metadata(client: &Client, url: Url) -> Result<Vec<u8>> {
-    metadata_with_timeout(client, url, Duration::from_secs(10))
+fn request(
+    client: &Client,
+    url: Url,
+    transfer: Transfer,
+    limit: Duration,
+) -> Result<reqwest::blocking::Response> {
+    // The per-request timeout covers the complete body, including reads where
+    // data keeps arriving. A blocking client timeout alone restarts on each read.
+    Ok(client
+        .get(url)
+        .timeout(transfer.timeout(limit)?)
+        .send()?
+        .error_for_status()?)
 }
 
-fn metadata_with_timeout(client: &Client, url: Url, timeout: Duration) -> Result<Vec<u8>> {
-    let response = client
-        .get(url)
-        .timeout(timeout)
-        .send()?
-        .error_for_status()?;
+fn metadata(client: &Client, url: Url, transfer: Transfer, limit: Duration) -> Result<Vec<u8>> {
+    let response = request(client, url, transfer, limit)?;
     ensure!(
         response.url().host_str() == Some("releases.uapkg.dev"),
         "Release metadata must be hosted on releases.uapkg.dev."
@@ -155,44 +163,58 @@ fn fetch_document(
     client: &Client,
     product_name: &str,
     name: &str,
-    timeout: Duration,
+    transfer: Transfer,
 ) -> Result<SignedDocument> {
-    Ok(SignedDocument {
-        bytes: String::from_utf8(metadata_with_timeout(
-            client,
-            url(product_name, None, name)?,
-            timeout,
-        )?)?,
-        signature: String::from_utf8(metadata_with_timeout(
-            client,
-            url(product_name, None, &format!("{name}.minisig"))?,
-            timeout,
-        )?)?,
-        extra_fields: Default::default(),
-    })
+    let limit = transfer.index_limit();
+    transfer.metadata_stage(
+        || {
+            transfer.status(format_args!(
+                "uapkg: Checking for {} updates...",
+                product_label(product_name)
+            ))
+        },
+        || {
+            Ok(SignedDocument {
+                bytes: String::from_utf8(metadata(
+                    client,
+                    url(product_name, None, name)?,
+                    transfer,
+                    limit,
+                )?)?,
+                signature: String::from_utf8(metadata(
+                    client,
+                    url(product_name, None, &format!("{name}.minisig"))?,
+                    transfer,
+                    limit,
+                )?)?,
+                extra_fields: Default::default(),
+            })
+        },
+    )
 }
 
 fn accept_document<T: DeserializeOwned>(
     cache: &Path,
     document: &SignedDocument,
     key: &str,
+    transfer: Transfer,
     validate: impl FnOnce(&T) -> Result<()>,
 ) -> Result<T> {
     let value = parse(document, key)?;
     validate(&value)?;
-    let _guard = lock(&cache.with_extension("lock"))?;
+    let _guard = transfer.lock(&cache.with_extension("lock"))?;
     atomic_json(cache, &preserve_json_fields(cache, document)?)?;
     Ok(value)
 }
 
-fn fetch_for_refresh(product: &str, name: &str) -> Result<SignedDocument> {
-    let timeout = Duration::from_secs(3);
-    fetch_document(&client_with_timeout(timeout)?, product, name, timeout)
-}
-
 /// A cancelled installer preview must not create a profile or modify the user's catalog.
 pub(crate) fn preview_index(product: &str) -> Result<crate::catalog::Index> {
-    let document = fetch_for_refresh(product, "index.json")?;
+    let document = fetch_document(
+        &client()?,
+        product,
+        "index.json",
+        Transfer::automatic().with_progress(false),
+    )?;
     let index: crate::catalog::Index = parse(&document, catalog_key())?;
     index.validate(product)?;
     Ok(index)
@@ -205,12 +227,29 @@ pub fn refresh_document<T: DeserializeOwned>(
     name: &str,
     validate: impl FnOnce(&T) -> Result<()>,
 ) -> Result<T> {
+    refresh_document_with_transfer(
+        context,
+        product_name,
+        name,
+        Transfer::automatic().with_progress(false),
+        validate,
+    )
+}
+
+pub(crate) fn refresh_document_with_transfer<T: DeserializeOwned>(
+    context: &ContextPaths,
+    product_name: &str,
+    name: &str,
+    transfer: Transfer,
+    validate: impl FnOnce(&T) -> Result<()>,
+) -> Result<T> {
     let key = catalog_key();
-    let document = fetch_for_refresh(product_name, name)?;
+    let document = fetch_document(&client()?, product_name, name, transfer)?;
     accept_document(
         &catalog_cache(context, product_name, name),
         &document,
         key,
+        transfer,
         validate,
     )
 }
@@ -227,9 +266,10 @@ pub fn document<T: DeserializeOwned>(
 }
 
 pub fn network_unavailable(error: &anyhow::Error) -> bool {
-    error
-        .chain()
-        .any(|cause| cause.downcast_ref::<reqwest::Error>().is_some())
+    transfer::timed_out(error)
+        || error
+            .chain()
+            .any(|cause| cause.downcast_ref::<reqwest::Error>().is_some())
 }
 
 pub fn document_validated<T: DeserializeOwned>(
@@ -239,19 +279,34 @@ pub fn document_validated<T: DeserializeOwned>(
     offline: bool,
     validate: impl Fn(&T) -> Result<()>,
 ) -> Result<T> {
+    document_validated_with_transfer(
+        context,
+        product_name,
+        name,
+        offline,
+        Transfer::explicit().with_progress(false),
+        validate,
+    )
+}
+
+pub(crate) fn document_validated_with_transfer<T: DeserializeOwned>(
+    context: &ContextPaths,
+    product_name: &str,
+    name: &str,
+    offline: bool,
+    transfer: Transfer,
+    validate: impl Fn(&T) -> Result<()>,
+) -> Result<T> {
     product(product_name)?;
     let key = catalog_key();
     let cache = catalog_cache(context, product_name, name);
     if !offline {
         let client = client()?;
-        match fetch_document(&client, product_name, name, Duration::from_secs(10)) {
+        match fetch_document(&client, product_name, name, transfer) {
             Ok(document) => {
-                return accept_document(&cache, &document, key, validate);
+                return accept_document(&cache, &document, key, transfer, validate);
             }
-            Err(error)
-                if error
-                    .chain()
-                    .any(|cause| cause.downcast_ref::<reqwest::Error>().is_some()) => {}
+            Err(error) if network_unavailable(&error) => {}
             Err(error) => return Err(error),
         }
     }
@@ -259,6 +314,12 @@ pub fn document_validated<T: DeserializeOwned>(
         .with_context(|| format!("No verified {product_name} {name} is available offline. Connect to releases.uapkg.dev and retry."))?;
     let parsed = parse(&document, key)?;
     validate(&parsed)?;
+    if !offline && !transfer.is_automatic() {
+        transfer.status(format_args!(
+            "uapkg: Could not fetch {} {name}. Using the verified cached copy.",
+            product_label(product_name)
+        ));
+    }
     Ok(parsed)
 }
 pub fn checksum(bytes: &[u8], name: &str) -> Result<String> {
@@ -293,26 +354,58 @@ pub fn artifact_name(product_name: &str, version: &str, platform: &str) -> Resul
     );
     Ok(format!("uapkg-{product_name}-{version}-{platform}.tar.gz"))
 }
-pub fn download_artifact(
+fn product_label(product_name: &str) -> &str {
+    if product_name == "cli" {
+        "CLI"
+    } else {
+        product_name
+    }
+}
+pub(crate) fn download_artifact(
     client: &Client,
     product_name: &str,
     version: &str,
     platform: &str,
     path: &Path,
+    transfer: Transfer,
 ) -> Result<()> {
-    let sums = metadata(client, url(product_name, Some(version), "SHASUMS256.txt")?)?;
-    let signature = metadata(
-        client,
-        url(product_name, Some(version), "SHASUMS256.txt.minisig")?,
+    let name = artifact_name(product_name, version, platform)?;
+    let checksum_file = |file| {
+        metadata(
+            client,
+            url(product_name, Some(version), file)?,
+            transfer,
+            Duration::from_secs(10),
+        )
+    };
+    let (sums, signature) = transfer.metadata_stage(
+        || {
+            transfer.status(format_args!(
+                "uapkg: Fetching checksums for {} {version}...",
+                product_label(product_name)
+            ))
+        },
+        || {
+            Ok((
+                checksum_file("SHASUMS256.txt")?,
+                checksum_file("SHASUMS256.txt.minisig")?,
+            ))
+        },
     )?;
     verify(&sums, std::str::from_utf8(&signature)?, ARTIFACT_PUBLIC_KEY)?;
-    let name = artifact_name(product_name, version, platform)?;
     let hash = checksum(&sums, &name)?;
+    transfer.check_budget()?;
+    transfer.status(format_args!(
+        "uapkg: Downloading {} {version}...",
+        product_label(product_name)
+    ));
     download(
         client,
         url(product_name, Some(version), &name)?,
         path,
         DOWNLOAD_LIMIT,
+        transfer,
+        transfer.archive_limit(product_name)?,
     )?;
     ensure!(
         archive::sha256(path)? == hash.to_ascii_lowercase(),
@@ -321,12 +414,19 @@ pub fn download_artifact(
     fs::write(path.with_extension("checksums"), sums)?;
     Ok(())
 }
-pub fn download(client: &Client, url: Url, path: &Path, maximum: u64) -> Result<()> {
+fn download(
+    client: &Client,
+    url: Url,
+    path: &Path,
+    maximum: u64,
+    transfer: Transfer,
+    limit: Duration,
+) -> Result<()> {
     ensure!(
         url.scheme() == "https" && allowed_host(&url),
         "Download URLs must use trusted HTTPS release hosting."
     );
-    let mut response = client.get(url).send()?.error_for_status()?;
+    let mut response = request(client, url, transfer, limit)?;
     ensure!(
         matches!(
             response.url().host_str(),
@@ -428,9 +528,13 @@ mod tests {
         document
             .extra_fields
             .insert("sharedExtension".into(), serde_json::json!({"new": true}));
-        accept_document::<crate::catalog::Index>(&cache, &document, catalog_key(), |index| {
-            index.validate("cli")
-        })
+        accept_document::<crate::catalog::Index>(
+            &cache,
+            &document,
+            catalog_key(),
+            Transfer::explicit(),
+            |index| index.validate("cli"),
+        )
         .unwrap();
         let stored: serde_json::Value = crate::model::read_json(&cache).unwrap();
         assert_eq!(stored["futureCache"], previous["futureCache"]);
@@ -467,9 +571,13 @@ mod tests {
             r#"{"bytes":12,"signature":false,"futureCache":{"retained":true}}"#,
         ] {
             fs::write(&cache, damaged).unwrap();
-            accept_document::<crate::catalog::Index>(&cache, &document, catalog_key(), |index| {
-                index.validate("cli")
-            })
+            accept_document::<crate::catalog::Index>(
+                &cache,
+                &document,
+                catalog_key(),
+                Transfer::explicit(),
+                |index| index.validate("cli"),
+            )
             .unwrap();
             let cached: SignedDocument = crate::model::read_json(&cache).unwrap();
             assert_eq!(cached.bytes, document.bytes);
@@ -486,9 +594,13 @@ mod tests {
         let mut document = signed_cli_document();
         document.bytes.push(' ');
         assert!(
-            accept_document::<crate::catalog::Index>(&cache, &document, catalog_key(), |index| {
-                index.validate("cli")
-            })
+            accept_document::<crate::catalog::Index>(
+                &cache,
+                &document,
+                catalog_key(),
+                Transfer::explicit(),
+                |index| { index.validate("cli") }
+            )
             .is_err()
         );
         assert!(!cache.exists());
@@ -503,18 +615,24 @@ mod tests {
         let cache = directory.path().join("index.json.verified.json");
         let document = signed_cli_document();
         atomic_json(&cache, &document).unwrap();
-        let guard = lock(&cache.with_extension("lock")).unwrap();
+        let guard = crate::storage::lock(&cache.with_extension("lock")).unwrap();
         let (validated, validation) = mpsc::channel();
         let (completed, completion) = mpsc::channel();
         std::thread::scope(|scope| {
             let cache = &cache;
             let document = &document;
             let writer = scope.spawn(move || {
-                accept_document::<crate::catalog::Index>(cache, document, catalog_key(), |index| {
-                    index.validate("cli")?;
-                    validated.send(()).unwrap();
-                    Ok(())
-                })
+                accept_document::<crate::catalog::Index>(
+                    cache,
+                    document,
+                    catalog_key(),
+                    Transfer::explicit(),
+                    |index| {
+                        index.validate("cli")?;
+                        validated.send(()).unwrap();
+                        Ok(())
+                    },
+                )
                 .unwrap();
                 completed.send(()).unwrap();
             });
@@ -547,15 +665,23 @@ mod tests {
             "futureCache".into(),
             serde_json::json!({"retained": [1, null]}),
         );
-        accept_document::<crate::catalog::Index>(&cache, &document, catalog_key(), |index| {
-            index.validate("cli")
-        })
+        accept_document::<crate::catalog::Index>(
+            &cache,
+            &document,
+            catalog_key(),
+            Transfer::explicit(),
+            |index| index.validate("cli"),
+        )
         .unwrap();
         let before = fs::read(&cache).unwrap();
         assert!(
-            accept_document::<crate::catalog::Index>(&cache, &document, catalog_key(), |index| {
-                index.validate("launcher")
-            })
+            accept_document::<crate::catalog::Index>(
+                &cache,
+                &document,
+                catalog_key(),
+                Transfer::explicit(),
+                |index| { index.validate("launcher") }
+            )
             .is_err()
         );
         assert_eq!(fs::read(&cache).unwrap(), before);
@@ -565,9 +691,13 @@ mod tests {
             extra_fields: Default::default(),
         };
         assert!(
-            accept_document::<crate::catalog::Index>(&cache, &invalid, catalog_key(), |index| {
-                index.validate("cli")
-            })
+            accept_document::<crate::catalog::Index>(
+                &cache,
+                &invalid,
+                catalog_key(),
+                Transfer::explicit(),
+                |index| { index.validate("cli") }
+            )
             .is_err()
         );
         assert_eq!(fs::read(&cache).unwrap(), before);
@@ -622,5 +752,39 @@ mod tests {
         assert!(save_download(&mut &b"archive"[..], None, &path, 3).is_err());
         assert!(save_download(&mut &b"archive"[..], Some(100), &path, 10).is_err());
         assert!(save_download(&mut &b""[..], None, &path, 10).is_err());
+    }
+
+    #[test]
+    fn archive_deadline_expires_despite_a_continuous_trickle_of_bytes() {
+        use std::{net::TcpListener, thread};
+
+        let client = Client::builder().no_proxy().build().unwrap();
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = Url::parse(&format!("http://{}/archive", server.local_addr().unwrap())).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive");
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let (mut connection, _) = server.accept().unwrap();
+                let mut header = [0; 1024];
+                assert!(connection.read(&mut header).unwrap() > 0);
+                connection
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 80\r\nConnection: close\r\n\r\n",
+                    )
+                    .unwrap();
+                for _ in 0..80 {
+                    if connection.write_all(b"x").is_err() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(40));
+                }
+            });
+            let mut response =
+                request(&client, url, Transfer::explicit(), Duration::from_secs(1)).unwrap();
+            let error = save_download(&mut response, Some(80), &path, 80).unwrap_err();
+            assert!(transfer::timed_out(&error), "{error:#}");
+            assert!((1..80).contains(&path.metadata().unwrap().len()));
+        });
     }
 }

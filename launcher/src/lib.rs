@@ -14,6 +14,8 @@ pub mod routing;
 mod setup;
 mod setup_path;
 pub mod storage;
+mod transfer;
+mod update_policy;
 pub mod updater;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -21,6 +23,7 @@ use model::VERSION;
 use routing::{Invocation, Scope};
 use std::{ffi::OsString, io::Write, process::Command};
 use storage::ContextPaths;
+use transfer::Transfer;
 
 pub fn run(args: Vec<OsString>) -> Result<i32> {
     banner::development();
@@ -56,10 +59,14 @@ pub fn run(args: Vec<OsString>) -> Result<i32> {
         return updater::resume_required(&recovered, &args);
     }
     let explicit_updater = invocation.command.as_deref() == Some("launcher-update") && !debug_info;
+    let updates = update_policy::UpdatePolicy::for_invocation(&invocation, debug_info);
+    let transfer = Transfer::automatic().with_progress(updates.check);
     let policy = if context.ownership() != "development" && !explicit_updater {
-        let refreshed = maintenance::refresh_policy(&context, invocation.offline)?;
+        let refreshed =
+            maintenance::refresh_policy(&context, invocation.offline, updates.check, transfer)?;
         // Explicit updater commands remain available even if latest is absent.
-        if updater::enforce_policy(&context, invocation.offline)? {
+        let recovery = Transfer::explicit().with_progress(updates.show);
+        if updater::enforce_policy(&context, invocation.offline, recovery)? {
             return updater::resume_required(&context, &args);
         }
         refreshed
@@ -67,7 +74,7 @@ pub fn run(args: Vec<OsString>) -> Result<i32> {
         maintenance::PolicyRefresh::default()
     };
     if invocation.scope() == Scope::Launcher && !debug_info {
-        return launcher_command(&context, &invocation);
+        return launcher_command(&context, &invocation, updates.show);
     }
     let settings = if context.ownership() == "development" {
         None
@@ -81,13 +88,14 @@ pub fn run(args: Vec<OsString>) -> Result<i32> {
     };
     let mut launcher_notices = vec![];
     if let Some(settings) = &settings
-        && preparation::allows_optional_maintenance(&invocation)
+        && updates.check
     {
         let update = updater::maintain(
             &context,
             settings.auto_launcher_update,
-            policy.launcher_fresh,
+            policy.launcher,
             settings.minimum_release_age,
+            transfer,
         );
         if update.restart
             && let Some(code) = updater::resume(&context, &args)?
@@ -121,8 +129,19 @@ pub fn run(args: Vec<OsString>) -> Result<i32> {
         selection,
         mut resolution,
         installed,
-    } = preparation::prepare(&context, &invocation, &settings, &cwd, policy.cli_fresh)?;
+    } = preparation::prepare(
+        &context,
+        &invocation,
+        &settings,
+        &cwd,
+        policy.cli,
+        &updates,
+        transfer,
+    )?;
     resolution.messages.extend(launcher_notices);
+    if !updates.show {
+        notices::warnings_only(&mut resolution.messages);
+    }
     let diagnostic = diagnostics::for_release(
         &context,
         &invocation,
@@ -141,7 +160,7 @@ pub fn run(args: Vec<OsString>) -> Result<i32> {
     )
 }
 
-fn launcher_command(context: &ContextPaths, invocation: &Invocation) -> Result<i32> {
+fn launcher_command(context: &ContextPaths, invocation: &Invocation, show: bool) -> Result<i32> {
     let args = invocation.command_args()?;
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match (invocation.command.as_deref(), args.as_slice()) {
@@ -151,8 +170,15 @@ fn launcher_command(context: &ContextPaths, invocation: &Invocation) -> Result<i
             );
         }
         (Some("version"), ["install", version]) => {
-            let _check = track_explicit_cli_check(context, version, invocation.offline)?;
-            let resolution = catalog::resolve(context, "cli", version, invocation.offline, true)?;
+            let _check = track_explicit_cli_check(context, invocation.offline)?;
+            let resolution = catalog::resolve_with_transfer(
+                context,
+                "cli",
+                version,
+                invocation.offline,
+                true,
+                Transfer::explicit(),
+            )?;
             notices::emit(&resolution.messages, false);
             let installed =
                 engines::ensure_installed(context, &resolution.version, invocation.offline)?;
@@ -183,8 +209,15 @@ fn launcher_command(context: &ContextPaths, invocation: &Invocation) -> Result<i
             );
         }
         (Some("version"), ["default", version]) => {
-            let _check = track_explicit_cli_check(context, version, invocation.offline)?;
-            let resolution = catalog::resolve(context, "cli", version, invocation.offline, true)?;
+            let _check = track_explicit_cli_check(context, invocation.offline)?;
+            let resolution = catalog::resolve_with_transfer(
+                context,
+                "cli",
+                version,
+                invocation.offline,
+                true,
+                Transfer::explicit(),
+            )?;
             let installed =
                 engines::ensure_installed(context, &resolution.version, invocation.offline)?;
             catalog::activate(context, "cli", &resolution)?;
@@ -244,8 +277,11 @@ fn launcher_command(context: &ContextPaths, invocation: &Invocation) -> Result<i
                 let explicit = !selection.uses_default_latest();
                 (selection.version, explicit)
             };
-            let resolution =
+            let mut resolution =
                 catalog::resolve(context, "cli", &version, invocation.offline, explicit)?;
+            if !show {
+                notices::warnings_only(&mut resolution.messages);
+            }
             notices::emit(&resolution.messages, false);
             println!("{}", resolution.version);
             notices::emit(&resolution.messages, false);
@@ -270,12 +306,11 @@ fn launcher_command(context: &ContextPaths, invocation: &Invocation) -> Result<i
 
 fn track_explicit_cli_check(
     context: &ContextPaths,
-    _version: &str,
     offline: bool,
 ) -> Result<Option<std::fs::File>> {
     if !offline && context.ownership() != "development" {
         let guard = maintenance::claim(&maintenance::cli_directory(context), true)?;
-        let index = catalog::index(context, "cli", false)?;
+        let index = catalog::index_with_transfer(context, "cli", false, Transfer::explicit())?;
         if let Some(index) = index
             && let Err(error) = engines::purge_quarantined(context, &index)
         {

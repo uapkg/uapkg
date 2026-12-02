@@ -2,18 +2,33 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vite-plus/test';
+import { skipsLauncherUpdate } from '../../src/cli/LauncherUpdatePolicy.ts';
+import policyCases from './update-policy-cases.json' with { type: 'json' };
 
 const entry = pathToFileURL(path.resolve(import.meta.dirname, '../../src/cli/LauncherNotices.ts')).href;
-function invoke(warnings: string, tail: string, updates = '') {
+function invoke(
+  warnings: string,
+  tail: string,
+  updates = '',
+  { args = ['install'], ci = 'false', offline = false }: { args?: string[]; ci?: string; offline?: boolean } = {},
+) {
   return spawnSync(
     process.execPath,
     [
+      '--conditions=uapkg-source',
       '--input-type=module',
       '-e',
-      `import { registerLauncherNoticeFooter } from ${JSON.stringify(entry)}; registerLauncherNoticeFooter(); ${tail}`,
+      `import { registerLauncherNoticeFooter } from ${JSON.stringify(entry)};
+       registerLauncherNoticeFooter(${JSON.stringify(args)}); ${tail}`,
     ],
     {
-      env: { ...process.env, UAPKG_LAUNCHER_NOTICES: warnings, UAPKG_LAUNCHER_UPDATE_NOTICES: updates },
+      env: {
+        ...process.env,
+        CI: ci,
+        UAPKG_LAUNCHER_NOTICES: warnings,
+        UAPKG_LAUNCHER_UPDATE_NOTICES: updates,
+        UAPKG_OFFLINE: offline ? '1' : undefined,
+      },
       encoding: 'utf8',
       timeout: 10_000,
       windowsHide: true,
@@ -28,6 +43,23 @@ const warning = 'The requested CLI preview has retired.';
 const warningPayload = JSON.stringify({ schemaVersion: 1, messages: [warning] });
 const warningFooter = `\nuapkg: ${warning}\n`;
 describe('launcher notice footer', () => {
+  it.each([
+    { args: ['list', '--json'] },
+    { args: ['config', 'get', 'launcher.defaultCliVersion'] },
+    { args: ['install', '--frozen'], ci: 'true' },
+    { args: ['install'], offline: true },
+  ])('preserves the piped command result and warnings for $args', (options) => {
+    const result = invoke(
+      warningPayload,
+      `if ('UAPKG_LAUNCHER_UPDATE_NOTICES' in process.env) throw new Error('context leaked');
+       process.stdout.write('{"result":true}'); process.exitCode = 3;`,
+      notice,
+      options,
+    );
+    expect(result.status).toBe(3);
+    expect(result.stdout).toBe('{"result":true}');
+    expect(result.stderr).toBe(warningFooter);
+  });
   it('preserves stderr for older launchers and leaves stdout untouched', () => {
     const result = invoke(
       notice,
@@ -38,12 +70,13 @@ describe('launcher notice footer', () => {
     expect(result.stdout).toBe('{"result":true}');
     expect(result.stderr).toBe(footer);
   });
-  it('consumes both payloads and writes each footer once to its stream', () => {
+  it.each(['false', 'true'])('writes ordinary piped update notices once to stdout with CI=%s', (ci) => {
     const result = invoke(
       warningPayload,
       `if ('UAPKG_LAUNCHER_NOTICES' in process.env || 'UAPKG_LAUNCHER_UPDATE_NOTICES' in process.env) throw new Error('context leaked');
        registerLauncherNoticeFooter(); process.stdout.write('result'); console.error('command error'); process.exit(7);`,
       notice,
+      { ci },
     );
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(7);
@@ -94,5 +127,11 @@ describe('launcher notice footer', () => {
     expect(validWarnings.status).toBe(0);
     expect(validWarnings.stdout).toBe('ok');
     expect(validWarnings.stderr).toBe(warningFooter);
+  });
+});
+
+describe('launcher update policy', () => {
+  it.each(policyCases)('classifies $args', ({ args, exempt }) => {
+    expect(skipsLauncherUpdate(args)).toBe(exempt);
   });
 });

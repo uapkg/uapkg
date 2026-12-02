@@ -6,6 +6,7 @@ use crate::{
     notices::{self, Notice},
     release_age::{self, MinimumReleaseAge, automatic_candidate},
     storage::{ContextPaths, ExtraFields, atomic_json, lock},
+    transfer::{self, Transfer},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -42,9 +43,9 @@ struct StagedRelease {
     pub extra_fields: ExtraFields,
 }
 
-fn stage_lock(directory: &Path, version: &str) -> Result<fs::File> {
+fn stage_lock(directory: &Path, version: &str, transfer: Transfer) -> Result<fs::File> {
     exact_version(version)?;
-    lock(&directory.join(format!("uapkg-stage-{version}.lock")))
+    transfer.lock(&directory.join(format!("uapkg-stage-{version}.lock")))
 }
 
 pub(crate) fn purge_quarantined(context: &ContextPaths, index: &Index) -> Result<()> {
@@ -189,21 +190,30 @@ fn paths(directory: &Path, transaction: &Transaction) -> Result<(PathBuf, PathBu
     Ok((directory.join(executable), directory.join(backup)))
 }
 
-fn reported_version(executable: &Path) -> Result<Option<String>> {
-    probe_version(
+fn reported_version(executable: &Path, transfer: Transfer) -> Result<Option<String>> {
+    probe_version_with_transfer(
         Command::new(executable).args(["launcher", "--version"]),
         "staged launcher",
+        transfer,
     )
 }
 
 pub(crate) fn probe_version(command: &mut Command, component: &str) -> Result<Option<String>> {
+    probe_version_with_transfer(command, component, Transfer::explicit())
+}
+
+fn probe_version_with_transfer(
+    command: &mut Command,
+    component: &str,
+    transfer: Transfer,
+) -> Result<Option<String>> {
+    let deadline = Instant::now() + transfer.timeout(Duration::from_secs(10))?;
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .with_context(|| format!("Could not start the {component}."))?;
-    let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -211,9 +221,16 @@ pub(crate) fn probe_version(command: &mut Command, component: &str) -> Result<Op
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("The {component} did not respond within 10 seconds.");
+            transfer.check_budget()?;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("The {component} did not respond within 10 seconds."),
+            )
+            .into());
         }
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(
+            Duration::from_millis(25).min(deadline.saturating_duration_since(Instant::now())),
+        );
     };
     let mut stdout = Vec::new();
     child
@@ -228,8 +245,16 @@ pub(crate) fn probe_version(command: &mut Command, component: &str) -> Result<Op
 }
 
 pub(crate) fn health(executable: &Path, expected_version: &str) -> Result<()> {
+    health_with_transfer(executable, expected_version, Transfer::explicit())
+}
+
+fn health_with_transfer(
+    executable: &Path,
+    expected_version: &str,
+    transfer: Transfer,
+) -> Result<()> {
     ensure!(
-        reported_version(executable)?.as_deref() == Some(expected_version),
+        reported_version(executable, transfer)?.as_deref() == Some(expected_version),
         "The staged launcher did not pass its version check."
     );
     Ok(())
@@ -401,16 +426,24 @@ fn update_notices(current: &str, next: &str, owner: &str, requested: &str) -> Ve
 
 /// A launcher update is optional for a delegated command. Reuse a verified
 /// index for reminders and require a fresh index before automatic replacement.
-pub fn maintain(
+pub(crate) fn maintain(
     context: &ContextPaths,
     auto_update: bool,
-    fresh: bool,
+    refreshed: maintenance::RefreshState,
     minimum_age: MinimumReleaseAge,
+    transfer: Transfer,
 ) -> UpdateMaintenance {
-    if context.ownership() == "development" {
+    if context.ownership() == "development" || refreshed == maintenance::RefreshState::Unavailable {
         return UpdateMaintenance::default();
     }
-    maintain_from_catalog(context, auto_update, fresh, minimum_age).unwrap_or_else(|error| {
+    maintain_from_catalog(
+        context,
+        auto_update,
+        refreshed == maintenance::RefreshState::Fresh,
+        minimum_age,
+        transfer,
+    )
+    .unwrap_or_else(|error| {
         eprintln!("uapkg: Could not check for launcher updates. {error:#}");
         UpdateMaintenance::default()
     })
@@ -421,6 +454,7 @@ fn maintain_from_catalog(
     auto_update: bool,
     fresh: bool,
     minimum_age: MinimumReleaseAge,
+    transfer: Transfer,
 ) -> Result<UpdateMaintenance> {
     let requested = tracked_selector(context)?;
     if catalog::selector(&requested)? == Selector::Exact {
@@ -438,7 +472,7 @@ fn maintain_from_catalog(
         crate::model::VERSION,
         &index,
         perform_update.then(|| (minimum_age, release_age::now())),
-        |next, index| install(context, next, index, UpdateMode::Automatic),
+        |next, index| install(context, next, index, UpdateMode::Automatic, transfer),
     )
 }
 
@@ -468,7 +502,7 @@ fn maintain_selected(
             Ok(Replacement::Installed) => {
                 // Maintenance keeps following the existing selector. The next
                 // launcher can reuse that intent with the timestamp we saved.
-                notices::status(format_args!("uapkg: Updated launcher to {next}."));
+                notices::status(format_args!("uapkg: Launcher updated {current} -> {next}."));
                 return Ok(UpdateMaintenance {
                     restart: true,
                     notices: Vec::new(),
@@ -479,6 +513,10 @@ fn maintain_selected(
                     restart: true,
                     notices: Vec::new(),
                 });
+            }
+            Err(error) if transfer::timed_out(&error) => {
+                maintenance::report_update_timeout("launcher", next, current);
+                return Ok(UpdateMaintenance::default());
             }
             Err(error) => {
                 eprintln!("uapkg: Could not update the launcher automatically. {error:#}");
@@ -498,7 +536,8 @@ pub fn update(context: &ContextPaths, requested: Option<&str>) -> Result<()> {
     let selector = catalog::selector(requested)?;
     let _attempt = maintenance::claim(&maintenance::launcher_directory(context), true)?
         .context("Could not reserve the launcher update check.")?;
-    let index = catalog::index(context, "launcher", false)?
+    let transfer = Transfer::explicit();
+    let index = catalog::index_with_transfer(context, "launcher", false, transfer)?
         .context("No verified launcher index is available.")?;
     if let Err(error) = purge_quarantined(context, &index) {
         eprintln!("uapkg: Could not finish quarantined launcher cleanup. {error:#}");
@@ -527,10 +566,13 @@ pub fn update(context: &ContextPaths, requested: Option<&str>) -> Result<()> {
         UpdateMode::ManualSelected
     };
     let mut resolution = resolution;
-    match install(context, &resolution.version, &index, mode)? {
+    match install(context, &resolution.version, &index, mode, transfer)? {
         Replacement::Installed => {
             catalog::activate(context, "launcher", &resolution)?;
-            notices::status(format_args!("Updated launcher to {}.", resolution.version));
+            notices::status(format_args!(
+                "uapkg: Launcher updated {current} -> {}.",
+                resolution.version
+            ));
             notices::emit(&resolution.messages, false);
         }
         Replacement::AlreadyPresent(version) => {
@@ -547,12 +589,9 @@ fn install(
     version: &str,
     index: &Index,
     mode: UpdateMode,
+    transfer: Transfer,
 ) -> Result<Replacement> {
-    let client = if mode == UpdateMode::Automatic {
-        github::client_with_timeout(Duration::from_secs(30))?
-    } else {
-        github::client()?
-    };
+    let client = github::client()?;
     let target = platform()?;
     index.ensure_runnable(version)?;
     index.supports(version, target)?;
@@ -560,7 +599,7 @@ fn install(
         .executable
         .parent()
         .context("Launcher has no installation directory.")?;
-    let _stage_guard = stage_lock(directory, version)?;
+    let _stage_guard = stage_lock(directory, version, transfer)?;
     let temporary = tempfile::Builder::new()
         .prefix(".uapkg-update-")
         .tempdir_in(directory)?;
@@ -574,7 +613,14 @@ fn install(
         },
     )?;
     let archive_path = temporary.path().join("launcher.tar.gz");
-    github::download_artifact(&client, "launcher", version, target, &archive_path)?;
+    github::download_artifact(
+        &client,
+        "launcher",
+        version,
+        target,
+        &archive_path,
+        transfer,
+    )?;
     let extracted = temporary.path().join("launcher");
     archive::extract(&archive_path, &extracted)?;
     let next = extracted.join(if cfg!(windows) { "uapkg.exe" } else { "uapkg" });
@@ -582,12 +628,16 @@ fn install(
         next.is_file(),
         "Launcher archive does not contain its executable."
     );
-    replace_staged_with_policy(context, &next, version, mode, Some(index))
+    replace_staged_with_policy(context, &next, version, mode, Some(index), transfer)
 }
 
 /// A marked running launcher may only execute the updater and identity probes.
 /// This path deliberately ignores tracking pins and optional update settings.
-pub fn enforce_policy(context: &ContextPaths, offline: bool) -> Result<bool> {
+pub(crate) fn enforce_policy(
+    context: &ContextPaths,
+    offline: bool,
+    transfer: Transfer,
+) -> Result<bool> {
     let Some(index) = catalog::index(context, "launcher", true)? else {
         return Ok(false);
     };
@@ -597,9 +647,11 @@ pub fn enforce_policy(context: &ContextPaths, offline: bool) -> Result<bool> {
         offline,
         &index,
         |version, index| {
-            install(context, version, index, UpdateMode::Required).map(|result| match result {
-                Replacement::Installed => version.into(),
-                Replacement::AlreadyPresent(version) => version,
+            install(context, version, index, UpdateMode::Required, transfer).map(|result| {
+                match result {
+                    Replacement::Installed => version.into(),
+                    Replacement::AlreadyPresent(version) => version,
+                }
             })
         },
     )
@@ -714,7 +766,7 @@ fn replace_staged_with_mode(
     version: &str,
     mode: UpdateMode,
 ) -> Result<Replacement> {
-    replace_staged_with_policy(context, next, version, mode, None)
+    replace_staged_with_policy(context, next, version, mode, None, Transfer::explicit())
 }
 
 fn replace_staged_with_policy(
@@ -723,6 +775,7 @@ fn replace_staged_with_policy(
     version: &str,
     mode: UpdateMode,
     policy: Option<&Index>,
+    transfer: Transfer,
 ) -> Result<Replacement> {
     ownership_instructions(context.ownership())?;
     exact_version(version)?;
@@ -730,7 +783,7 @@ fn replace_staged_with_policy(
         .executable
         .parent()
         .context("Launcher has no installation directory.")?;
-    let _lock = lock(&directory.join("uapkg-update.lock"))?;
+    let _lock = transfer.lock(&directory.join("uapkg-update.lock"))?;
     let latest_policy = catalog::index(context, "launcher", true)?;
     let policy = latest_policy.as_ref().or(policy);
     if let Some(policy) = policy {
@@ -743,7 +796,7 @@ fn replace_staged_with_policy(
     if mode != UpdateMode::ManualSelected {
         // Different profiles may share this installation. Inspect the live
         // binary under its installation lock, after downloading the candidate.
-        let live = reported_version(&context.executable)
+        let live = reported_version(&context.executable, transfer)
             .context("Could not check the installed launcher version.")?
             .context("The installed launcher did not report its version.")?;
         exact_version(&live)?;
@@ -762,7 +815,8 @@ fn replace_staged_with_policy(
         context.executable.canonicalize()? == std::env::current_exe()?.canonicalize()?,
         "Only the running launcher can replace itself."
     );
-    health(next, version)?;
+    health_with_transfer(next, version, transfer)?;
+    transfer.check_budget()?;
     let name = context
         .executable
         .file_name()
@@ -1169,7 +1223,13 @@ mod tests {
             &serde_json::json!({"selector":"0.1.2", "version":"0.1.2", "futureMetadata":{"nested":[null,1]}}),
         )
         .unwrap();
-        let action = maintain(&context, true, false, MinimumReleaseAge::parse("3d"));
+        let action = maintain(
+            &context,
+            true,
+            maintenance::RefreshState::Cached,
+            MinimumReleaseAge::parse("3d"),
+            Transfer::automatic(),
+        );
         assert_eq!(tracked_selector(&context).unwrap(), "0.1.2");
         assert!(!action.restart);
         assert!(action.notices.is_empty());
@@ -1239,5 +1299,20 @@ mod tests {
         .unwrap();
         assert!(!result.restart);
         assert!(!result.notices.is_empty());
+
+        let result = maintain_selected(
+            &context,
+            "latest",
+            "1.0.0",
+            &index,
+            Some((MinimumReleaseAge::parse("3d"), now)),
+            |_, _| Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "slow fixture").into()),
+        )
+        .unwrap();
+        assert!(!result.restart);
+        assert!(
+            result.notices.is_empty(),
+            "Only the immediate timeout notice should be emitted."
+        );
     }
 }

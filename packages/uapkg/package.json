@@ -73,6 +73,7 @@
     "tar": "7.5.13"
   },
   "imports": {
+    "#cli/update-policy.json": "./src/cli/update-policy.json",
     "#cli/*.ts": {
       "uapkg-source": "./src/*.ts",
       "types": "./dist/*.d.ts",

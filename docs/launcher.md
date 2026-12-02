@@ -271,12 +271,50 @@ uapkg launcher-update 0.3.0-beta
 uapkg version install latest
 ```
 
-Released launcher invocations check both product indexes at most once every 24
-hours, including pinned versions, diagnostics, and launcher management commands.
-Eligible commands install new stable versions automatically. The original command
-continues with the updated launcher or CLI. Optional update failures can retain a
-healthy installed version. Offline runs use verified cached metadata; development
-bindings and identity-only launcher probes skip published-release checks.
+An eligible command checks for launcher and CLI updates when their 24-hour
+intervals are due. If the launcher replaces itself, it restarts the original
+command. When that invocation has already claimed the CLI check, the CLI upgrade
+can wait until the next interval. If an optional update fails, the launcher can
+continue with a healthy installed version.
+
+Commands such as `uapkg --version`, `uapkg list --json`, and
+`uapkg install --frozen` skip optional updates and routine notices. They leave
+the next eligible command free to check immediately if an update check is due.
+The launcher and CLI share the [command and option rules](../packages/uapkg/src/cli/update-policy.json).
+
+Ordinary online commands check for updates and write progress to stdout,
+including in CI and when stdout is piped or redirected. For example, a captured
+`uapkg list` can include update messages. Use `uapkg list --json` when a script
+needs the command's structured output.
+
+Both products share a **60-second network budget** for optional updates during
+an invocation. Each request also has a deadline. A slow transfer that keeps
+delivering bytes still reaches its deadline.
+
+| Network stage                   | Automatic update       | Explicit update or required install |
+| ------------------------------- | ---------------------- | ----------------------------------- |
+| Release index and its signature | 3 seconds per request  | 10 seconds per request              |
+| Checksums and their signature   | 10 seconds per request | 10 seconds per request              |
+| Launcher archive                | 15 seconds             | 2 minutes                           |
+| CLI archive                     | 45 seconds             | 10 minutes                          |
+
+An automatic check prints progress if fetching a signed index or the signed
+checksums takes 2 seconds. Archive downloads are announced immediately. On a
+successful update, the launcher reports the old and new versions. If the index
+check times out, the launcher proceeds using verified cached release information.
+If a newer version was confirmed and its download times out, the launcher
+reports the timeout and continues with the healthy installed version.
+
+Explicit installs announce their network stages immediately. Downloading a
+missing CLI selected by `--cli-version` or a project pin uses the longer install
+deadlines. If the requested CLI cannot be installed, the command reports an
+error. Exempt commands keep their output free of routine progress even when they
+need to install a selected CLI.
+
+The launcher can still fetch a missing required CLI and refresh signed release
+statuses for both products to enforce yanks and quarantines. Offline runs use
+verified cached metadata. Development bindings and identity-only launcher probes
+skip published-release checks.
 
 Yanked and quarantined versions are excluded from execution and resolution. A
 flagged stable CLI falls back to the greatest lower healthy stable available for
@@ -339,16 +377,12 @@ Use `uapkg config get <key>` to see the effective value. Both settings default t
 older pinned CLI, select a newer version for the config command with
 `--cli-version`.
 
-The launcher writes routine update progress and notices to stdout. When an update
-or preview promotion notice applies, it appears before the CLI's output and the
-CLI repeats it on normal exit. Errors and warnings about yanked or quarantined
-releases go to stderr. With an older CLI, the new launcher prints routine notices
-only at startup. With an older launcher, the new CLI repeats that launcher's
-notices on stderr.
-
-Piped or redirected stdout can include these messages alongside the CLI's
-`--version` or `--json` result. A script parsing the complete stream must account
-for them. For the launcher version alone, use `uapkg launcher --version`.
+The CLI repeats applicable availability notices on stdout at normal exit.
+Errors and warnings about yanked or quarantined releases go to
+stderr. Older CLIs display routine notices only at launcher startup. An older
+launcher controls its own update checks and startup output, and its legacy notice
+payload is repeated on stderr. For the launcher version alone, use
+`uapkg launcher --version`.
 
 `uapkg launcher-update` checks immediately and resets the launcher check interval.
 It follows the independent launcher catalog and its published selectors. An

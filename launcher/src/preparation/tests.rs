@@ -1,4 +1,4 @@
-use super::{allows_optional_maintenance, prepare_with};
+use super::PreparedCli;
 use crate::{
     catalog::{self, Resolution},
     engines, maintenance,
@@ -6,6 +6,7 @@ use crate::{
     notices::Notice,
     routing::Invocation,
     storage::{ContextPaths, atomic_json},
+    update_policy::UpdatePolicy,
 };
 use anyhow::{Result, bail};
 use serde_json::json;
@@ -15,6 +16,28 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+
+fn prepare_with(
+    context: &ContextPaths,
+    invocation: &Invocation,
+    settings: &Settings,
+    cwd: &Path,
+    resolve: impl FnOnce(&str, bool, bool) -> Result<Resolution>,
+    maintain: impl FnOnce(&mut Resolution) -> Option<engines::InstalledEngine>,
+    install: impl FnOnce(&str, bool, &str) -> Result<engines::InstalledEngine>,
+) -> Result<PreparedCli> {
+    let policy =
+        UpdatePolicy::for_invocation(invocation, crate::diagnostics::requested(&invocation.args));
+    super::prepare_with(
+        context,
+        invocation,
+        settings,
+        cwd,
+        resolve,
+        policy.check.then_some(maintain),
+        install,
+    )
+}
 
 fn context(root: &Path) -> ContextPaths {
     ContextPaths {
@@ -237,6 +260,43 @@ fn cached_engines_are_reused_online_and_offline_without_a_downloader() -> Result
 }
 
 #[test]
+fn installed_latest_does_not_rediscover_a_missing_catalog_after_a_daily_check() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let context = context(directory.path());
+    let settings = settings(&context, Some("latest"))?;
+    engines::install_cached(&context, "1.9.0", false, |stage| {
+        stage_engine(stage, "1.9.0")
+    })?;
+    catalog::activate(
+        &context,
+        "cli",
+        &Resolution {
+            requested: "latest".into(),
+            version: "1.9.0".into(),
+            messages: vec![],
+        },
+    )?;
+    assert!(catalog::index(&context, "cli", true)?.is_none());
+    let prepared = prepare_with(
+        &context,
+        &invocation(&["install"], false)?,
+        &settings,
+        directory.path(),
+        |selector, offline, explicit| {
+            assert!(
+                offline,
+                "A second catalog request would bypass the shared update deadline"
+            );
+            catalog::resolve(&context, "cli", selector, offline, explicit)
+        },
+        |_| None,
+        |version, _, _| Ok(engines::installed(&context, version)?.unwrap()),
+    )?;
+    assert_eq!(prepared.installed.engine.version, "1.9.0");
+    Ok(())
+}
+
+#[test]
 fn diagnostics_bootstrap_latest_when_the_remembered_engine_is_missing() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let context = context(directory.path());
@@ -257,7 +317,6 @@ fn diagnostics_bootstrap_latest_when_the_remembered_engine_is_missing() -> Resul
     assert!(installed.root.starts_with(&context.home));
     fs::remove_dir_all(&installed.root)?;
     let invocation = invocation(&["--debug-info"], false)?;
-    assert!(!allows_optional_maintenance(&invocation));
     let prepared = prepare_with(
         &context,
         &invocation,
@@ -385,10 +444,11 @@ fn initial_bootstrap_ignores_stale_tracking_and_disabled_automatic_updates() -> 
         },
     )?;
     assert_eq!(prepared.installed.engine.version, "2.0.0");
+    // Required acquisition itself must never claim an optional update check.
     assert!(
-        maintenance::cli_directory(&context)
+        !maintenance::cli_directory(&context)
             .join("check.json")
-            .is_file()
+            .exists()
     );
     Ok(())
 }
@@ -650,7 +710,6 @@ fn offline_diagnostics_resolve_cached_policy_but_never_download_missing_engines(
         let cwd = project(directory.path(), pin)?;
         published(&context)?;
         let invocation = invocation(&args, true)?;
-        assert!(!allows_optional_maintenance(&invocation));
         let error = prepare_with(
             &context,
             &invocation,

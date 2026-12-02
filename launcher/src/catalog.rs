@@ -3,6 +3,7 @@ use crate::{
     model::{exact_version, read_json},
     notices::Notice,
     storage::{ContextPaths, ExtraFields, atomic_json, lock, preserve_json_fields},
+    transfer::Transfer,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -347,9 +348,12 @@ fn optional<T: serde::de::DeserializeOwned>(
     product: &str,
     name: &str,
     offline: bool,
+    transfer: Transfer,
     validate: impl Fn(&T) -> Result<()>,
 ) -> Result<Option<T>> {
-    match github::document_validated(context, product, name, offline, validate) {
+    match github::document_validated_with_transfer(
+        context, product, name, offline, transfer, validate,
+    ) {
         Ok(value) => Ok(Some(value)),
         Err(error)
             if error.chain().any(|cause| {
@@ -364,9 +368,28 @@ fn optional<T: serde::de::DeserializeOwned>(
     }
 }
 pub fn index(context: &ContextPaths, product: &str, offline: bool) -> Result<Option<Index>> {
-    optional(context, product, "index.json", offline, |index: &Index| {
-        index.validate(product)
-    })
+    index_with_transfer(
+        context,
+        product,
+        offline,
+        Transfer::explicit().with_progress(false),
+    )
+}
+
+pub(crate) fn index_with_transfer(
+    context: &ContextPaths,
+    product: &str,
+    offline: bool,
+    transfer: Transfer,
+) -> Result<Option<Index>> {
+    optional(
+        context,
+        product,
+        "index.json",
+        offline,
+        transfer,
+        |index: &Index| index.validate(product),
+    )
 }
 
 pub fn replacements(
@@ -374,19 +397,42 @@ pub fn replacements(
     product: &str,
     offline: bool,
 ) -> Result<Option<Replacements>> {
+    replacements_with_transfer(
+        context,
+        product,
+        offline,
+        Transfer::explicit().with_progress(false),
+    )
+}
+
+fn replacements_with_transfer(
+    context: &ContextPaths,
+    product: &str,
+    offline: bool,
+    transfer: Transfer,
+) -> Result<Option<Replacements>> {
     optional(
         context,
         product,
         "replacements.json",
         offline,
+        transfer,
         |replacements: &Replacements| replacements.validate(product),
     )
 }
 
-pub fn refresh_index(context: &ContextPaths, product: &str) -> Result<Index> {
-    github::refresh_document(context, product, "index.json", |index: &Index| {
-        index.validate(product)
-    })
+pub(crate) fn refresh_index(
+    context: &ContextPaths,
+    product: &str,
+    transfer: Transfer,
+) -> Result<Index> {
+    github::refresh_document_with_transfer(
+        context,
+        product,
+        "index.json",
+        transfer,
+        |index: &Index| index.validate(product),
+    )
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -493,7 +539,25 @@ pub fn resolve(
     offline: bool,
     explicit: bool,
 ) -> Result<Resolution> {
-    optional_resolution(context, product, requested, offline, explicit)?.with_context(|| format!("No verified resolution is cached for {product} {requested}. Connect to releases.uapkg.dev and retry."))
+    resolve_with_transfer(
+        context,
+        product,
+        requested,
+        offline,
+        explicit,
+        Transfer::explicit().with_progress(false),
+    )
+}
+
+pub(crate) fn resolve_with_transfer(
+    context: &ContextPaths,
+    product: &str,
+    requested: &str,
+    offline: bool,
+    explicit: bool,
+    transfer: Transfer,
+) -> Result<Resolution> {
+    optional_resolution(context, product, requested, offline, explicit, transfer)?.with_context(|| format!("No verified resolution is cached for {product} {requested}. Connect to releases.uapkg.dev and retry."))
 }
 
 pub(crate) fn cached_resolution(
@@ -501,7 +565,14 @@ pub(crate) fn cached_resolution(
     product: &str,
     requested: &str,
 ) -> Result<Option<Resolution>> {
-    optional_resolution(context, product, requested, true, false)
+    optional_resolution(
+        context,
+        product,
+        requested,
+        true,
+        false,
+        Transfer::explicit().with_progress(false),
+    )
 }
 
 pub(crate) fn cached_selection(
@@ -511,7 +582,14 @@ pub(crate) fn cached_selection(
     explicit: bool,
 ) -> Result<Option<Resolution>> {
     if explicit {
-        optional_resolution(context, product, requested, true, true)
+        optional_resolution(
+            context,
+            product,
+            requested,
+            true,
+            true,
+            Transfer::explicit().with_progress(false),
+        )
     } else {
         cached_resolution(context, product, requested)
     }
@@ -523,19 +601,22 @@ fn optional_resolution(
     requested: &str,
     offline: bool,
     explicit: bool,
+    transfer: Transfer,
 ) -> Result<Option<Resolution>> {
     github::product(product)?;
     let kind = selector(requested)?;
     let mut published = index(context, product, true)?;
     if published.is_none() && !offline && kind != Selector::Exact {
-        published = index(context, product, false)?;
+        published = index_with_transfer(context, product, false, transfer)?;
     }
     let mut messages = Vec::new();
     let version = match kind {
         Selector::Exact => {
             if exact_version(requested)?.pre.is_empty() {
                 requested.to_owned()
-            } else if let Some(replacements) = replacements(context, product, offline)? {
+            } else if let Some(replacements) =
+                replacements_with_transfer(context, product, offline, transfer)?
+            {
                 if let Some(target) = replacements.replacements.get(requested) {
                     messages.push(Notice::Info(format!("The requested {product} preview has retired: {requested} -> {target}. Update the configured version selector.")));
                     target.clone()

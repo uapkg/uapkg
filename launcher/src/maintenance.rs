@@ -2,15 +2,16 @@ use crate::{
     catalog::{self, Index, Resolution},
     engines::{self, InstalledEngine},
     model::{exact_version, platform, read_json},
-    notices::Notice,
+    notices::{self, Notice},
     release_age::{self, MinimumReleaseAge, automatic_candidate},
-    storage::{ContextPaths, ExtraFields, atomic_json, lock, open_lock, preserve_json_fields},
+    storage::{ContextPaths, ExtraFields, atomic_json, lock, preserve_json_fields, try_lock},
+    transfer::{self, Transfer},
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{File, TryLockError},
+    fs::File,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -19,14 +20,27 @@ const DAY: u64 = 24 * 60 * 60;
 
 #[derive(Default)]
 pub(crate) struct PolicyRefresh {
-    pub cli_fresh: bool,
-    pub launcher_fresh: bool,
+    pub cli: RefreshState,
+    pub launcher: RefreshState,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RefreshState {
+    #[default]
+    Cached,
+    Fresh,
+    Unavailable,
 }
 
 /// Discovery is independent of selectors and optional automatic upgrades. Known
 /// signed policy is enforced even while offline or while another checker runs.
-pub(crate) fn refresh_policy(context: &ContextPaths, offline: bool) -> Result<PolicyRefresh> {
-    let cli = refresh_product(context, "cli", offline)?;
+pub(crate) fn refresh_policy(
+    context: &ContextPaths,
+    offline: bool,
+    check_updates: bool,
+    transfer: Transfer,
+) -> Result<PolicyRefresh> {
+    let cli = refresh_product(context, "cli", offline, check_updates, transfer)?;
     if let Some(index) = catalog::index(context, "cli", true)?
         && let Err(error) = engines::purge_quarantined(context, &index)
     {
@@ -34,21 +48,24 @@ pub(crate) fn refresh_policy(context: &ContextPaths, offline: bool) -> Result<Po
             "uapkg: Could not finish quarantined CLI cleanup; execution remains blocked for those versions. {error:#}"
         );
     }
-    let launcher = refresh_product(context, "launcher", offline)?;
+    let launcher = refresh_product(context, "launcher", offline, check_updates, transfer)?;
     if let Some(index) = catalog::index(context, "launcher", true)?
         && let Err(error) = crate::updater::purge_quarantined(context, &index)
     {
         eprintln!("uapkg: Could not finish quarantined launcher cleanup. {error:#}");
     }
-    Ok(PolicyRefresh {
-        cli_fresh: cli,
-        launcher_fresh: launcher,
-    })
+    Ok(PolicyRefresh { cli, launcher })
 }
 
-fn refresh_product(context: &ContextPaths, product: &str, offline: bool) -> Result<bool> {
-    refresh_product_with(context, product, offline, || {
-        catalog::refresh_index(context, product)
+fn refresh_product(
+    context: &ContextPaths,
+    product: &str,
+    offline: bool,
+    check_updates: bool,
+    transfer: Transfer,
+) -> Result<RefreshState> {
+    refresh_product_with(context, product, offline, check_updates, transfer, || {
+        catalog::refresh_index(context, product, transfer)
     })
 }
 
@@ -56,28 +73,45 @@ fn refresh_product_with(
     context: &ContextPaths,
     product: &str,
     offline: bool,
+    check_updates: bool,
+    transfer: Transfer,
     refresh: impl FnOnce() -> Result<Index>,
-) -> Result<bool> {
+) -> Result<RefreshState> {
     catalog::index(context, product, true)?;
     if offline {
-        return Ok(false);
+        return Ok(RefreshState::Cached);
     }
     let directory = if product == "cli" {
         cli_directory(context)
     } else {
         launcher_directory(context)
     };
-    let Some(_attempt) = claim(&directory, false)? else {
-        return Ok(false);
+    let Some(_attempt) = try_lock(&directory.join("check.lock"))? else {
+        return Ok(RefreshState::Cached);
     };
-    match refresh() {
-        Ok(_) => Ok(true),
-        Err(error) if crate::github::network_unavailable(&error) => {
-            eprintln!(
-                "uapkg: Could not refresh {product} release policy. Using verified cached policy. {error:#}"
-            );
-            Ok(false)
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let update_path = directory.join("check.json");
+    // The existing clock also covers safety on upgrades from older launchers
+    // and after explicit update commands. Quiet checks advance only policy.json.
+    if recent_check(&update_path, now) {
+        return Ok(RefreshState::Cached);
+    }
+    if transfer.check_budget().is_err() {
+        return Ok(RefreshState::Unavailable);
+    }
+    if check_updates {
+        record_check(&update_path, now)?;
+    } else {
+        let policy_path = directory.join("policy.json");
+        if recent_check(&policy_path, now) {
+            return Ok(RefreshState::Cached);
         }
+        record_check(&policy_path, now)?;
+    }
+    match refresh() {
+        Ok(_) if check_updates => Ok(RefreshState::Fresh),
+        Ok(_) => Ok(RefreshState::Cached),
+        Err(error) if crate::github::network_unavailable(&error) => Ok(RefreshState::Unavailable),
         Err(error) => {
             Err(error).with_context(|| format!("Could not verify {product} release policy."))
         }
@@ -123,48 +157,54 @@ fn claim_at(directory: &Path, force: bool, now: u64) -> Result<Option<File>> {
     let guard = if force {
         lock(&lock_path)?
     } else {
-        let file = open_lock(&lock_path)?;
-        match file.try_lock() {
-            Ok(()) => file,
-            Err(TryLockError::WouldBlock) => return Ok(None),
-            Err(TryLockError::Error(error)) => {
-                return Err(error).context("Could not lock the update check.");
-            }
-        }
+        let Some(guard) = try_lock(&lock_path)? else {
+            return Ok(None);
+        };
+        guard
     };
     let path = directory.join("check.json");
-    if !force
-        && let Ok(check) = read_json::<Check>(&path)
-        && now
-            .checked_sub(check.last_attempt)
-            .is_some_and(|elapsed| elapsed < DAY)
-    {
+    if !force && recent_check(&path, now) {
         return Ok(None);
     }
+    record_check(&path, now)?;
+    Ok(Some(guard))
+}
+
+fn recent_check(path: &Path, now: u64) -> bool {
+    read_json::<Check>(path).is_ok_and(|check| {
+        now.checked_sub(check.last_attempt)
+            .is_some_and(|elapsed| elapsed < DAY)
+    })
+}
+
+fn record_check(path: &Path, now: u64) -> Result<()> {
     let check = Check {
         last_attempt: now,
         extra_fields: ExtraFields::new(),
     };
-    atomic_json(&path, &preserve_json_fields(&path, &check)?)?;
-    Ok(Some(guard))
+    atomic_json(path, &preserve_json_fields(path, &check)?)
 }
 
-pub fn maintain_cli(
+pub(crate) fn maintain_cli(
     context: &ContextPaths,
     resolution: &mut Resolution,
     auto_update: bool,
-    fresh: bool,
+    refreshed: RefreshState,
     minimum_age: MinimumReleaseAge,
+    transfer: Transfer,
 ) -> Option<InstalledEngine> {
+    if refreshed == RefreshState::Unavailable {
+        return None;
+    }
     let index = catalog::index(context, "cli", true).ok().flatten()?;
     maintain_cli_selected(
         context,
         resolution,
-        auto_update && fresh,
+        auto_update && refreshed == RefreshState::Fresh,
         &index,
         minimum_age,
         release_age::now(),
-        |version, index| engines::install_cli_update(context, version, index),
+        |version, index| engines::install_cli_update(context, version, index, transfer),
     )
 }
 
@@ -227,18 +267,32 @@ fn maintain_cli_selected(
             version: next.into(),
             messages: vec![],
         };
-        if let Ok(installed) = install(next, index)
-            && catalog::activate(context, "cli", &update).is_ok()
-        {
-            resolution.version = catalog::active_version(context, "cli", "latest")
-                .ok()
-                .flatten()
-                .unwrap_or(update.version);
-            return (installed.engine.version == resolution.version).then_some(installed);
+        match install(next, index).and_then(|installed| {
+            catalog::activate(context, "cli", &update)?;
+            Ok(installed)
+        }) {
+            Ok(installed) => {
+                let previous = resolution.version.clone();
+                resolution.version = catalog::active_version(context, "cli", "latest")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(update.version);
+                if resolution.version != previous {
+                    notices::status(format_args!(
+                        "uapkg: CLI updated {previous} -> {}.",
+                        resolution.version
+                    ));
+                }
+                return (installed.engine.version == resolution.version).then_some(installed);
+            }
+            Err(error) if transfer::timed_out(&error) => {
+                report_update_timeout("CLI", next, &resolution.version);
+                return None;
+            }
+            Err(error) => resolution.messages.push(Notice::Warning(format!(
+                "Could not automatically update the UAPKG CLI. {error:#}"
+            ))),
         }
-        resolution.messages.push(Notice::Warning(
-            "Could not automatically update the UAPKG CLI.".into(),
-        ));
     }
     resolution.messages.extend([
         Notice::Info(format!(
@@ -248,6 +302,12 @@ fn maintain_cli_selected(
         Notice::Info("Use `uapkg version install latest` to install it.".into()),
     ]);
     None
+}
+
+pub(crate) fn report_update_timeout(product: &str, available: &str, current: &str) {
+    notices::status(format_args!(
+        "uapkg: {product} {available} is available, but the download took too long. Continuing with {product} {current}."
+    ));
 }
 
 #[cfg(test)]
@@ -264,29 +324,57 @@ mod tests {
             receipt: None,
         };
         let index = catalog::cache_moderated_fixture(&context, "cli");
-        assert!(
-            !refresh_product_with(&context, "cli", true, || panic!(
+        let transfer = Transfer::automatic();
+        assert_eq!(
+            refresh_product_with(&context, "cli", true, true, transfer, || panic!(
                 "Offline policy must use signed cached state"
             ))
-            .unwrap()
+            .unwrap(),
+            RefreshState::Cached
         );
         assert!(!cli_directory(&context).exists());
-        assert!(refresh_product_with(&context, "cli", false, || Ok(index)).unwrap());
-        assert!(
-            !refresh_product_with(&context, "cli", false, || panic!(
+        let mut safety_refreshed = false;
+        assert_eq!(
+            refresh_product_with(&context, "cli", false, false, transfer, || {
+                safety_refreshed = true;
+                Ok(index.clone())
+            })
+            .unwrap(),
+            RefreshState::Cached
+        );
+        assert!(safety_refreshed);
+        assert!(cli_directory(&context).join("policy.json").is_file());
+        assert!(!cli_directory(&context).join("check.json").exists());
+        assert_eq!(
+            refresh_product_with(&context, "cli", false, false, transfer, || panic!(
+                "Repeated safety checks must be paced"
+            ))
+            .unwrap(),
+            RefreshState::Cached
+        );
+        assert_eq!(
+            refresh_product_with(&context, "cli", false, true, transfer, || Ok(index)).unwrap(),
+            RefreshState::Fresh
+        );
+        assert_eq!(
+            refresh_product_with(&context, "cli", false, true, transfer, || panic!(
                 "Policy refresh must be daily"
             ))
-            .unwrap()
+            .unwrap(),
+            RefreshState::Cached
         );
         assert!(
-            refresh_product_with(&context, "launcher", false, || bail!("invalid signature"))
-                .is_err()
+            refresh_product_with(&context, "launcher", false, true, transfer, || bail!(
+                "invalid signature"
+            ))
+            .is_err()
         );
-        assert!(
-            !refresh_product_with(&context, "launcher", false, || panic!(
+        assert_eq!(
+            refresh_product_with(&context, "launcher", false, false, transfer, || panic!(
                 "A failed attempt is also paced"
             ))
-            .unwrap()
+            .unwrap(),
+            RefreshState::Cached
         );
     }
 
@@ -312,6 +400,58 @@ mod tests {
         index.validate("cli").unwrap();
         catalog::activate(&context, "cli", &active).unwrap();
         (context, active, index)
+    }
+
+    #[test]
+    fn failed_discovery_and_download_timeouts_leave_a_healthy_active_cli_usable() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let (context, mut active, index) = cli_fixture(directory.path());
+        let transfer = Transfer::automatic();
+        let timeout = || std::io::Error::new(std::io::ErrorKind::TimedOut, "slow fixture");
+        let discovery = refresh_product_with(&context, "cli", false, true, transfer, || {
+            Err(timeout().into())
+        })?;
+        assert_eq!(discovery, RefreshState::Unavailable);
+        assert!(
+            maintain_cli(
+                &context,
+                &mut active,
+                true,
+                discovery,
+                MinimumReleaseAge::parse("0"),
+                transfer
+            )
+            .is_none()
+        );
+        assert!(active.messages.is_empty());
+
+        let mut attempted = false;
+        assert!(
+            maintain_cli_selected(
+                &context,
+                &mut active,
+                true,
+                &index,
+                MinimumReleaseAge::parse("0"),
+                release_age::now(),
+                |_, _| {
+                    attempted = true;
+                    Err(timeout().into())
+                }
+            )
+            .is_none()
+        );
+        assert!(attempted);
+        assert!(
+            active.messages.is_empty(),
+            "The timeout is reported immediately and should not produce a second footer."
+        );
+        assert_eq!(active.version, "1.9.0");
+        assert_eq!(
+            catalog::active_version(&context, "cli", "latest")?.as_deref(),
+            Some("1.9.0")
+        );
+        Ok(())
     }
 
     #[test]

@@ -201,8 +201,9 @@ release pages and original signed checksums available. GitHub Release assets are
 not removed. Yanked archive URLs remain downloadable. Unquarantine restores the
 original files without rebuilding or changing signed artifacts.
 
-Both product indexes are checked at most once every 24 hours during released
-launcher invocations, regardless of pins or automatic-update settings. Known
+The released launcher checks both product indexes for yanks and quarantines on a
+24-hour schedule, including during commands that skip optional updates. These
+safety checks leave the next eligible command's update check due. Known
 verified statuses apply on every invocation, including offline operation. A
 flagged standalone launcher must replace itself with healthy `latest` before
 running ordinary commands, even when automatic updates are disabled. A
@@ -216,8 +217,9 @@ version after verifying and installing the update. The configured selector and
 project pins keep their values. Set `launcher.autoCLIUpdate` to `false` to receive
 notices and install updates manually. Offline or site-unavailable operation uses
 the last verified metadata and installed versions. Known replacements apply, and a
-required version missing locally fails clearly. Preview replacement notices report
-the requested and resolved versions on stdout. Warnings about yanked or quarantined
+required version missing locally fails clearly. On eligible commands,
+preview replacement notices report the requested and
+resolved versions on stdout. Warnings about yanked or quarantined
 releases go to stderr.
 
 ## Signing and trust

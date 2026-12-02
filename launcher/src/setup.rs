@@ -6,6 +6,7 @@ mod receipt;
 use crate::{
     archive, catalog, engines, github, model, setup_path,
     storage::{self, ContextPaths},
+    transfer::Transfer,
 };
 use anyhow::{Context, Result, ensure};
 use input::{Action, Options};
@@ -383,13 +384,20 @@ fn run(action: Action, args: &[OsString], from_browser: bool) -> Result<i32> {
 
 fn staged_official(context: &ContextPaths, version: &str, stage: &Path) -> Result<PathBuf> {
     let target = model::platform()?;
-    let index = catalog::index(context, "launcher", false)?
+    let index = catalog::index_with_transfer(context, "launcher", false, Transfer::explicit())?
         .context("No signed launcher release index is available.")?;
     index.ensure_runnable(version)?;
     index.supports(version, target)?;
     fs::create_dir_all(stage)?;
     let archive = stage.join("launcher.tar.gz");
-    github::download_artifact(&github::client()?, "launcher", version, target, &archive)?;
+    github::download_artifact(
+        &github::client()?,
+        "launcher",
+        version,
+        target,
+        &archive,
+        Transfer::explicit(),
+    )?;
     let extracted = stage.join("launcher");
     archive::extract(&archive, &extracted)?;
     let executable = extracted.join(executable_name());
@@ -471,7 +479,8 @@ fn install(
     let temp = tempfile::Builder::new()
         .prefix(".uapkg-setup-")
         .tempdir_in(directory)?;
-    let policy = catalog::index(context, "launcher", options.offline)?;
+    let policy =
+        catalog::index_with_transfer(context, "launcher", options.offline, Transfer::explicit())?;
     let (payload, version, retain_backup) = match (&owner, &before_hash) {
         (Some(owned), Some(hash)) if &owned.launcher_sha256 == hash => {
             (target.clone(), owned.launcher_version.clone(), false)
@@ -500,13 +509,14 @@ fn install(
     crate::updater::health(&payload, &version)?;
     let after_hash = archive::sha256(&payload)?;
     let selector = options.version.as_deref().unwrap_or(default);
-    catalog::index(context, "cli", options.offline)?;
-    let resolution = catalog::resolve(
+    catalog::index_with_transfer(context, "cli", options.offline, Transfer::explicit())?;
+    let resolution = catalog::resolve_with_transfer(
         context,
         "cli",
         selector,
         options.offline,
         options.version.is_some(),
+        Transfer::explicit(),
     )?;
     let engine = engines::prepare_for_setup(context, &resolution.version, options.offline)?;
     let path = match owner.as_ref().and_then(|o| o.path.clone()) {

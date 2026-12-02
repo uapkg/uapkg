@@ -1,12 +1,13 @@
 use crate::{
     catalog::{self, Resolution},
-    diagnostics,
     engines::{self, InstalledEngine},
     maintenance,
     model::Settings,
-    notices::Notice,
+    notices,
     routing::{self, Invocation, Scope, VersionSelection},
     storage::ContextPaths,
+    transfer::Transfer,
+    update_policy::UpdatePolicy,
 };
 use anyhow::Result;
 use std::path::Path;
@@ -17,34 +18,38 @@ pub(crate) struct PreparedCli {
     pub installed: InstalledEngine,
 }
 
-pub(crate) fn allows_optional_maintenance(invocation: &Invocation) -> bool {
-    !invocation.offline && !diagnostics::requested(&invocation.args)
-}
-
 pub(crate) fn prepare(
     context: &ContextPaths,
     invocation: &Invocation,
     settings: &Settings,
     cwd: &Path,
-    fresh: bool,
+    refreshed: maintenance::RefreshState,
+    update_policy: &UpdatePolicy,
+    transfer: Transfer,
 ) -> Result<PreparedCli> {
+    let acquisition = Transfer::explicit().with_progress(update_policy.show);
     prepare_with(
         context,
         invocation,
         settings,
         cwd,
-        |version, offline, explicit| catalog::resolve(context, "cli", version, offline, explicit),
-        |resolution| {
-            maintenance::maintain_cli(
-                context,
-                resolution,
-                settings.auto_cli_update,
-                fresh,
-                settings.minimum_release_age,
-            )
+        |version, offline, explicit| {
+            catalog::resolve_with_transfer(context, "cli", version, offline, explicit, acquisition)
         },
+        update_policy
+            .check
+            .then_some(|resolution: &mut Resolution| {
+                maintenance::maintain_cli(
+                    context,
+                    resolution,
+                    settings.auto_cli_update,
+                    refreshed,
+                    settings.minimum_release_age,
+                    transfer,
+                )
+            }),
         |version, offline, reason| {
-            engines::ensure_installed_with_reason(context, version, offline, Some(reason))
+            engines::ensure_installed_with_reason(context, version, offline, reason, acquisition)
         },
     )
 }
@@ -57,7 +62,7 @@ fn prepare_with(
     settings: &Settings,
     cwd: &Path,
     resolve: impl FnOnce(&str, bool, bool) -> Result<Resolution>,
-    update: impl FnOnce(&mut Resolution) -> Option<InstalledEngine>,
+    update: Option<impl FnOnce(&mut Resolution) -> Option<InstalledEngine>>,
     install: impl FnOnce(&str, bool, &str) -> Result<InstalledEngine>,
 ) -> Result<PreparedCli> {
     let scope = match invocation.scope() {
@@ -65,7 +70,6 @@ fn prepare_with(
         scope => scope,
     };
     let mut selection = routing::select(invocation, scope, cwd, context.default_version(settings))?;
-    let allow_optional_maintenance = allows_optional_maintenance(invocation);
     let default_latest = selection.uses_default_latest();
     let active = if default_latest {
         catalog::active_version(context, "cli", "latest")?
@@ -84,30 +88,20 @@ fn prepare_with(
             .transpose()?
             .flatten()
             .is_some();
-    // Required bootstrap also paces ordinary update checks. Diagnostics skip
-    // that optional bookkeeping while retaining normal required acquisition.
-    let bootstrap =
-        if default_latest && allow_optional_maintenance && !known_active && !required_fallback {
-            maintenance::claim(&maintenance::cli_directory(context), false)
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
     let mut resolution = resolve(
         &selection.version,
-        invocation.offline,
+        // A healthy installed tracking version is runnable from cache. Daily
+        // maintenance owns its discovery and must not trigger a second lookup.
+        invocation.offline || known_active,
         !default_latest || (!known_active && !required_fallback),
     )?;
     if known_active {
         // Optional stable-update reminders belong to maintenance; policy
         // notices still apply to diagnostics and disabled automatic updates.
-        resolution
-            .messages
-            .retain(|notice| matches!(notice, Notice::Warning(_)));
+        notices::warnings_only(&mut resolution.messages);
     }
-    let updated = if known_active && allow_optional_maintenance {
-        update(&mut resolution)
+    let updated = if known_active {
+        update.and_then(|maintain| maintain(&mut resolution))
     } else {
         None
     };
@@ -121,7 +115,6 @@ fn prepare_with(
     };
     selection.version.clone_from(&resolution.version);
     catalog::activate(context, "cli", &resolution)?;
-    drop(bootstrap);
     Ok(PreparedCli {
         selection,
         resolution,

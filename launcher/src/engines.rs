@@ -2,7 +2,8 @@ use crate::{
     archive, catalog, diagnostics, github,
     model::{Engine, exact_version, platform, read_json, relative_path},
     notices,
-    storage::{ContextPaths, atomic_json, lock},
+    storage::{ContextPaths, atomic_json},
+    transfer::Transfer,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -11,7 +12,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Duration,
 };
 
 #[derive(Deserialize, Serialize)]
@@ -29,8 +29,8 @@ pub struct InstalledEngine {
     pub engine: Engine,
 }
 
-fn version_lock(context: &ContextPaths, version: &str) -> Result<fs::File> {
-    lock(
+fn version_lock(context: &ContextPaths, version: &str, transfer: Transfer) -> Result<fs::File> {
+    transfer.lock(
         &context
             .home
             .join("locks")
@@ -229,16 +229,33 @@ pub fn ensure_installed(
     version: &str,
     offline: bool,
 ) -> Result<InstalledEngine> {
-    ensure_installed_with_reason(context, version, offline, None)
+    install_release(
+        context,
+        version,
+        offline,
+        None,
+        None,
+        false,
+        Transfer::explicit(),
+    )
 }
 
 pub(crate) fn ensure_installed_with_reason(
     context: &ContextPaths,
     version: &str,
     offline: bool,
-    reason: Option<&str>,
+    reason: &str,
+    transfer: Transfer,
 ) -> Result<InstalledEngine> {
-    install_release(context, version, offline, reason, None, false)
+    install_release(
+        context,
+        version,
+        offline,
+        Some(reason),
+        None,
+        false,
+        transfer,
+    )
 }
 
 /// Setup promises that the selected engine can actually run before changing PATH.
@@ -247,15 +264,24 @@ pub(crate) fn prepare_for_setup(
     version: &str,
     offline: bool,
 ) -> Result<InstalledEngine> {
-    install_release(context, version, offline, None, None, true)
+    install_release(
+        context,
+        version,
+        offline,
+        None,
+        None,
+        true,
+        Transfer::explicit(),
+    )
 }
 
 pub(crate) fn install_cli_update(
     context: &ContextPaths,
     version: &str,
     index: &catalog::Index,
+    transfer: Transfer,
 ) -> Result<InstalledEngine> {
-    install_release(context, version, false, None, Some(index), false)
+    install_release(context, version, false, None, Some(index), false, transfer)
 }
 
 fn install_release(
@@ -265,13 +291,14 @@ fn install_release(
     reason: Option<&str>,
     verified_index: Option<&catalog::Index>,
     repair: bool,
+    transfer: Transfer,
 ) -> Result<InstalledEngine> {
     exact_version(version)?;
     let target = platform()?;
     let published = if verified_index.is_none() {
         let cached = catalog::index(context, "cli", true)?;
         if cached.is_none() && !offline && !context.cache_dir(version, target)?.exists() {
-            catalog::index(context, "cli", false)?
+            catalog::index_with_transfer(context, "cli", false, transfer)?
         } else {
             cached
         }
@@ -285,28 +312,32 @@ fn install_release(
         }
         index.ensure_runnable(version)?;
     }
-    install_cache(context, version, offline, repair, |stage| {
-        let client = if let Some(index) = verified_index {
+    install_cache(context, version, offline, repair, transfer, |stage| {
+        if let Some(index) = verified_index {
             index.supports(version, target)?;
-            github::client_with_timeout(Duration::from_secs(30))?
         } else {
             let index = match catalog::index(context, "cli", true)? {
                 Some(index) => index,
-                None => catalog::index(context, "cli", false)?
+                None => catalog::index_with_transfer(context, "cli", false, transfer)?
                     .context("No verified CLI index is available.")?,
             };
             index.ensure_runnable(version)?;
             index.supports(version, target)?;
-            github::client()?
-        };
-        let progress = format!("Installing UAPKG CLI {version}...");
-        if let Some(reason) = reason {
-            notices::status(format_args!("{reason}\n{progress}"));
-        } else {
-            notices::status(format_args!("{progress}"));
+        }
+        if transfer.visible()
+            && let Some(reason) = reason
+        {
+            notices::status(format_args!("{reason}"));
         }
         let archive_path = stage.join("engine.tar.gz");
-        github::download_artifact(&client, "cli", version, target, &archive_path)?;
+        github::download_artifact(
+            &github::client()?,
+            "cli",
+            version,
+            target,
+            &archive_path,
+            transfer,
+        )?;
         let root = stage.join("engine");
         archive::extract(&archive_path, &root)?;
         Ok(root)
@@ -323,7 +354,14 @@ pub(crate) fn install_cached(
     offline: bool,
     install: impl FnOnce(&Path) -> Result<PathBuf>,
 ) -> Result<InstalledEngine> {
-    install_cache(context, version, offline, false, install)
+    install_cache(
+        context,
+        version,
+        offline,
+        false,
+        Transfer::explicit(),
+        install,
+    )
 }
 
 fn install_cache(
@@ -331,13 +369,14 @@ fn install_cache(
     version: &str,
     offline: bool,
     repair: bool,
+    transfer: Transfer,
     install: impl FnOnce(&Path) -> Result<PathBuf>,
 ) -> Result<InstalledEngine> {
     exact_version(version)?;
     known_policy(context, version)?;
     let target = platform()?;
     let destination = context.cache_dir(version, target)?;
-    let _version_lock = version_lock(context, version)?;
+    let _version_lock = version_lock(context, version, transfer)?;
     let previous = destination.with_file_name(format!(".{target}-repair-backup"));
     let journal = destination.with_file_name(format!(".{target}-repair.json"));
     // The old cache was moved only after its replacement had passed the offline probe.
@@ -375,7 +414,7 @@ fn install_cache(
         !offline,
         "CLI {version} is not cached for {target}. Offline mode prevents downloading it. Disable offline mode and retry to install this version; no other version will be substituted."
     );
-    let _lock = lock(
+    let _lock = transfer.lock(
         &context
             .home
             .join("locks")
@@ -421,6 +460,9 @@ fn install_cache(
     if repair {
         probe_engine(context, &cached(&root, version, target)?)?;
     }
+    // If the automatic budget elapsed during verification/extraction, leave
+    // the active engine intact and let the staging directory clean itself up.
+    transfer.check_budget()?;
     let replacing = destination.try_exists()?;
     if replacing {
         ensure!(
@@ -611,9 +653,14 @@ mod tests {
         fs::create_dir_all(&destination).unwrap();
         fs::write(destination.join("previous"), b"old installation").unwrap();
         assert!(
-            install_cache(&context, version, false, true, |_| anyhow::bail!(
-                "interrupted download"
-            ))
+            install_cache(
+                &context,
+                version,
+                false,
+                true,
+                Transfer::explicit(),
+                |_| anyhow::bail!("interrupted download")
+            )
             .is_err()
         );
         assert_eq!(
@@ -631,7 +678,7 @@ mod tests {
                 assert!(output.status.success());
                 String::from_utf8(output.stdout).unwrap().trim().into()
             });
-        install_cache(&context,version,false,true,|stage| {
+        install_cache(&context,version,false,true,Transfer::explicit(),|stage| {
             let root=stage.join("engine");
             fs::create_dir(&root)?;
             let exe=if cfg!(windows) {"node.exe"} else {"node"};
@@ -814,7 +861,7 @@ mod tests {
         let root = context.home.join("engines/1.7.2");
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("binary"), b"quarantined").unwrap();
-        let guard = version_lock(&context, "1.7.2").unwrap();
+        let guard = version_lock(&context, "1.7.2", Transfer::explicit()).unwrap();
         purge_quarantined(&context, &index).unwrap();
         assert!(root.exists());
         assert!(ensure_installed(&context, "1.7.2", true).is_err());

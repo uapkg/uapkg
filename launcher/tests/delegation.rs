@@ -70,34 +70,32 @@ process.exit(Number(process.env.UAPKG_TEST_EXIT || '0'));
     );
 }
 
-fn seed_daily_checks(home: &Path, executable: &Path) {
-    // These tests exercise delegation from installed fixtures. Daily network
-    // discovery is covered separately and must not depend on the live service.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    write(
-        &home.join("catalog/cli/checks/check.json"),
-        json!({"lastAttempt":now}),
-    );
+fn check_directories(home: &Path, executable: &Path) -> [PathBuf; 2] {
     let executable = executable.canonicalize().unwrap();
     let identity: String = Sha256::digest(executable.as_os_str().as_encoded_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    write(
-        &home
-            .join("catalog/launcher/checks")
-            .join(identity)
-            .join("check.json"),
-        json!({"lastAttempt":now}),
-    );
+    [
+        home.join("catalog/cli/checks"),
+        home.join("catalog/launcher/checks").join(identity),
+    ]
+}
+
+fn seed_daily_checks(home: &Path, executable: &Path, filename: &str) {
+    // The fixture can cover a recent moderation check independently of an update.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for directory in check_directories(home, executable) {
+        write(&directory.join(filename), json!({"lastAttempt":now}));
+    }
 }
 
 fn run(home: &Path, cwd: &Path, args: &[&str]) -> Output {
     if !args.contains(&"--offline") {
-        seed_daily_checks(home, Path::new(env!("CARGO_BIN_EXE_uapkg")));
+        seed_daily_checks(home, Path::new(env!("CARGO_BIN_EXE_uapkg")), "check.json");
     }
     support::output(
         Command::new(env!("CARGO_BIN_EXE_uapkg"))
@@ -134,6 +132,63 @@ fn selected(output: Output, expected: &str) -> Value {
     let body: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(body["version"], expected);
     body
+}
+
+#[test]
+fn piped_commands_check_for_updates_unless_the_command_is_exempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join(".uapkg");
+    fixture_engine(&home, "", "1.2.3");
+    write(
+        &home.join("config.json"),
+        json!({"launcher":{"defaultCliVersion":"1.2.3"}}),
+    );
+    let executable = Path::new(env!("CARGO_BIN_EXE_uapkg"));
+    seed_daily_checks(&home, executable, "policy.json");
+    let run = |args: &[&str], ci: &str| {
+        support::output(
+            Command::new(executable)
+                .args(args)
+                .current_dir(dir.path())
+                .env("HOME", dir.path())
+                .env("USERPROFILE", dir.path())
+                .env("CI", ci)
+                .env_remove("UAPKG_OFFLINE"),
+        )
+        .unwrap()
+    };
+    for (ci, args) in [
+        ("false", vec!["--version"]),
+        ("false", vec!["list", "--json"]),
+        ("true", vec!["install", "--frozen"]),
+        ("false", vec!["whoami", "username"]),
+    ] {
+        assert_eq!(selected(run(&args, ci), "1.2.3")["args"], json!(args));
+        for directory in check_directories(&home, executable) {
+            assert!(
+                !directory.join("check.json").exists(),
+                "{args:?} claimed an update check in {directory:?}"
+            );
+        }
+    }
+    // The clock is recorded before fetching. A directory in its place proves
+    // the child attempted the due check without making any network requests.
+    for directory in check_directories(&home, executable) {
+        seed_daily_checks(&home, executable, "check.json");
+        let clock = directory.join("check.json");
+        fs::remove_file(&clock).unwrap();
+        fs::create_dir(&clock).unwrap();
+        for ci in ["false", "true"] {
+            let output = run(&["install"], ci);
+            assert!(!output.status.success());
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains(&format!("Could not save {}.", clock.display())),
+                "{stderr}"
+            );
+        }
+        fs::remove_dir(&clock).unwrap();
+    }
 }
 
 fn fixture_cache(home: &Path, version: &str, target: &str) {
@@ -792,7 +847,7 @@ fn diagnostics_leave_pending_update_recovery_files_unchanged() {
         json!({"schemaVersion":1,"executable":name,"backup":"saved-launcher","previousSha256":digest,"nextSha256":"0".repeat(64),"nextVersion":"0.2.0"}),
     );
     let before = fs::read(&journal).unwrap();
-    seed_daily_checks(&home, &executable);
+    seed_daily_checks(&home, &executable, "check.json");
     let output = support::output(
         Command::new(&executable)
             .arg("--debug-info")

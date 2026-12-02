@@ -26,7 +26,7 @@ const rootInputs = new Set([
   '.node-version',
 ]);
 
-export type BuildChangeKind = keyof RebuildChanges | 'schema';
+export type BuildChangeKind = keyof RebuildChanges | 'both';
 
 export function classifyBuildChange(relativePath: string): BuildChangeKind | null {
   const parts = relativePath.replaceAll('\\', '/').split('/');
@@ -42,10 +42,11 @@ export function classifyBuildChange(relativePath: string): BuildChangeKind | nul
       ['uapkg-config', 'uapkg-common-schema'].includes(parts[1] ?? '') &&
       parts[2] !== 'tests') ||
     parts.join('/') === 'packages/uapkg-common/src/runtime/UapkgRuntimeProfile.ts' ||
+    parts.join('/') === 'packages/uapkg/src/cli/update-policy.json' ||
     (parts[0] === 'tools' && parts[1] === 'launcher') ||
     rootInputs.has(parts[0] ?? '')
   )
-    return 'schema';
+    return 'both';
   if (parts[0] === 'packages') return 'typescript';
   return null;
 }
@@ -72,7 +73,7 @@ export class SerializedRebuildQueue {
 
   schedule(kind: BuildChangeKind): void {
     if (this.stopped) return;
-    if (kind === 'schema') {
+    if (kind === 'both') {
       this.pending.typescript = true;
       this.pending.rust = true;
     } else this.pending[kind] = true;

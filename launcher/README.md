@@ -91,9 +91,10 @@ the same default, global, intermediary, and local layers as `@uapkg/config`. Its
 embedded JSON Schema and defaults are generated from that package, with no native
 schema copy. Invalid overrides warn and retain earlier valid values. The CLI
 persists configuration changes; the crate never writes. `version default`
-continues to manage the global setting. Automatic updates default to on. Each
-released invocation checks each product at most once in 24 hours, including pins
-and diagnostics. Cached yank/quarantine policy applies on every invocation. The
+continues to manage the global setting. Automatic updates default to on. Eligible
+commands check each product for optional updates at most once in 24 hours.
+Commands that skip updates can still refresh yank/quarantine status without
+consuming the next optional check. Cached release policy applies on every invocation. The
 installed CLI version for `latest` is recorded separately from configuration. Project
 `uapkgVersion` and overrides use the same dedicated selector contract. Source
 selection and cached npm engines are unsupported. Installation ownership remains
@@ -110,9 +111,13 @@ wrappers regenerate before native compilation, and CI rejects stale generated
 artifacts. Direct Cargo builds use the checked-in artifact without invoking Node.
 
 The launcher preserves Unix process replacement, direct Windows terminal
-inheritance, and delegated exit codes. It writes routine update progress and
-notices to stdout, including when redirected. Errors and release moderation
-warnings go to stderr.
+inheritance, and delegated exit codes. The launcher and CLI use the same
+[update rules](../packages/uapkg/src/cli/update-policy.json). Eligible commands
+write routine update progress and notices to stdout, including in CI and pipes.
+Daily checks and automatic downloads share a network deadline. Explicit installs
+and missing pinned CLIs use longer archive deadlines. See the
+[update timings](../docs/launcher.md#launcher-and-cli-updates).
+Errors and release moderation warnings go to stderr.
 
 The launcher passes routine notices in `UAPKG_LAUNCHER_UPDATE_NOTICES` and
 moderation warnings in `UAPKG_LAUNCHER_NOTICES`. The CLI repeats each group on

@@ -10,6 +10,10 @@ pub enum Notice {
     Warning(String),
 }
 
+pub(crate) fn warnings_only(notices: &mut Vec<Notice>) {
+    notices.retain(|notice| matches!(notice, Notice::Warning(_)));
+}
+
 /// Optional progress must not prevent an install or a handoff if stdout is closed.
 pub(crate) fn status(message: fmt::Arguments<'_>) {
     let mut out = io::stdout().lock();
