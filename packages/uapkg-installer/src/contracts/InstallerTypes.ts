@@ -19,7 +19,6 @@ export type InstallPackageObservation = ObservedPackage &
         readonly type: 'package.install';
         readonly dependencyType: 'direct' | 'transitive';
         readonly cacheHit: boolean;
-        readonly engineVersion?: string;
       }
   );
 

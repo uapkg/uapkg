@@ -2,6 +2,7 @@ import { renameSync, unlinkSync, utimesSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { clientHeaders } from '@uapkg/client';
 import { parseRetryDeadline, recordTelemetryRateLimit, telemetryRetryAt } from '#session/cooldown.ts';
+import { ENGINE_READ_FAILED } from '#session/engineAgent.ts';
 import { discardPending, MAX_AGE, pendingFiles, queueDirectory, readBatch } from '#session/queue.ts';
 
 export interface SenderOptions {
@@ -10,6 +11,7 @@ export interface SenderOptions {
   apiOrigin: string;
   enabled: (cwd: string) => boolean;
   fetch?: typeof fetch;
+  collectEngineAgent?: (signal: AbortSignal) => Promise<string>;
 }
 
 function discardBefore(options: SenderOptions, retryAt: number): void {
@@ -40,6 +42,8 @@ export async function runSessionSender(sessionId: string, options: SenderOptions
   }
   process.on('message', notify);
   process.on('disconnect', disconnect);
+  const controller = new AbortController();
+  let discovery: Promise<string> | undefined;
   try {
     for (;;) {
       if (!options.enabled(options.cwd)) {
@@ -51,9 +55,17 @@ export async function runSessionSender(sessionId: string, options: SenderOptions
         if (Number.isFinite(retryAt)) discardBefore(options, retryAt);
         return;
       }
+      discovery ??=
+        options.collectEngineAgent?.(controller.signal).catch(() => ENGINE_READ_FAILED) ??
+        Promise.resolve(ENGINE_READ_FAILED);
       const finalPass = finished;
       wake = false;
-      const files = pendingFiles(directory, finalPass ? sessionId : undefined, options.apiOrigin);
+      const engineAgent = finalPass ? await discovery : undefined;
+      if (finalPass && !options.enabled(options.cwd)) {
+        discardPending(options.profileRoot, options.enabled);
+        return;
+      }
+      const files = pendingFiles(directory, finalPass ? sessionId : undefined, options.apiOrigin, engineAgent);
       // Wait for each response so a 429 stops the next batch, even within one session.
       for (const file of files) {
         if (failures.has(file)) continue;
@@ -81,6 +93,7 @@ export async function runSessionSender(sessionId: string, options: SenderOptions
       signal = undefined;
     }
   } finally {
+    controller.abort();
     process.off('message', notify);
     process.off('disconnect', disconnect);
     if (process.connected) process.disconnect?.();

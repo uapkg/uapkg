@@ -96,6 +96,7 @@ test('last invocation exits before acknowledgment', { timeout: 20_000 }, async (
   assert.equal(url, '/v1/telemetry/sessions');
   assert.equal(headers['uapkg-session'], body.sessionId);
   assert.equal(body.context.command, 'version');
+  assert.equal(body.context.engineAgent, 'discovery/project-not-found');
   assert.deepEqual(
     body.events.map((event) => event.type),
     ['timing', 'command.completed'],
@@ -104,6 +105,41 @@ test('last invocation exits before acknowledgment', { timeout: 20_000 }, async (
   assert.equal(headers.authorization, undefined);
   assert.equal(response.writableEnded, false);
   response.writeHead(204).end();
+});
+
+test('a non-install command reports the engine associated with its originating directory', async (t) => {
+  const h = await harness(t, (response) => response.writeHead(204).end());
+  const project = await h.project('sample');
+  const nested = join(project, 'Source');
+  const engine = join(h.home, 'sdk', 'Engine');
+  await Promise.all([
+    mkdir(nested),
+    mkdir(join(engine, 'Build'), { recursive: true }),
+    mkdir(join(engine, 'Binaries'), { recursive: true }),
+    writeFile(join(project, 'Sample.uproject'), JSON.stringify({ EngineAssociation: '../sdk' })),
+  ]);
+  await writeFile(
+    join(engine, 'Build', 'Build.version'),
+    JSON.stringify({
+      MajorVersion: 5,
+      MinorVersion: 7,
+      PatchVersion: 3,
+      BranchName: 'Studio/Release + Win64',
+    }),
+  );
+  assert.equal((await h.run(['--version'], {}, nested)).code, 0);
+  await h.waitFor(1);
+  assert.equal(h.uploads[0].body.context.engineAgent, '5.7.3/Studio/Release + Win64');
+  assert.ok(h.uploads[0].body.events.every((event) => !('engineVersion' in event)));
+});
+
+test('a stalled helper reports a cutoff after the foreground exits', async (t) => {
+  const h = await harness(t, (response) => response.writeHead(204).end());
+  assert.equal((await h.run(['--version'], { UAPKG_TEST_STALL_DISCOVERY: '1' })).code, 0);
+  assert.equal(h.uploads.length, 0);
+  await h.waitFor(1);
+  assert.equal(h.uploads[0].body.context.engineAgent, 'discovery/time-cutoff');
+  await h.waitForSender(h.uploads[0].body.sessionId);
 });
 
 test('retries a lost response with identical IDs and emits independent concurrent sessions', async (t) => {
@@ -127,6 +163,7 @@ test('captures unexpected exceptions and partial hard exits independently from o
   assert.equal((await h.run(args, { UAPKG_TEST_INTERRUPT_OUTPUT: 'crash' })).code, 1);
   await h.waitFor(1);
   const crash = h.uploads[0].body.events.find((e) => e.type === 'crash');
+  assert.equal(h.uploads[0].body.context.engineAgent, 'discovery/project-not-found');
   assert.match(crash.stack, /Synthetic CLI failure at output/);
   assert.equal(
     h.uploads[0].body.events.some((e) => e.type === 'command.completed'),
@@ -258,7 +295,10 @@ test('a project opt-out preserves queued work from a sibling project', async (t)
   const current = h.uploads.slice(2).find((upload) => upload.body.sessionId !== replayed[0].body.sessionId);
   await h.waitForSender(current.body.sessionId);
   assert.equal(h.uploads.length, 4);
-  assert.ok(h.uploads.every((upload) => !JSON.stringify(upload.body).includes('project-')));
+  for (const { body } of h.uploads) {
+    assert.equal(body.context.engineAgent, 'discovery/project-not-found');
+    assert.doesNotMatch(JSON.stringify(body), /project-[abc]\b/u);
+  }
 });
 
 test('a monthly 429 purges older retries and suppresses the sender across projects', async (t) => {

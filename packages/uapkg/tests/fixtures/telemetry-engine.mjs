@@ -39,21 +39,26 @@ if (process.env.UAPKG_TEST_INTERRUPT_OUTPUT && process.argv[2] !== '--internal-s
   };
 }
 const workload = process.env.UAPKG_TEST_SESSION_WORKLOAD;
-if (workload) {
+if (process.argv[2] === '--internal-engine-discovery' && process.env.UAPKG_TEST_STALL_DISCOVERY) {
+  // Hold this helper open until the real sender enforces its deadline.
+  await new Promise((resolve) => setTimeout(resolve, 30_000));
+} else if (workload && process.argv[2] !== '--internal-engine-discovery') {
   // Drive the released library entry points with more events than a version command produces.
   if (!['split', 'summary', 'summary-crash'].includes(workload)) throw new Error('Unknown test workload');
   const { resolveActiveUapkgProfileRoot } = await import('@uapkg/common');
   const { createClientInvocation } = await import('@uapkg/client');
-  const { runSessionSender, startSession } = await import('@uapkg/session');
+  const { collectEngineAgent, runSessionSender, startSession } = await import('@uapkg/session');
   const profileRoot = resolveActiveUapkgProfileRoot();
   const apiOrigin = 'https://api.uapkg.dev';
   const enabled = () => true;
   if (process.argv[2] === '--internal-session-sender') {
+    const cwd = process.env.UAPKG_INTERNAL_SESSION_CWD;
     await runSessionSender(process.argv[3], {
       profileRoot,
       apiOrigin,
-      cwd: process.env.UAPKG_INTERNAL_SESSION_CWD,
+      cwd,
       enabled,
+      collectEngineAgent: (signal) => collectEngineAgent(cwd, process.execPath, [process.argv[1]], signal),
     });
   } else {
     const client = await createClientInvocation({

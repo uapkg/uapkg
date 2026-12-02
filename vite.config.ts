@@ -90,6 +90,7 @@ const sourceAliases = [
   { find: '@uapkg/config/slim-schema', replacement: workspacePath('./packages/uapkg-config/src/slim-schema.ts') },
   { find: '@uapkg/config', replacement: workspacePath('./packages/uapkg-config/src/index.ts') },
   { find: '@uapkg/diagnostics', replacement: workspacePath('./packages/uapkg-diagnostics/src/index.ts') },
+  { find: '@uapkg/engine-discovery', replacement: workspacePath('./packages/uapkg-engine-discovery/src/index.ts') },
   {
     find: '@uapkg/diagnostics-format',
     replacement: workspacePath('./packages/uapkg-diagnostics-format/src/index.ts'),
@@ -225,6 +226,7 @@ export default defineConfig({
       testProject('@uapkg/config', './packages/uapkg-config'),
       testProject('@uapkg/diagnostics', './packages/uapkg-diagnostics'),
       testProject('@uapkg/diagnostics-format', './packages/uapkg-diagnostics-format'),
+      testProject('@uapkg/engine-discovery', './packages/uapkg-engine-discovery'),
       testProject('@uapkg/integration', './packages/uapkg-integration'),
       testProject('@uapkg/lifecycle', './packages/uapkg-lifecycle'),
       testProject('@uapkg/node-version-manager', './packages/uapkg-node-version-manager'),

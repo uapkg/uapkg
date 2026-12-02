@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { ENGINE_AGENT_LIMIT, ENGINE_READ_FAILED } from '#session/engineAgent.ts';
 import type { SessionBatch, SessionEvent, SessionHeader } from '#session/types.ts';
 
 export const MAX_BATCH_BYTES = 65_536;
@@ -18,8 +19,10 @@ export const MAX_BATCH_EVENTS = 1_000;
 export const MAX_SESSION_BYTES = 95 * 1024;
 const MAX_PENDING = 32;
 const SUMMARY_CHECKPOINT_MS = 1000;
+// Each UTF-16 unit can require six ASCII bytes after JSON escaping. Include the key and separator.
+const ENGINE_AGENT_RESERVE = Buffer.byteLength(JSON.stringify({ engineAgent: '\0'.repeat(ENGINE_AGENT_LIMIT) })) - 1;
 export const MAX_AGE = 24 * 60 * 60 * 1_000;
-const FILE_NAME = /^([0-9a-f-]{36})\.([0-9a-f-]{36})\.(open|ready|busy|summary|tmp)$/;
+const FILE_NAME = /^([0-9a-f-]{36})\.([0-9a-f-]{36})\.(open|ready|busy|summary|tmp|closed-\d+)$/;
 
 export function queueDirectory(profileRoot: string): string {
   return join(profileRoot, 'sessions', 'pending');
@@ -76,15 +79,16 @@ function markReady(file: string): void {
 /** Called only by the foreground at completion or its own sender after IPC disconnect.
  * A durable summary supersedes every private detail batch, even after a hard exit
  * between publishing the summary snapshot and deleting an old detail file. */
-function publishSession(directory: string, sessionId: string): void {
+function publishSession(directory: string, sessionId: string, engineAgent = ENGINE_READ_FAILED): void {
   const owned = list(directory).filter((name) => name.startsWith(sessionId + '.'));
   const summary = owned.find((name) => name.endsWith('.summary'));
+  const publish: string[] = [];
   for (const name of owned) {
     const file = join(directory, name);
     if (name.endsWith('.tmp')) discard(file);
     if (name.endsWith('.open')) {
       if (summary) unlinkSync(file);
-      else markReady(file);
+      else publish.push(file);
     }
   }
   if (summary) {
@@ -101,22 +105,88 @@ function publishSession(directory: string, sessionId: string): void {
       events?.[0]?.type === 'session_size_reached' &&
       (events.length === 1 || (events.length === 2 && events[1]?.type === 'crash'))
     ) {
-      markReady(file);
+      publish.push(file);
     } else discard(file);
+  }
+  // Freeze every header while private. No other sender can claim a batch until this completes.
+  const journals = [];
+  for (const file of publish) {
+    try {
+      const saved = readJournal(file);
+      if (saved) {
+        journals.push({ file, saved });
+        continue;
+      }
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+    // A process can die while starting its next batch. Earlier intact batches are still eligible.
+    discard(file);
+  }
+  const frozen = journals.find(({ saved }) => !saved.pendingEngineAgent && saved.header.context.engineAgent)?.saved
+    .header.context.engineAgent;
+  for (const { file, saved } of journals) {
+    if (!saved.pendingEngineAgent) continue; // Includes older journals queued before engine discovery.
+    const { cwd, apiOrigin, header, lines } = saved;
+    const context = { ...header.context, engineAgent: frozen ?? engineAgent };
+    const serialized = JSON.stringify({ cwd, apiOrigin, header: { ...header, context } });
+    const tmp = file.replace(/\.(open|summary)$/, '.tmp');
+    writeFileSync(tmp, [serialized, ...lines, ''].join('\n'), { mode: 0o600 });
+    renameSync(tmp, file);
+  }
+  for (const { file } of journals) markReady(file);
+  for (const name of owned) {
+    if (name.includes('.closed-')) discard(join(directory, name));
   }
 }
 
-export function pendingFiles(directory: string, currentSession?: string, apiOrigin?: string): string[] {
+/** Only completed foregrounds leave a handoff. Its owner PID changes atomically on recovery. */
+function recoverHandoffs(directory: string, names: string[], apiOrigin?: string): boolean {
+  let claimed = false;
+  for (const name of names) {
+    const suffix = name.lastIndexOf('.closed-');
+    if (suffix < 0) continue;
+    const pid = Number(name.slice(suffix + '.closed-'.length));
+    if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) continue;
+    try {
+      process.kill(pid, 0);
+      continue; // The originating sender (or another rescuer) still owns the handoff.
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue;
+    }
+    const file = join(directory, name);
+    try {
+      const handoff = readJournal(file);
+      if (!handoff || (apiOrigin && handoff.apiOrigin && handoff.apiOrigin !== apiOrigin)) continue;
+      const claim = join(directory, name.slice(0, suffix) + '.closed-' + process.pid);
+      renameSync(file, claim);
+      claimed = true;
+      publishSession(directory, name.slice(0, 36));
+    } catch {
+      // Another sender or an opt-out may win. A failed claim remains recoverable after its owner exits.
+    }
+  }
+  return claimed;
+}
+
+export function pendingFiles(
+  directory: string,
+  currentSession?: string,
+  apiOrigin?: string,
+  engineAgent?: string,
+): string[] {
   if (currentSession) {
     try {
-      publishSession(directory, currentSession);
+      publishSession(directory, currentSession, engineAgent);
     } catch {
       // A concurrent opt-out can discard the session.
     }
   }
+  let names = list(directory);
+  if (recoverHandoffs(directory, names, apiOrigin)) names = list(directory);
   const pending: { path: string; started: number; modified: number }[] = [];
   const now = Date.now();
-  for (const name of list(directory)) {
+  for (const name of names) {
     let file = join(directory, name);
     try {
       const stat = lstatSync(file);
@@ -196,9 +266,9 @@ export class BatchJournal {
   constructor(
     private readonly directory: string,
     private readonly header: SessionHeader,
-    private readonly wake: () => void,
     private readonly cwd = process.cwd(),
     private readonly apiOrigin?: string,
+    private readonly pendingEngineAgent = false,
   ) {}
 
   append(event: SessionEvent): void {
@@ -213,7 +283,7 @@ export class BatchJournal {
       if (event.type === 'crash' || performance.now() >= this.summary.nextCheckpoint) this.checkpointSummary();
       return;
     }
-    const emptyBytes = Buffer.byteLength(JSON.stringify({ ...this.header, events: [] }));
+    const emptyBytes = this.envelopeBytes();
     if (event.type === 'crash') {
       this.crash =
         originalBytes <= MAX_BATCH_BYTES - emptyBytes ? original : shrinkCrash(event, MAX_BATCH_BYTES - emptyBytes);
@@ -257,7 +327,21 @@ export class BatchJournal {
   }
 
   private journalHeader(): string {
-    return JSON.stringify({ cwd: this.cwd, apiOrigin: this.apiOrigin, header: this.header }) + '\n';
+    return (
+      JSON.stringify({
+        cwd: this.cwd,
+        apiOrigin: this.apiOrigin,
+        header: this.header,
+        ...(this.pendingEngineAgent && { pendingEngineAgent: true }),
+      }) + '\n'
+    );
+  }
+
+  private envelopeBytes(): number {
+    return (
+      Buffer.byteLength(JSON.stringify({ ...this.header, events: [] })) +
+      (this.pendingEngineAgent ? ENGINE_AGENT_RESERVE : 0)
+    );
   }
 
   private checkpointSummary(): void {
@@ -272,7 +356,7 @@ export class BatchJournal {
       eventCount: this.eventCount,
       eventBytes: this.eventBytes,
     });
-    const emptyBytes = Buffer.byteLength(JSON.stringify({ ...this.header, events: [] }));
+    const emptyBytes = this.envelopeBytes();
     const available = MAX_BATCH_BYTES - emptyBytes - Buffer.byteLength(marker) - 1;
     if (this.crash && Buffer.byteLength(this.crash) > available)
       this.crash = shrinkCrash(JSON.parse(this.crash), available);
@@ -282,12 +366,22 @@ export class BatchJournal {
     summary.savedCount = this.eventCount;
   }
 
-  seal(): void {
-    if (!this.active && !this.summary) return;
+  private checkpoint(): void {
     if (this.summary) this.checkpointSummary();
-    publishSession(this.directory, this.header.sessionId);
+  }
+
+  handoff(senderPid: number): void {
+    if (!this.active && !this.summary) return;
+    this.checkpoint();
+    const base = join(this.directory, this.header.sessionId + '.' + this.header.sessionId);
+    writeFileSync(base + '.tmp', this.journalHeader(), { mode: 0o600 });
+    renameSync(base + '.tmp', base + '.closed-' + senderPid);
+  }
+
+  seal(engineAgent?: string): void {
+    this.checkpoint();
+    publishSession(this.directory, this.header.sessionId, engineAgent);
     this.active = undefined;
-    this.wake();
   }
 
   discard(): void {
@@ -299,15 +393,30 @@ export class BatchJournal {
 
 function readJournal(
   file: string,
-): { cwd: string; apiOrigin?: string; header: SessionHeader; lines: string[] } | undefined {
+):
+  | { cwd: string; apiOrigin?: string; header: SessionHeader; lines: string[]; pendingEngineAgent: boolean }
+  | undefined {
   // Allow local path metadata in addition to the bounded wire payload.
   if (lstatSync(file).size > MAX_BATCH_BYTES + MAX_BATCH_EVENTS + 128 * 1024) return undefined;
   const lines = readFileSync(file, 'utf8').split('\n');
   const saved = JSON.parse(lines.shift()!);
-  if (typeof saved?.cwd !== 'string' || !isAbsolute(saved.cwd) || saved.header?.schemaVersion !== 1) return undefined;
+  if (
+    typeof saved?.cwd !== 'string' ||
+    !isAbsolute(saved.cwd) ||
+    saved.header?.schemaVersion !== 1 ||
+    !saved.header.context ||
+    typeof saved.header.context !== 'object'
+  )
+    return undefined;
   // An abruptly interrupted append may leave an incomplete final line.
   lines.pop();
-  return { cwd: saved.cwd, apiOrigin: saved.apiOrigin, header: saved.header, lines };
+  return {
+    cwd: saved.cwd,
+    apiOrigin: saved.apiOrigin,
+    header: saved.header,
+    lines,
+    pendingEngineAgent: saved.pendingEngineAgent === true,
+  };
 }
 
 export function readBatch(

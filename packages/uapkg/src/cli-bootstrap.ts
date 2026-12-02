@@ -4,6 +4,7 @@ import { resolveActiveUapkgProfileRoot } from '@uapkg/common';
 import { isTelemetryEnabled } from '@uapkg/config';
 import { createClientInvocation } from '@uapkg/client';
 import {
+  collectEngineAgent,
   createSessionCooldownCheck,
   disabledRecorder,
   discardPending,
@@ -18,8 +19,16 @@ const args = process.argv.slice(2);
 const profileRoot = resolveActiveUapkgProfileRoot();
 const apiOrigin = UAPKG_CONTROL_PLANE_ENDPOINTS.apiBaseUrl;
 const isSender = args.length === 2 && args[0] === '--internal-session-sender';
+const engineArgs = isSea() ? [] : [resolve(process.argv[1]!)];
 
-if (isSender) {
+if (args.length === 1 && args[0] === '--internal-engine-discovery') {
+  const cwd = process.env.UAPKG_INTERNAL_SESSION_CWD;
+  if (process.send && process.connected && cwd && isAbsolute(cwd)) {
+    process.once('disconnect', () => process.exit(0));
+    const { discoverProjectEngine, formatEngineAgent } = await import('@uapkg/engine-discovery');
+    process.send(formatEngineAgent(await discoverProjectEngine(cwd)));
+  }
+} else if (isSender) {
   // A private child has no terminal streams and never invokes the user command.
   const cwd = process.env.UAPKG_INTERNAL_SESSION_CWD;
   if (cwd && isAbsolute(cwd)) {
@@ -28,6 +37,7 @@ if (isSender) {
       cwd,
       apiOrigin,
       enabled: isTelemetryEnabled,
+      collectEngineAgent: (signal) => collectEngineAgent(cwd, process.execPath, engineArgs, signal),
     }).catch(() => {});
   }
 } else {
@@ -53,7 +63,7 @@ if (isSender) {
           profileRoot,
           apiOrigin,
           executable: process.execPath,
-          engineArgs: isSea() ? [] : [resolve(process.argv[1]!)],
+          engineArgs,
           enabled: (cwd, refresh) => isTelemetryEnabled(cwd) && mayReport(refresh),
         });
       }

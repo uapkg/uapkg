@@ -1,0 +1,37 @@
+{
+  "name": "@uapkg/engine-discovery",
+  "version": "1.8.2",
+  "description": "Read-only discovery of the Unreal Engine installation associated with a project.",
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/uapkg/uapkg.git",
+    "directory": "packages/uapkg-engine-discovery"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "vp pack",
+    "prepack": "vp run build",
+    "build:watch": "vp pack --watch"
+  },
+  "imports": {
+    "#discovery/*.ts": {
+      "uapkg-source": "./src/*.ts",
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    }
+  }
+}

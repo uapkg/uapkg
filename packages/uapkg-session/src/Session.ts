@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import type { ClientInvocation } from '@uapkg/client';
+import { ENGINE_READ_FAILED } from '#session/engineAgent.ts';
 import { BatchJournal, queueDirectory } from '#session/queue.ts';
 import type { EventData, PackageEvent, TimingName } from '#session/types.ts';
 
@@ -48,16 +49,8 @@ export function startSession(
   child.on('error', () => {});
   child.unref();
   child.channel?.unref();
-  const wake = () => {
-    if (child.connected)
-      try {
-        child.send('ready', () => {});
-      } catch {
-        /* Already exited. */
-      }
-  };
   const header = { schemaVersion: 1 as const, ...client, startedAt: new Date(performance.timeOrigin).toISOString() };
-  const journal = new BatchJournal(queueDirectory(options.profileRoot), header, wake, cwd, options.apiOrigin);
+  const journal = new BatchJournal(queueDirectory(options.profileRoot), header, cwd, options.apiOrigin, true);
   let done = false;
   let firstCode: string | undefined;
   const remember = (event: EventData) => {
@@ -76,8 +69,9 @@ export function startSession(
     if (done) return;
     done = true;
     try {
-      if (publish && options.enabled(cwd, true)) journal.seal();
-      else journal.discard();
+      if (!publish || !options.enabled(cwd, true)) journal.discard();
+      else if (child.connected) journal.handoff(child.pid ?? process.pid);
+      else journal.seal(ENGINE_READ_FAILED);
     } catch {
       /* The worker also sees any surviving open journal. */
     }

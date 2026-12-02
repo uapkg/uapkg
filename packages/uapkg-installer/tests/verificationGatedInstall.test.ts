@@ -288,8 +288,8 @@ describe('verification-gated partial installation', () => {
       registryId: registryMetaFixture({}).registry.id,
       dependencyType: 'direct',
       cacheHit: false,
-      engineVersion: '5.7.3',
     });
+    expect(events[1]).not.toHaveProperty('engineVersion');
     events.length = 0;
     await installer.execute(lock, null, options);
     expect(events.map((e) => [e.type, e.package])).toEqual([

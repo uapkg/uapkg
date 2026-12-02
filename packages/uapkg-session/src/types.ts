@@ -9,7 +9,6 @@ export type PackageEvent =
       version: string;
       dependencyType: 'direct' | 'transitive';
       cacheHit: boolean;
-      engineVersion?: string;
     };
 
 export type TimingName = 'cli.startup' | 'dependencies.resolve';

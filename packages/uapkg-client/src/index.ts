@@ -8,6 +8,7 @@ export interface ClientContext {
   command: string;
   readonly cliVersion: string;
   readonly launcherVersion?: string;
+  readonly engineAgent?: string;
   readonly distributionChannel: 'npm' | 'native';
   readonly nodeVersion: string;
   readonly platform: string;

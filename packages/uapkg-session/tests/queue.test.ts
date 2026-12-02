@@ -42,13 +42,119 @@ const fixture = () => {
       ci: false,
     },
   };
-  return { directory, header, journal: new BatchJournal(directory, header, () => {}) };
+  return { directory, header, journal: new BatchJournal(directory, header) };
 };
 afterEach(() => {
   vi.restoreAllMocks();
   for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 describe('session journals', () => {
+  it.each([false, true])(
+    'recovers a closed session after its detached sender dies (partly frozen: %s)',
+    (partlyFrozen) => {
+      const { directory, header } = fixture();
+      const journal = new BatchJournal(directory, header, directory, undefined, true);
+      for (let i = 0; i < 2; i++) {
+        journal.append({
+          type: 'package.download',
+          registryId: randomUUID(),
+          package: 'a'.repeat(40_000),
+          version: '1',
+          eventId: randomUUID(),
+          offsetMs: i,
+        });
+      }
+      const senderPid = 41_036;
+      const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+      journal.handoff(senderPid);
+      expect(pendingFiles(directory)).toEqual([]);
+      if (partlyFrozen) {
+        const file = join(
+          directory,
+          readdirSync(directory).find((name) => name.endsWith('.open'))!,
+        );
+        const [metadata, ...lines] = readFileSync(file, 'utf8').split('\n');
+        const saved = JSON.parse(metadata!);
+        delete saved.pendingEngineAgent;
+        saved.header.context.engineAgent = '5.7.3/Studio';
+        writeFileSync(file, [JSON.stringify(saved), ...lines].join('\n'));
+      }
+      kill.mockImplementation((pid) => {
+        if (pid === senderPid) throw Object.assign(new Error('sender gone'), { code: 'ESRCH' });
+        return true;
+      });
+      const ready = pendingFiles(directory);
+      expect(ready).toHaveLength(2);
+      expect(readdirSync(directory).every((name) => name.endsWith('.ready'))).toBe(true);
+      expect(ready.map((file) => readBatch(file)!.context.engineAgent)).toEqual(
+        Array(2).fill(partlyFrozen ? '5.7.3/Studio' : 'discovery/read-failed'),
+      );
+    },
+  );
+
+  it('publishes intact crash-recovery batches when the last journal header is torn', () => {
+    const { directory, header } = fixture();
+    const journal = new BatchJournal(directory, header, directory, undefined, true);
+    journal.append({ type: 'timing', name: 'cli.startup', durationMs: 2, offsetMs: 2, eventId: randomUUID() });
+    writeFileSync(join(directory, header.sessionId + '.' + randomUUID() + '.open'), '{"cw');
+    const [file] = pendingFiles(directory, header.sessionId, undefined, '5.7.3/Studio');
+    expect(readdirSync(directory)).toHaveLength(1);
+    expect(readBatch(file!)!.context.engineAgent).toBe('5.7.3/Studio');
+  });
+
+  it('freezes one Unicode engine agent across private batches before making them eligible for retries', () => {
+    const { directory, header } = fixture();
+    const journal = new BatchJournal(directory, header, directory, undefined, true);
+    const agent = '\u0001'.repeat(120) + '/5.7.3';
+    for (let i = 0; i < 2; i++) {
+      journal.append({
+        type: 'package.download',
+        registryId: randomUUID(),
+        package: 'a'.repeat(40_000),
+        version: '1',
+        eventId: randomUUID(),
+        offsetMs: i,
+      });
+    }
+    journal.handoff(process.pid);
+    expect(pendingFiles(directory)).toEqual([]);
+    const ready = pendingFiles(directory, header.sessionId, undefined, agent);
+    expect(ready).toHaveLength(2);
+    for (const file of ready) {
+      const batch = readBatch(file)!;
+      expect(batch.context.engineAgent).toBe(agent);
+      expect(Buffer.byteLength(JSON.stringify(batch))).toBeLessThanOrEqual(MAX_BATCH_BYTES);
+    }
+    pendingFiles(directory, header.sessionId, undefined, 'discovery/read-failed');
+    expect(readBatch(ready[0]!)!.context.engineAgent).toBe(agent);
+  });
+
+  it('recovers a crash summary with its engine agent inside the transport byte limit', () => {
+    const { directory, header } = fixture();
+    const journal = new BatchJournal(directory, header, directory, undefined, true);
+    journal.append({
+      type: 'crash',
+      eventId: randomUUID(),
+      offsetMs: 0,
+      name: 'Error',
+      message: 'failed',
+      stack: '😀"'.repeat(60_000),
+    });
+    const agent = '\u0001'.repeat(127);
+    const [file] = pendingFiles(directory, header.sessionId, undefined, agent);
+    const batch = readBatch(file!)!;
+    expect(batch.events.map((e) => e.type)).toEqual(['session_size_reached', 'crash']);
+    expect(batch.context.engineAgent).toBe(agent);
+    expect(Buffer.byteLength(JSON.stringify(batch))).toBeLessThanOrEqual(MAX_BATCH_BYTES);
+  });
+
+  it('retains the original context on a legacy journal when a newer sender recovers it', () => {
+    const { directory, header, journal } = fixture();
+    journal.append({ type: 'timing', name: 'cli.startup', durationMs: 1, offsetMs: 1, eventId: randomUUID() });
+    const [file] = pendingFiles(directory, header.sessionId, undefined, 'discovery/time-cutoff');
+    expect(readBatch(file!)!.context).toEqual(header.context);
+  });
+
   it('splits an invocation by complete UTF-8 envelope and retains all event IDs', () => {
     const { directory, journal, header } = fixture();
     const ids: string[] = [];

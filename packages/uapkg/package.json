@@ -43,6 +43,7 @@
     "@uapkg/config": "workspace:^",
     "@uapkg/diagnostics": "workspace:^",
     "@uapkg/diagnostics-format": "workspace:^",
+    "@uapkg/engine-discovery": "workspace:^",
     "@uapkg/integration": "workspace:^",
     "@uapkg/lifecycle": "workspace:^",
     "@uapkg/node-version-manager": "workspace:^",

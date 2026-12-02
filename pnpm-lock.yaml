@@ -99,6 +99,9 @@ importers:
       '@uapkg/diagnostics-format':
         specifier: workspace:^
         version: link:../uapkg-diagnostics-format
+      '@uapkg/engine-discovery':
+        specifier: workspace:^
+        version: link:../uapkg-engine-discovery
       '@uapkg/installer':
         specifier: workspace:^
         version: link:../uapkg-installer
@@ -261,6 +264,8 @@ importers:
       '@types/react':
         specifier: 19.2.14
         version: 19.2.14
+
+  packages/uapkg-engine-discovery: {}
 
   packages/uapkg-installer:
     dependencies:
