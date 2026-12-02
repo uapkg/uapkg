@@ -1,5 +1,13 @@
 # uapkg-launcher
 
+## 0.3.11
+
+### Patch Changes
+
+- [`88bfd99`](https://github.com/uapkg/uapkg/commit/88bfd99ceffe3733cbb3d5c63116a802dbeee7c9) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - The launcher now writes routine update progress and notices to stdout. The CLI repeats update notices on stdout at normal exit. Errors and warnings about yanked or quarantined releases go to stderr.
+
+- [`48d3666`](https://github.com/uapkg/uapkg/commit/48d36662009c934c91edbda3c5a4e1d7b15f7ed9) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - Skip optional updates and routine notices for commands such as `--version`, `--json`, and frozen installs. Ordinary commands report slow checks, downloads, and update results on stdout, including in CI and pipes. Automatic checks and downloads share a 60-second network budget. Explicit updates and pinned CLI installs use longer download deadlines.
+
 ## 0.3.10
 
 ### Patch Changes

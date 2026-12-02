@@ -1,5 +1,33 @@
 # uapkg
 
+## 1.8.2
+
+### Patch Changes
+
+- [`88bfd99`](https://github.com/uapkg/uapkg/commit/88bfd99ceffe3733cbb3d5c63116a802dbeee7c9) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - The launcher now writes routine update progress and notices to stdout. The CLI repeats update notices on stdout at normal exit. Errors and warnings about yanked or quarantined releases go to stderr.
+
+- [`48d3666`](https://github.com/uapkg/uapkg/commit/48d36662009c934c91edbda3c5a4e1d7b15f7ed9) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - Skip optional updates and routine notices for commands such as `--version`, `--json`, and frozen installs. Ordinary commands report slow checks, downloads, and update results on stdout, including in CI and pipes. Automatic checks and downloads share a 60-second network budget. Explicit updates and pinned CLI installs use longer download deadlines.
+
+- Updated dependencies [[`afacf96`](https://github.com/uapkg/uapkg/commit/afacf96460a0ca1f7a5fc1a1538a6e95a5f1a373)]:
+  - @uapkg/session@1.8.2
+  - @uapkg/client@1.8.2
+  - @uapkg/common@1.8.2
+  - @uapkg/common-schema@1.8.2
+  - @uapkg/config@1.8.2
+  - @uapkg/diagnostics@1.8.2
+  - @uapkg/diagnostics-format@1.8.2
+  - @uapkg/installer@1.8.2
+  - @uapkg/integration@1.8.2
+  - @uapkg/lifecycle@1.8.2
+  - @uapkg/log@1.8.2
+  - @uapkg/node-version-manager@1.8.2
+  - @uapkg/pack@1.8.2
+  - @uapkg/package-claims@1.8.2
+  - @uapkg/package-manifest@1.8.2
+  - @uapkg/package-manifest-schema@1.8.2
+  - @uapkg/registry-core@1.8.2
+  - @uapkg/registry-schema@1.8.2
+
 ## 1.8.1
 
 ### Patch Changes

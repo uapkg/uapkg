@@ -1,5 +1,14 @@
 # @uapkg/session
 
+## 1.8.2
+
+### Patch Changes
+
+- [`afacf96`](https://github.com/uapkg/uapkg/commit/afacf96460a0ca1f7a5fc1a1538a6e95a5f1a373) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - Allow the sender to pick up newly sealed telemetry batches in the same millisecond they were written.
+
+- Updated dependencies []:
+  - @uapkg/client@1.8.2
+
 ## 1.8.1
 
 ### Patch Changes

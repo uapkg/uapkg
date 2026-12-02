@@ -1,5 +1,17 @@
 # @uapkg/lifecycle
 
+## 1.8.2
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @uapkg/common@1.8.2
+  - @uapkg/config@1.8.2
+  - @uapkg/diagnostics@1.8.2
+  - @uapkg/installer@1.8.2
+  - @uapkg/integration@1.8.2
+  - @uapkg/package-manifest-schema@1.8.2
+
 ## 1.8.1
 
 ### Patch Changes
