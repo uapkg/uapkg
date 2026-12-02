@@ -1,5 +1,32 @@
 # uapkg
 
+## 1.8.3
+
+### Patch Changes
+
+- [`f627896`](https://github.com/uapkg/uapkg/commit/f6278969dcfb0b1d46835e074cbcc5e414e79f6f) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - Discover the Unreal Engine associated with a project and report its version and branch, or a discovery outcome, once per CLI telemetry session.
+
+- Updated dependencies [[`f627896`](https://github.com/uapkg/uapkg/commit/f6278969dcfb0b1d46835e074cbcc5e414e79f6f)]:
+  - @uapkg/engine-discovery@1.8.3
+  - @uapkg/client@1.8.3
+  - @uapkg/session@1.8.3
+  - @uapkg/installer@1.8.3
+  - @uapkg/common@1.8.3
+  - @uapkg/common-schema@1.8.3
+  - @uapkg/config@1.8.3
+  - @uapkg/diagnostics@1.8.3
+  - @uapkg/diagnostics-format@1.8.3
+  - @uapkg/integration@1.8.3
+  - @uapkg/lifecycle@1.8.3
+  - @uapkg/log@1.8.3
+  - @uapkg/node-version-manager@1.8.3
+  - @uapkg/pack@1.8.3
+  - @uapkg/package-claims@1.8.3
+  - @uapkg/package-manifest@1.8.3
+  - @uapkg/package-manifest-schema@1.8.3
+  - @uapkg/registry-core@1.8.3
+  - @uapkg/registry-schema@1.8.3
+
 ## 1.8.2
 
 ### Patch Changes

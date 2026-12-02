@@ -1,5 +1,16 @@
 # @uapkg/registry-core
 
+## 1.8.3
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @uapkg/common@1.8.3
+  - @uapkg/common-schema@1.8.3
+  - @uapkg/config@1.8.3
+  - @uapkg/diagnostics@1.8.3
+  - @uapkg/registry-schema@1.8.3
+
 ## 1.8.2
 
 ### Patch Changes

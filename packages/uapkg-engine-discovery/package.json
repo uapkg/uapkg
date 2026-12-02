@@ -1,6 +1,6 @@
 {
   "name": "@uapkg/engine-discovery",
-  "version": "1.8.2",
+  "version": "1.8.3",
   "description": "Read-only discovery of the Unreal Engine installation associated with a project.",
   "engines": {
     "node": ">=22"

@@ -1,5 +1,12 @@
 # @uapkg/node-version-manager
 
+## 1.8.3
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @uapkg/common@1.8.3
+
 ## 1.8.2
 
 ### Patch Changes

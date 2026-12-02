@@ -1,0 +1,7 @@
+# @uapkg/engine-discovery
+
+## 1.8.3
+
+### Patch Changes
+
+- [`f627896`](https://github.com/uapkg/uapkg/commit/f6278969dcfb0b1d46835e074cbcc5e414e79f6f) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - Discover the Unreal Engine associated with a project and report its version and branch, or a discovery outcome, once per CLI telemetry session.
