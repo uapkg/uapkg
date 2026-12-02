@@ -1,0 +1,7 @@
+33f57cd40aabd11fd9ebc6e55ea4caa9c2ddc3392f33d76d1887317bce4cef54  uapkg-launcher-0.3.11-darwin-arm64.tar.gz
+4f3227d91896cf64ed5ba560ced561a4f86d0a05d702cebfe52b04ac0f263edf  uapkg-launcher-0.3.11-darwin-x64.tar.gz
+d6305a432c4e12a829a7e9ff6955b866f26bb70ccd763b215d1a98bd14448962  uapkg-launcher-0.3.11-linux-arm64.tar.gz
+58caafd90151b57c179ec24131f18992127a8f6edf5f0be7e3e88ab1364bf0a2  uapkg-launcher-0.3.11-linux-x64-musl.tar.gz
+ea6d5287bd879b23ed967a8353d3d4fa2ad76c429c6b1330fc3c7abe88a03ab0  uapkg-launcher-0.3.11-linux-x64.tar.gz
+b713a35c0fd4827cba16752750febe446508d5c05ecf65d3d9206435c05a896c  uapkg-launcher-0.3.11-win-arm64.tar.gz
+0459a786fbbacf8818e177ea018018facc2a3c51692936d7760a49b1bb901861  uapkg-launcher-0.3.11-win-x64.tar.gz
