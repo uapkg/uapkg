@@ -1,5 +1,17 @@
 # @uapkg/lifecycle
 
+## 1.9.1
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @uapkg/package-manifest-schema@1.9.1
+  - @uapkg/common@1.9.1
+  - @uapkg/config@1.9.1
+  - @uapkg/diagnostics@1.9.1
+  - @uapkg/installer@1.9.1
+  - @uapkg/integration@1.9.1
+
 ## 1.9.0
 
 ### Patch Changes

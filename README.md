@@ -45,6 +45,7 @@ see the [integration package](packages/uapkg-integration/README.md).
 installs the contents of the selected plugin folder. Omit `--subdirectory` for a plugin at the
 repository root. Omit `--branch` to follow the remote default branch, or use `--commit <full-sha>`
 to request an exact commit. Use your existing Git credentials for private repositories.
+Registry and Git dependencies both use `lockfileVersion: 1` in `uapkg.lock`.
 
 A plugin with a single root `.uplugin` descriptor can be installed without `uapkg.json`.
 Use `--name` to give a plain plugin a package name. Plugins with a manifest can also declare

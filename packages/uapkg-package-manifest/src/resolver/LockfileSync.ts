@@ -15,7 +15,7 @@ export class LockfileSync {
     }
 
     return {
-      lockfileVersion: [...graph.nodes.values()].some((node) => node.git !== undefined) ? 2 : 1,
+      lockfileVersion: 1,
       ...(previous?.lifecycleRuntimes ? { lifecycleRuntimes: previous.lifecycleRuntimes } : {}),
       packages: packages as Lockfile['packages'],
     };

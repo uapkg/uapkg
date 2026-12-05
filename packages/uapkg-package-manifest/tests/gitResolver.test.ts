@@ -4,7 +4,7 @@ import { LockfileSchema, ManifestSchema } from '@uapkg/package-manifest-schema';
 import { PackageRegistryManifestSchema } from '@uapkg/registry-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ConfigInstance } from '@uapkg/config';
@@ -72,7 +72,7 @@ describe('Git dependency resolution', () => {
     const resolver = new Resolver(fixture());
     const manifest = project({ widget: { git: url, branch: 'main', subdirectory: 'Plugins/Widget' } });
     const initial = graphLock(await resolver.resolve(manifest));
-    expect(initial.lockfileVersion).toBe(2);
+    expect(initial.lockfileVersion).toBe(1);
     expect(initial.packages[widget].git).toMatchObject({
       url,
       branch: 'main',
@@ -94,7 +94,7 @@ describe('Git dependency resolution', () => {
     expect(acquire).toHaveBeenCalledWith(expect.objectContaining({ branch: 'main', commit: undefined }), undefined);
   });
 
-  it('uses wire formats that old clients reject rather than silently treating Git as a registry source', async () => {
+  it('writes Git declarations without a registry version and locks the source in version 1', async () => {
     const manifest = project({ widget: { git: url } });
     const serialized = JSON.parse(new ManifestWriter().serialize(manifest));
     // The old declaration accepted a range string or an object with `version`.
@@ -103,9 +103,9 @@ describe('Git dependency resolution', () => {
       VersionRangeSchema.safeParse(serialized.dependencies.widget?.version).success;
     expect(oldDependencyAccepted).toBe(false);
     const lock = graphLock(await new Resolver(fixture()).resolve(manifest));
-    // Old clients support only lockfile version 1.
-    expect(lock.lockfileVersion).not.toBe(1);
-    expect(LockfileSchema.safeParse({ ...lock, lockfileVersion: 1 }).success).toBe(false);
+    expect(lock.lockfileVersion).toBe(1);
+    expect(lock.packages[widget].git).toMatchObject({ url, commit: first });
+    expect(LockfileSchema.safeParse({ ...lock, lockfileVersion: 2 }).success).toBe(false);
   });
 
   it('rejects conflicting sources but accepts an explicit compatible project Git override', async () => {
@@ -232,13 +232,20 @@ describe('Git dependency resolution', () => {
       if (!result.ok) throw new Error('resolution failed');
       expect(result.value.lockfile.packages[widget].registry).toBe('studio');
       expect(result.value.lockfile.packages[PackageNameSchema.parse('other')].registry).toBe('studio');
+      const savedLock = JSON.parse(await readFile(join(directory, 'uapkg.lock'), 'utf8'));
+      expect(savedLock.lockfileVersion).toBe(1);
+      expect(savedLock.packages.widget.git).toMatchObject({ url, commit: first });
       const frozen = await pm.installWithReport({ frozen: true });
       expect(frozen.ok, JSON.stringify(frozen.diagnostics)).toBe(true);
       expect((await pm.validateLockfileSync(result.value.lockfile)).ok).toBe(true);
       const ordinary = graphLock(
         await new Resolver(fixture()).resolve(project({ other: '*' }), { gitDefaultRegistry: 'studio' }),
       );
+      expect(result.value.lockfile.lockfileVersion).toBe(1);
+      expect(ordinary.lockfileVersion).toBe(1);
       expect(ordinary.packages[PackageNameSchema.parse('other')].registry).toBe('default');
+      await writeFile(join(directory, 'uapkg.lock'), JSON.stringify({ ...savedLock, lockfileVersion: 2 }));
+      expect((await pm.readLockfile()).ok).toBe(false);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

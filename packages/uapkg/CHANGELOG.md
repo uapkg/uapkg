@@ -1,5 +1,30 @@
 # uapkg
 
+## 1.9.1
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @uapkg/package-manifest-schema@1.9.1
+  - @uapkg/package-manifest@1.9.1
+  - @uapkg/client@1.9.1
+  - @uapkg/common@1.9.1
+  - @uapkg/common-schema@1.9.1
+  - @uapkg/config@1.9.1
+  - @uapkg/diagnostics@1.9.1
+  - @uapkg/diagnostics-format@1.9.1
+  - @uapkg/engine-discovery@1.9.1
+  - @uapkg/installer@1.9.1
+  - @uapkg/integration@1.9.1
+  - @uapkg/lifecycle@1.9.1
+  - @uapkg/log@1.9.1
+  - @uapkg/node-version-manager@1.9.1
+  - @uapkg/pack@1.9.1
+  - @uapkg/package-claims@1.9.1
+  - @uapkg/registry-core@1.9.1
+  - @uapkg/registry-schema@1.9.1
+  - @uapkg/session@1.9.1
+
 ## 1.9.0
 
 ### Minor Changes

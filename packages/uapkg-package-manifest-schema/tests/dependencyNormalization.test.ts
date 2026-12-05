@@ -46,12 +46,47 @@ describe('LockfileSchema version dispatch', () => {
     gitTree: 'b'.repeat(40),
   };
 
-  it('accepts the supported lockfile version', () => {
-    expect(LockfileSchema.safeParse({ lockfileVersion: 1, packages: { foo: entry } }).success).toBe(true);
+  it('preserves registry and Git entries and lifecycle pins in the one supported format', () => {
+    const lock = {
+      lockfileVersion: 1,
+      packages: {
+        foo: entry,
+        widget: {
+          ...entry,
+          git: {
+            url: 'https://example.test/widget.git',
+            branch: 'main',
+            subdirectory: 'Plugins/Widget',
+            commit: 'c'.repeat(40),
+            plain: true,
+            descriptor: 'Widget',
+            path: 'Plugins/Widget',
+          },
+          dependencies: { foo: '1.0.0' },
+        },
+        pinned: {
+          ...entry,
+          git: { url: 'https://example.test/pinned.git', requestedCommit: 'd'.repeat(40), commit: 'd'.repeat(40) },
+        },
+      },
+      lifecycleRuntimes: { node: { '22': '22.9.0' } },
+    };
+    expect(LockfileSchema.parse(JSON.parse(JSON.stringify(lock)))).toEqual(lock);
+    expect(LockfileSchema.safeParse({ ...lock, lockfileVersion: 2 }).success).toBe(false);
   });
 
-  it.each([0, 3, 99])('fails closed for unsupported version %s', (version) => {
+  it.each([0, 2, 3, 99])('fails closed for unsupported version %s', (version) => {
     expect(LockfileSchema.safeParse({ lockfileVersion: version, packages: {} }).success).toBe(false);
+  });
+
+  it('keeps strict Git field and reference validation in version 1', () => {
+    const git = { url: 'https://example.test/widget.git', commit: 'c'.repeat(40) };
+    const accepts = (source: unknown) =>
+      LockfileSchema.safeParse({ lockfileVersion: 1, packages: { widget: { ...entry, git: source } } }).success;
+    expect(accepts({ ...git, unsupported: true })).toBe(false);
+    expect(accepts({ ...git, commit: 'not-a-commit' })).toBe(false);
+    expect(accepts({ ...git, branch: 'main', requestedCommit: 'd'.repeat(40) })).toBe(false);
+    expect(accepts({ ...git, subdirectory: '../outside' })).toBe(false);
   });
 });
 
