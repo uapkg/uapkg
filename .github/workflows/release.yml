@@ -114,14 +114,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/uapkg-cli-pack"
           vp -C packages/uapkg pm pack --pack-destination "$RUNNER_TEMP/uapkg-cli-pack"
           vp exec node tools/release/verifyReleaseNotices.ts npm "$RUNNER_TEMP"/uapkg-cli-pack/uapkg-cli-*.tgz
-      - name: Check whether this run will publish the CLI version
-        id: npm-cli
-        env:
-          VERSION: ${{ inputs.version }}
-        shell: bash
-        run: |
-          exists=$(npm view @uapkg/cli versions --json | jq --arg version "$VERSION" 'index($version) != null')
-          echo "exists=$exists" >> "$GITHUB_OUTPUT"
       - name: Publish npm packages independently of native assets
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -138,16 +130,26 @@ jobs:
           fi
           vp run release
       - name: Verify the published CLI tarball's integrity and SBOM
-        if: steps.npm-cli.outputs.exists == 'false'
         env:
           PACKAGE: '@uapkg/cli@${{ inputs.version }}'
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/uapkg-cli-published"
-          packed=$(npm pack "$PACKAGE" --ignore-scripts --json --pack-destination "$RUNNER_TEMP/uapkg-cli-published")
-          expected=$(npm view "$PACKAGE" dist.integrity)
+          destination=$(mktemp -d "$RUNNER_TEMP/uapkg-cli-published.XXXXXX")
+          trap 'rm -rf "$destination"' EXIT
+          for attempt in {1..31}; do
+            if expected=$(npm view "$PACKAGE" dist.integrity --json --prefer-online --fetch-retries=0 --fetch-timeout=10000 | jq -er 'select(type == "string" and startswith("sha512-"))') &&
+               packed=$(npm pack "$PACKAGE" --ignore-scripts --json --prefer-online --fetch-retries=0 --fetch-timeout=10000 --pack-destination "$destination"); then
+              break
+            fi
+            if [ "$attempt" -eq 31 ]; then
+              echo "The published CLI package or its integrity metadata remained unavailable after 31 attempts." >&2
+              exit 1
+            fi
+            echo "Published CLI package is not available yet; retrying ($attempt/31)."
+            sleep 20
+          done
           test "$(jq -er '.[0].integrity' <<< "$packed")" = "$expected"
-          vp exec node tools/release/verifyReleaseNotices.ts npm "$RUNNER_TEMP"/uapkg-cli-published/uapkg-cli-*.tgz
+          vp exec node tools/release/verifyReleaseNotices.ts npm "$destination"/uapkg-cli-*.tgz
 
   publish:
     needs: [preflight, cli, launcher]
