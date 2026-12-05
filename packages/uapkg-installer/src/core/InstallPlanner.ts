@@ -5,10 +5,11 @@ import { normalizeUrl } from '@uapkg/common';
 import { officialRegistryUrl } from '@uapkg/config';
 import type { AssetHash, InstallPath, PackageName, PackageVersion, RegistryName } from '@uapkg/common-schema';
 import { DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
-import type { Lockfile } from '@uapkg/package-manifest-schema';
+import type { Lockfile, LockDependency } from '@uapkg/package-manifest-schema';
 import { getRegistryRepoPath, type RegistryCore } from '@uapkg/registry-core';
 import { type RegistryMeta, RegistryMetaSchema, type RegistryType, type RegistryVersion } from '@uapkg/registry-schema';
 import type { InstallAction, InstallPlan, InstallSummary } from '#installer/contracts/InstallerTypes.ts';
+import type { InstalledLocation } from '#installer/core/VerifiedReleaseStore.ts';
 import type { DiskStateEntry } from '#installer/core/DiskStateInspector.ts';
 
 /**
@@ -37,20 +38,39 @@ export class InstallPlanner {
     currentLockfile: Lockfile,
     previousLockfile: Lockfile | null,
     diskState: ReadonlyMap<PackageName, DiskStateEntry>,
-    orphanedActivations: ReadonlyMap<PackageName, PackageVersion> = new Map(),
+    orphanedActivations: ReadonlyMap<PackageName, InstalledLocation> = new Map(),
   ): Promise<Result<InstallPlan>> {
     const bag = new DiagnosticBag();
     const actions: InstallAction[] = [];
     let totalBytes = 0;
 
-    const current = currentLockfile.packages as Record<string, LockEntry>;
-    const previous = previousLockfile?.packages as Record<string, LockEntry> | undefined;
+    const current = currentLockfile.packages as Record<string, LockDependency>;
+    const previous = previousLockfile?.packages as Record<string, LockDependency> | undefined;
 
     for (const [rawName, locked] of Object.entries(current)) {
       const name = rawName as PackageName;
       const state = diskState.get(name);
       const defaultPath = `Plugins/${name}` as unknown as InstallPath;
       const path = state?.path ?? defaultPath;
+
+      if (locked.git) {
+        actions.push({
+          type:
+            state?.installedName === name && state.installedVersion === locked.version
+              ? 'unchanged'
+              : state?.exists
+                ? 'update'
+                : 'add',
+          packageName: name,
+          path,
+          git: locked.git,
+          registry: locked.registry,
+          currentVersion: state?.installedVersion,
+          targetVersion: locked.version,
+          integrity: locked.integrity,
+        });
+        continue;
+      }
 
       if (!state?.exists || !state.hasManifest || state.installedName !== name) {
         const meta = await this.fetchAssetMeta(locked, name);
@@ -109,14 +129,18 @@ export class InstallPlanner {
     // Removals (in previous but not in current)
     const removals = new Map(orphanedActivations);
     for (const [name, entry] of Object.entries(previous ?? {})) {
-      if (!Object.hasOwn(current, name)) removals.set(name as PackageName, entry.version);
+      if (!Object.hasOwn(current, name) && !removals.has(name as PackageName))
+        removals.set(name as PackageName, {
+          version: entry.version,
+          path: entry.git?.path ?? (`Plugins/${name}` as InstallPath),
+        });
     }
-    for (const [name, version] of removals) {
+    for (const [name, { version, path }] of removals) {
       if (Object.hasOwn(current, name)) continue;
       actions.push({
         type: 'remove',
         packageName: name,
-        path: `Plugins/${name}` as InstallPath,
+        path,
         currentVersion: version,
       });
     }

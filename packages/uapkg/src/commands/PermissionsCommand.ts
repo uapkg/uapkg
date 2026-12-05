@@ -1,4 +1,5 @@
 import { LifecyclePolicyResolver } from '@uapkg/config';
+import { ok } from '@uapkg/diagnostics';
 import { PackageNameSchema } from '@uapkg/common-schema';
 import { CapabilitySchema, ReleasePermissionSchema, type ReleasePermission } from '@uapkg/package-manifest-schema';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
@@ -29,7 +30,13 @@ export class PermissionsCommand {
         return 0;
       }
       const name = PackageNameSchema.parse(options.packageName);
-      const selection = await resolvePackageRegistry(this.root, manifest, name, options.registry);
+      const currentlyLocked = await this.root.packageManifest.readLockfileOptional();
+      if (!currentlyLocked.ok) throw new Error(currentlyLocked.diagnostics.map((d) => d.message).join('\n'));
+      const gitRelease = currentlyLocked.value?.packages[name];
+      const selection =
+        gitRelease?.git && options.registry === undefined
+          ? ok(gitRelease.registry)
+          : await resolvePackageRegistry(this.root, manifest, name, options.registry);
       this.root.diagnostics.reportAll(selection.diagnostics);
       if (!selection.ok) return 1;
       const registry = selection.value;
@@ -50,6 +57,7 @@ export class PermissionsCommand {
         }
         const release = await this.root.installer.getVerifiedRelease(lock.value, this.root.cwd, name);
         if (options.action === 'approve') {
+          if (release.git?.plain) throw new Error('A plain Unreal plugin has no uapkg lifecycle entries to approve.');
           await this.root.installer.withVerifiedSnapshot(release, async (source) => {
             const { entries, selector } = await readReleaseEntries(source);
             if (!entries[options.capability])

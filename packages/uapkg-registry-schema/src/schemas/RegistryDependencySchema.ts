@@ -1,4 +1,12 @@
-import { RegistryNameSchema, VersionRangeSchema } from '@uapkg/common-schema';
+import {
+  GitBranchSchema,
+  GitCommitSchema,
+  GitSubdirectorySchema,
+  GitUrlSchema,
+  InstallPathSchema,
+  RegistryNameSchema,
+  VersionRangeSchema,
+} from '@uapkg/common-schema';
 import { z } from 'zod';
 
 /**
@@ -16,14 +24,30 @@ export const RegistryDependencyLongSchema = z
 
 export const RegistryDependencyShortSchema = VersionRangeSchema;
 
+export const RegistryGitDependencySchema = z
+  .object({
+    git: GitUrlSchema,
+    version: z.literal('*').optional(),
+    branch: GitBranchSchema.optional(),
+    commit: GitCommitSchema.optional(),
+    subdirectory: GitSubdirectorySchema.optional(),
+  })
+  .strict()
+  .refine((value) => !(value.branch && value.commit), 'Specify a branch or commit, not both.');
+
 export const RegistryDependencyDeclarationSchema = z.union([
   RegistryDependencyShortSchema,
+  RegistryGitDependencySchema,
   RegistryDependencyLongSchema,
 ]);
 
 export interface RegistryDependency {
   readonly version: z.infer<typeof VersionRangeSchema>;
   readonly registry?: z.infer<typeof RegistryNameSchema>;
+  readonly git?: z.infer<typeof GitUrlSchema>;
+  readonly branch?: string;
+  readonly commit?: string;
+  readonly subdirectory?: z.infer<typeof InstallPathSchema>;
 }
 
 export type RegistryDependencyDeclaration = z.infer<typeof RegistryDependencyDeclarationSchema>;
@@ -39,13 +63,30 @@ export function normalizeRegistryDependencyDeclaration(
     return { version: input };
   }
 
+  if ('git' in input && input.git !== undefined)
+    return {
+      version: VersionRangeSchema.parse('*'),
+      git: input.git,
+      ...(input.branch !== undefined ? { branch: input.branch } : {}),
+      ...(input.commit !== undefined ? { commit: input.commit } : {}),
+      ...(input.subdirectory !== undefined ? { subdirectory: input.subdirectory } : {}),
+    };
+
+  const registryInput = input as RegistryDependency;
   return {
-    version: input.version,
-    registry: input.registry,
+    version: registryInput.version,
+    registry: registryInput.registry,
   };
 }
 
 export function toRegistryDependencyDeclaration(input: RegistryDependency): RegistryDependencyDeclaration {
+  if (input.git !== undefined)
+    return {
+      git: input.git,
+      ...(input.branch !== undefined ? { branch: input.branch } : {}),
+      ...(input.commit !== undefined ? { commit: input.commit } : {}),
+      ...(input.subdirectory !== undefined ? { subdirectory: input.subdirectory } : {}),
+    };
   if (!input.registry) return input.version;
   return {
     version: input.version,

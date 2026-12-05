@@ -1,5 +1,5 @@
 import { lstat, realpath } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { join, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { InstallPath } from '@uapkg/common-schema';
 
 function outside(root: string, target: string): boolean {
@@ -12,6 +12,21 @@ export async function workspaceInstallPath(workspace: string, installPath: Insta
   const root = resolve(workspace);
   const target = resolve(root, installPath);
   if (target === root || outside(root, target)) throw new Error('Install path is outside the workspace: ' + target);
+  if (
+    relative(root, target)
+      .split(sep)
+      .some((part) => ['.git', '.uapkg'].includes(part.toLowerCase()))
+  )
+    throw new Error('Reserved plugin installation path: ' + target);
+  for (let ancestor = dirname(target); ancestor !== root; ancestor = dirname(ancestor)) {
+    try {
+      if ((await lstat(ancestor)).isSymbolicLink()) throw new Error('Install parent is a symbolic link: ' + ancestor);
+      await lstat(join(ancestor, '.git'));
+      throw new Error('Protected Git checkout: ' + ancestor);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
   const physicalRoot = await realpath(root);
   let parent = dirname(target);
   while (true) {

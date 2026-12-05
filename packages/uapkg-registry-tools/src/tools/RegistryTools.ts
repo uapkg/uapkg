@@ -299,5 +299,6 @@ function resolvePolicy(policy: RegistryToolsOptions['policy']): ResolvedRegistry
     requireExistingDependencies: policy?.requireExistingDependencies ?? true,
     requireReachableDependencyRanges: policy?.requireReachableDependencyRanges ?? true,
     requireSortedVersions: policy?.requireSortedVersions ?? true,
+    allowGitDependencies: policy?.allowGitDependencies ?? true,
   };
 }

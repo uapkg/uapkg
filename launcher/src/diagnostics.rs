@@ -44,7 +44,7 @@ pub fn requested(args: &[OsString]) -> bool {
             continue;
         }
         match arg.to_str() {
-            Some("--registry" | "--config") => value = true,
+            Some(text) if crate::routing::cli_option_takes_value(text) => value = true,
             Some("--debug-info" | "--debug-info=true") => requested = true,
             Some("--debug-info=false" | "--no-debug-info") => requested = false,
             Some("--help" | "-h" | "--help=true" | "--version" | "--version=true") => {

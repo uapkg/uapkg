@@ -1,4 +1,5 @@
 import type { AssetHash, InstallPath, PackageName, PackageVersion, RegistryName } from '@uapkg/common-schema';
+import type { LockDependency } from '@uapkg/package-manifest-schema';
 import type { RegistryVersion } from '@uapkg/registry-schema';
 
 /**
@@ -28,6 +29,7 @@ export type InstallPackageObservation = ObservedPackage &
  */
 export interface InstallAction {
   readonly type: InstallActionType;
+  readonly git?: LockDependency['git'];
   readonly packageName: PackageName;
   readonly path: InstallPath;
   /** Target version (for add / update / unchanged). */
@@ -84,6 +86,7 @@ export interface PackageInstallOutcome {
 export interface VerifiedRelease {
   /** Unique to this physical activation; grants remain bound to registry and release identity. */
   readonly activationId: string;
+  readonly git?: LockDependency['git'];
   readonly packageName: string;
   readonly registry: string;
   readonly registryId: string;

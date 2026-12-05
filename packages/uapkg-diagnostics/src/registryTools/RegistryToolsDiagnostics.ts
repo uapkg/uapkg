@@ -167,6 +167,7 @@ export type RegistryToolsUnknownKeyDiagnostic = DiagnosticBase<
 
 /** Union of all registry-tools diagnostics. */
 export type RegistryToolsDiagnostic =
+  | DiagnosticBase<'REGISTRY_TOOLS_GIT_DEPENDENCY_DENIED', { packageName: string; dependency: string; bucket: string }>
   | RegistryToolsPathMismatchDiagnostic
   | RegistryToolsPackageSourceMismatchDiagnostic
   | RegistryToolsVersionExistsDiagnostic

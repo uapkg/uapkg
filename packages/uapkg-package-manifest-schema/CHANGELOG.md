@@ -1,5 +1,13 @@
 # @uapkg/package-manifest-schema
 
+## 1.9.0
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @uapkg/common-schema@1.9.0
+  - @uapkg/diagnostics@1.9.0
+
 ## 1.8.3
 
 ### Patch Changes

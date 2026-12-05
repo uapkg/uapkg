@@ -47,7 +47,9 @@ export class WhyCommand implements Command {
       process.stdout.write(`${target} (declared at root)\n`);
     }
     for (const p of paths) {
-      const rendered = p.path.map((e) => `${e.name}@${e.version}`).join(' → ');
+      const rendered = p.path
+        .map((e) => `${e.name}@${e.git?.plain ? e.git.commit.slice(0, 12) : e.version}`)
+        .join(' → ');
       process.stdout.write(`  ${rendered}\n`);
     }
     return 0;

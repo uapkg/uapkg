@@ -53,6 +53,10 @@ export interface InitCommandLine extends BaseCommandLine {
 }
 
 export interface AddCommandLine extends BaseCommandLine {
+  branch?: string;
+  commit?: string;
+  subdirectory?: string;
+  name?: string;
   ignoreScripts?: boolean;
   command: 'add';
   source: string;
@@ -243,6 +247,10 @@ export interface CommonCommandLineOptions {
 }
 
 export interface AddCommandLineOptions extends CommonCommandLineOptions {
+  branch?: string;
+  commit?: string;
+  subdirectory?: string;
+  name?: string;
   ignoreScripts?: boolean;
   force?: boolean;
   pin?: boolean;
@@ -368,6 +376,10 @@ export class UAPKGCommandLineFactory {
       ...(options.ignoreScripts ? { ignoreScripts: true } : {}),
       cwd: this.resolveCwd(options.cwd),
       source,
+      ...(options.branch !== undefined ? { branch: options.branch } : {}),
+      ...(options.commit !== undefined ? { commit: options.commit } : {}),
+      ...(options.subdirectory !== undefined ? { subdirectory: options.subdirectory } : {}),
+      ...(options.name !== undefined ? { name: options.name } : {}),
       force: options.force === true,
       pin: options.pin === true,
       dev: options.dev === true,

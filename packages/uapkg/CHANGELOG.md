@@ -1,5 +1,34 @@
 # uapkg
 
+## 1.9.0
+
+### Minor Changes
+
+- Install Unreal plugins from Git URLs, branches, and monorepo folders. Pin Git revisions in the lockfile, support plain Unreal plugins, and protect local edits during updates and removal. Add Git dependency declarations to the publishing and registry contracts.
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @uapkg/client@1.9.0
+  - @uapkg/common@1.9.0
+  - @uapkg/common-schema@1.9.0
+  - @uapkg/config@1.9.0
+  - @uapkg/diagnostics@1.9.0
+  - @uapkg/diagnostics-format@1.9.0
+  - @uapkg/engine-discovery@1.9.0
+  - @uapkg/installer@1.9.0
+  - @uapkg/integration@1.9.0
+  - @uapkg/lifecycle@1.9.0
+  - @uapkg/log@1.9.0
+  - @uapkg/node-version-manager@1.9.0
+  - @uapkg/pack@1.9.0
+  - @uapkg/package-claims@1.9.0
+  - @uapkg/package-manifest@1.9.0
+  - @uapkg/package-manifest-schema@1.9.0
+  - @uapkg/registry-core@1.9.0
+  - @uapkg/registry-schema@1.9.0
+  - @uapkg/session@1.9.0
+
 ## 1.8.3
 
 ### Patch Changes

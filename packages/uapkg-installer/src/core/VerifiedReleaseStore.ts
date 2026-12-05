@@ -1,10 +1,31 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import {
+  cp,
+  copyFile,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { resolveActiveUapkgProfileRoot } from '@uapkg/common';
-import { PackageNameSchema, PackageVersionSchema, type PackageName, type PackageVersion } from '@uapkg/common-schema';
+import {
+  InstallPathSchema,
+  PackageNameSchema,
+  PackageVersionSchema,
+  type PackageName,
+  type PackageVersion,
+  type InstallPath,
+} from '@uapkg/common-schema';
+import { acquireGitSource, gitSnapshotIntegrity } from '@uapkg/package-manifest';
+import { packageFiles, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
 import type { LockDependency } from '@uapkg/package-manifest-schema';
 import { extract } from 'tar';
 import type { VerifiedRelease } from '#installer/contracts/InstallerTypes.ts';
@@ -32,10 +53,15 @@ async function physicalLocation(workspace: string, target: string): Promise<stri
 }
 
 /** Package code never needs to read or write a receipt. All paths are derived from the current resolution. */
+export interface InstalledLocation {
+  version: PackageVersion;
+  path: InstallPath;
+}
+
 export class VerifiedReleaseStore {
   /** Receipts survive the lockfile changing before a failed or deferred removal can finish. */
-  async orphaned(workspace: string, lockedNames: readonly string[]): Promise<Map<PackageName, PackageVersion>> {
-    const installed = new Map<PackageName, PackageVersion>();
+  async orphaned(workspace: string, lockedNames: readonly string[]): Promise<Map<PackageName, InstalledLocation>> {
+    const installed = new Map<PackageName, InstalledLocation>();
     const dir = join(workspace, '.uapkg', 'state', 'installed');
     const current = new Set(lockedNames.map((name) => basename(receiptPath(workspace, name))));
     let files;
@@ -53,7 +79,10 @@ export class VerifiedReleaseStore {
       const version = PackageVersionSchema.parse(saved.version);
       if (basename(receiptPath(workspace, name)) !== file.name)
         throw new Error('Invalid installed receipt for ' + name);
-      installed.set(name, version);
+      if (typeof saved.installedPath !== 'string' || !isAbsolute(saved.installedPath))
+        throw new Error('Invalid receipt destination for ' + name);
+      const path = InstallPathSchema.parse(relative(resolve(workspace), saved.installedPath).split(sep).join('/'));
+      installed.set(name, { version, path });
     }
     return installed;
   }
@@ -81,14 +110,19 @@ export class VerifiedReleaseStore {
     workspace: string,
     name: string,
     item: LockDependency,
-    registryId: string,
+    registryId: string | undefined,
     installPath: string,
   ): VerifiedRelease {
-    if (!/^sha256:[a-f0-9]{64}$/.test(item.integrity) || !/^[a-f0-9]{64}$/.test(registryId)) {
+    if (item.git)
+      registryId = createHash('sha256')
+        .update(JSON.stringify(['git', item.git.url, item.git.subdirectory ?? '', item.git.commit]))
+        .digest('hex');
+    if (!/^sha256:[a-f0-9]{64}$/.test(item.integrity) || !registryId || !/^[a-f0-9]{64}$/.test(registryId)) {
       throw new Error('Invalid source identity or archive integrity for ' + name);
     }
     return {
       activationId: randomUUID(),
+      ...(item.git ? { git: item.git } : {}),
       packageName: name,
       registry: item.registry,
       registryId,
@@ -118,7 +152,9 @@ export class VerifiedReleaseStore {
         saved.physicalLocation === (await physicalLocation(workspace, release.installedPath)) &&
         typeof saved.activationId === 'string' &&
         /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(saved.activationId) &&
-        (await digest(release.archivePath)) === release.integrity
+        (release.git
+          ? await this.gitSource(release).then(() => true)
+          : (await digest(release.archivePath)) === release.integrity)
       )
         return { ...release, activationId: saved.activationId };
     } catch {
@@ -137,13 +173,70 @@ export class VerifiedReleaseStore {
     }
   }
 
-  async record(workspace: string, release: VerifiedRelease): Promise<void> {
+  async ownedFiles(workspace: string, name: string, installPath: string): Promise<OwnedFiles> {
+    const target = resolve(workspace, installPath);
+    let saved;
+    try {
+      saved = JSON.parse(await readFile(receiptPath(workspace, name), 'utf8'));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      // An unowned Unreal plugin may contain another developer's work.
+      const entries = await readdir(target).catch((e: NodeJS.ErrnoException) => {
+        if (e.code === 'ENOENT') return [];
+        throw e;
+      });
+      if (entries.some((path) => path.toLowerCase().endsWith('.uplugin') || path === 'uapkg.json'))
+        throw new Error('Existing plugin at ' + target + ' has no installation receipt. Move it before installing.');
+      return Object.create(null);
+    }
+    if (
+      saved.installedPath !== target &&
+      (await lstat(saved.installedPath).then(
+        () => true,
+        (err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? false : Promise.reject(err)),
+      ))
+    )
+      throw new Error(
+        'Remove the existing installation at ' + saved.installedPath + ' before changing its destination',
+      );
+    const exists = await lstat(target).then(
+      () => true,
+      (err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? false : Promise.reject(err)),
+    );
+    if (!exists) return Object.create(null);
+    if (
+      saved.packageName !== name ||
+      saved.installedPath !== target ||
+      saved.physicalLocation !== (await physicalLocation(workspace, target))
+    )
+      throw new Error('The installed plugin directory has been replaced: ' + target);
+    if (saved.files && typeof saved.files === 'object' && !Array.isArray(saved.files)) return saved.files;
+    if (!/^sha256:[0-9a-f]{64}$/.test(saved.integrity) || saved.git)
+      throw new Error('Missing installed file inventory for ' + name);
+    const archivePath = join(
+      resolveActiveUapkgProfileRoot(),
+      'cache',
+      'verified-packages',
+      saved.integrity.slice(7) + '.tgz',
+    );
+    return this.withSnapshot({ ...saved, archivePath }, packageFiles);
+  }
+
+  private gitSource(release: VerifiedRelease) {
+    const git = release.git!;
+    return acquireGitSource(
+      { url: git.url, commit: git.commit, subdirectory: git.subdirectory },
+      { expectedIntegrity: release.integrity },
+    );
+  }
+
+  async record(workspace: string, release: VerifiedRelease, files: OwnedFiles): Promise<void> {
     const path = receiptPath(workspace, release.packageName);
     const tmp = path + '.' + randomUUID();
     await mkdir(dirname(path), { recursive: true });
     try {
       const physical = await physicalLocation(workspace, release.installedPath);
-      await writeFile(tmp, JSON.stringify({ ...release, physicalLocation: physical }), { mode: 0o600 });
+      await writeFile(tmp, JSON.stringify({ ...release, files, physicalLocation: physical }), { mode: 0o600 });
       await rename(tmp, path);
     } finally {
       await rm(tmp, { force: true });
@@ -158,6 +251,14 @@ export class VerifiedReleaseStore {
   async withSnapshot<T>(release: VerifiedRelease, use: (root: string) => Promise<T>): Promise<T> {
     const temp = await mkdtemp(join(tmpdir(), 'uapkg-verified-'));
     try {
+      if (release.git) {
+        const snapshot = await this.gitSource(release);
+        const root = join(temp, 'package');
+        await cp(snapshot.snapshotDir, root, { recursive: true });
+        if ((await gitSnapshotIntegrity(root)) !== release.integrity)
+          throw new Error('Git snapshot changed for ' + release.packageName);
+        return await use(root);
+      }
       const archive = join(temp, 'release.tgz');
       await copyFile(release.archivePath, archive);
       if ((await digest(archive)) !== release.integrity)

@@ -39,6 +39,22 @@ For example, `uapkg permissions approve mesh --capability integration` approves 
 integration from `default`. Repeat the original install command to apply it. For authoring,
 see the [integration package](packages/uapkg-integration/README.md).
 
+### Install from Git
+
+`uapkg add https://github.com/example/game-tools.git --subdirectory Plugins/Mesh --branch ue5`
+installs the contents of the selected plugin folder. Omit `--subdirectory` for a plugin at the
+repository root. Omit `--branch` to follow the remote default branch, or use `--commit <full-sha>`
+to request an exact commit. Use your existing Git credentials for private repositories.
+
+A plugin with a single root `.uplugin` descriptor can be installed without `uapkg.json`.
+Use `--name` to give a plain plugin a package name. Plugins with a manifest can also declare
+dependencies and request lifecycle permissions. Plugin lifecycle hooks and integrations require approval for
+the specific locked revision.
+
+Commit `uapkg.json` and `uapkg.lock` so teammates install the same commit. Run
+`uapkg update mesh` to advance a branch. The plugin is installed as ordinary files. Updates
+preserve generated files and stop if they would overwrite a local edit.
+
 ## Prerequisites
 
 - [Git](https://git-scm.com/)

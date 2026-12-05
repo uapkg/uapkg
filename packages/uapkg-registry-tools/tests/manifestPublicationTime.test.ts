@@ -39,3 +39,38 @@ it('rejects an undated registry write before overwriting a valid package file', 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it('round-trips a Git dependency without leaking normalized wildcard metadata', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'uapkg-registry-git-'));
+  try {
+    const store = new ManifestStore(new RegistryRepoPaths(directory), getRegistryToolsAggregator());
+    const manifest = PackageRegistryManifestSchema.parse({
+      name: 'mesh',
+      packageSource: { type: 'git', url: 'https://example.test/mesh' },
+      versions: {
+        '1.0.0': {
+          meta: { publishedAt: 42 },
+          dependencies: {
+            widget: { git: 'https://example.test/widget.git', branch: 'main', subdirectory: 'Plugins/Widget' },
+          },
+          releaseFiles: {
+            package: {
+              url: 'https://example.test/mesh.tgz',
+              integrity: { hash: `sha256:${'a'.repeat(64)}`, size: 10 },
+            },
+          },
+        },
+      },
+    });
+    expect((await store.write(manifest)).ok).toBe(true);
+    const saved = JSON.parse(await readFile(store.resolveManifestPath(manifest.name), 'utf8'));
+    expect(saved.versions['1.0.0'].dependencies.widget).toEqual({
+      git: 'https://example.test/widget.git',
+      branch: 'main',
+      subdirectory: 'Plugins/Widget',
+    });
+    expect((await store.read(manifest.name)).ok).toBe(true);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

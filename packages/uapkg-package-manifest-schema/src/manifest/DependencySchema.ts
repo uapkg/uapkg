@@ -3,6 +3,10 @@ import {
   InstallPathSchema,
   type RegistryName,
   RegistryNameSchema,
+  GitUrlSchema,
+  GitBranchSchema,
+  GitCommitSchema,
+  GitSubdirectorySchema,
   VersionRangeSchema,
 } from '@uapkg/common-schema';
 import { z } from 'zod';
@@ -20,15 +24,29 @@ import { z } from 'zod';
  *                a warning (`SAFETY_PATH_NOT_PROJECT_MANIFEST`) is emitted by
  *                the installer and the default path (`Plugins/<name>`) is used.
  */
-export const DependencyLongSchema = z.object({
-  version: VersionRangeSchema,
-  registry: RegistryNameSchema.optional(),
-  path: InstallPathSchema.optional(),
-});
+export const DependencyLongSchema = z
+  .looseObject({
+    version: VersionRangeSchema,
+    registry: RegistryNameSchema.optional(),
+    path: InstallPathSchema.optional(),
+  })
+  .refine((value) => !Object.hasOwn(value, 'git'), 'Git declarations cannot be combined with registry version fields.');
 
 export const DependencyShortSchema = VersionRangeSchema;
 
-export const DependencyDeclarationSchema = z.union([DependencyShortSchema, DependencyLongSchema]);
+/** Git source declarations have no implicit semver requirement. */
+export const GitDependencySchema = z
+  .object({
+    git: GitUrlSchema,
+    branch: GitBranchSchema.optional(),
+    commit: GitCommitSchema.optional(),
+    subdirectory: GitSubdirectorySchema.optional(),
+    path: InstallPathSchema.optional(),
+  })
+  .strict()
+  .refine((value) => !(value.branch && value.commit), 'Specify a branch or commit, not both.');
+
+export const DependencyDeclarationSchema = z.union([DependencyShortSchema, GitDependencySchema, DependencyLongSchema]);
 
 export type DependencyDeclaration = z.infer<typeof DependencyDeclarationSchema>;
 
@@ -37,6 +55,10 @@ export interface Dependency {
   /** Absent means inherited/default; only explicit non-default aliases persist. */
   readonly registry?: RegistryName;
   readonly path?: z.infer<typeof InstallPathSchema>;
+  readonly git?: z.infer<typeof GitUrlSchema>;
+  readonly branch?: string;
+  readonly commit?: string;
+  readonly subdirectory?: z.infer<typeof InstallPathSchema>;
 }
 
 export const DependencySchema = DependencyDeclarationSchema.transform((input) => normalizeDependencyDeclaration(input));
@@ -52,9 +74,22 @@ export function normalizeDependencyDeclaration(input: DependencyDeclaration | De
     };
   }
 
-  const registry = input.registry === DEFAULT_REGISTRY_ALIAS ? undefined : input.registry;
+  if ('git' in input && input.git !== undefined) {
+    const source = input as Dependency;
+    return {
+      version: VersionRangeSchema.parse('*'),
+      git: source.git,
+      ...(source.branch !== undefined ? { branch: source.branch } : {}),
+      ...(source.commit !== undefined ? { commit: source.commit } : {}),
+      ...(source.subdirectory !== undefined ? { subdirectory: source.subdirectory } : {}),
+      ...(source.path !== undefined ? { path: source.path } : {}),
+    };
+  }
+
+  const registryInput = input as Dependency;
+  const registry = registryInput.registry === DEFAULT_REGISTRY_ALIAS ? undefined : registryInput.registry;
   return {
-    version: input.version,
+    version: registryInput.version,
     ...(registry !== undefined ? { registry } : {}),
     ...(input.path !== undefined ? { path: input.path } : {}),
   };
@@ -66,6 +101,16 @@ export function normalizeDependencyDeclaration(input: DependencyDeclaration | De
  */
 export function toDependencyDeclaration(input: Dependency): DependencyDeclaration {
   const normalized = normalizeDependencyDeclaration(input);
+
+  if (normalized.git !== undefined) {
+    return {
+      git: normalized.git,
+      ...(normalized.branch !== undefined ? { branch: normalized.branch } : {}),
+      ...(normalized.commit !== undefined ? { commit: normalized.commit } : {}),
+      ...(normalized.subdirectory !== undefined ? { subdirectory: normalized.subdirectory } : {}),
+      ...(normalized.path !== undefined ? { path: normalized.path } : {}),
+    };
+  }
 
   if (normalized.registry === undefined && normalized.path === undefined) {
     return normalized.version;

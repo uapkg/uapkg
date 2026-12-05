@@ -96,6 +96,10 @@ export type RegistryNameCollisionDiagnostic = DiagnosticBase<
 
 /** Union of all resolver diagnostics. */
 export type ResolverDiagnostic =
+  | DiagnosticBase<'GIT_LOCK_MISMATCH', { packageName: string }>
+  | DiagnosticBase<'GIT_PACKAGE_NAME_MISMATCH', { packageName: string }>
+  | DiagnosticBase<'GIT_SOURCE_FAILED', { packageName: string }>
+  | DiagnosticBase<'SOURCE_COLLISION', { packageName: string; sources: string[] }>
   | VersionConflictDiagnostic
   | CircularDepDiagnostic
   | PackageNotFoundDiagnostic

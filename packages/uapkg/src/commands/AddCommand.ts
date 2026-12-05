@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import { parsePackageSpec } from '@uapkg/common';
-import { DEFAULT_REGISTRY_ALIAS, VersionRangeSchema } from '@uapkg/common-schema';
-import type { Diagnostic } from '@uapkg/diagnostics';
-import { DependencyMutator } from '@uapkg/package-manifest';
+import { DEFAULT_REGISTRY_ALIAS, PackageNameSchema, VersionRangeSchema } from '@uapkg/common-schema';
+import { createInvalidPackageSpecDiagnostic, type Diagnostic } from '@uapkg/diagnostics';
+import { acquireGitSource, DependencyMutator } from '@uapkg/package-manifest';
 import { exactDeclaredVersion } from '@uapkg/registry-core';
-import type { Dependency } from '@uapkg/package-manifest-schema';
+import { DependencySchema, type Dependency } from '@uapkg/package-manifest-schema';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 import type { Command } from '#cli/commands/Command.ts';
 import { InstallCommand } from '#cli/commands/InstallCommand.ts';
@@ -13,6 +13,10 @@ import { resolvePackageRegistry } from '#cli/commands/resolvePackageRegistry.ts'
 
 export interface AddCommandOptions {
   readonly ignoreScripts?: boolean;
+  branch?: string;
+  commit?: string;
+  subdirectory?: string;
+  name?: string;
   readonly spec: string;
   readonly pin: boolean;
   readonly dev: boolean;
@@ -31,6 +35,49 @@ export class AddCommand implements Command {
   ) {}
 
   public async execute(): Promise<number> {
+    const { spec, branch, commit, subdirectory, name } = this.options;
+    if (/^[a-z][a-z\d+.-]*:\/\/|^[\w.-]+@[\w.-]+:/i.test(spec)) return this.addGit();
+    if ([branch, commit, subdirectory, name].some((value) => value !== undefined))
+      return this.fail([createInvalidPackageSpecDiagnostic(spec, 'Git options require a Git URL')]);
+    return this.addRegistry();
+  }
+
+  private async addGit(): Promise<number> {
+    const { spec: git, branch, commit, subdirectory, name: alias } = this.options;
+    const invalid = (reason: string) => this.fail([createInvalidPackageSpecDiagnostic('Git dependency', reason)]);
+    if (this.options.registry !== undefined)
+      return invalid('--registry selects a registry package and cannot accompany a Git URL');
+    const declaration = DependencySchema.safeParse({ git, branch, commit, subdirectory });
+    if (!declaration.success) return invalid('Invalid Git URL, branch, commit, or repository-relative subdirectory');
+    const original = await this.root.packageManifest.readManifest();
+    if (!original.ok) return this.fail(original.diagnostics);
+    try {
+      const source = await acquireGitSource({ url: git, branch, commit, subdirectory });
+      const inferred = source.descriptorName.replace(/\.uplugin$/i, '').toLowerCase();
+      const name = PackageNameSchema.safeParse(alias ?? source.manifest?.name ?? inferred);
+      if (!name.success) return invalid('Supply a valid package name with --name');
+      if (source.manifest && source.manifest.name !== name.data)
+        return invalid('Package name must match the plugin manifest');
+      const existing = findDeclaredDependency(original.value, name.data);
+      const bucket = this.options.dev ? 'devDependencies' : (existing?.bucket ?? 'dependencies');
+      const stagedManifest = new DependencyMutator().addDependency(
+        original.value,
+        name.data,
+        { ...declaration.data, path: existing?.dependency.path },
+        { bucket, pin: this.options.pin },
+      );
+      return await new InstallCommand(this.root, {
+        ...this.options,
+        frozen: false,
+        command: 'add',
+        resolution: { originalManifest: original.value, stagedManifest, updateTargets: [name.data] },
+      }).execute();
+    } catch (error) {
+      return invalid(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private async addRegistry(): Promise<number> {
     const nowMs = Date.now();
     const specResult = parsePackageSpec(this.options.spec);
     if (!specResult.ok) return this.fail(specResult.diagnostics);

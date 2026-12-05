@@ -18,6 +18,8 @@ export interface RegistryToolsPolicy {
   readonly requireExistingDependencies?: boolean;
   readonly requireReachableDependencyRanges?: boolean;
   readonly requireSortedVersions?: boolean;
+  /** Controls admission of new Git dependencies; existing records remain readable. */
+  readonly allowGitDependencies?: boolean;
 }
 
 /** Fully resolved policy with defaults applied. */

@@ -37,3 +37,4 @@ export { ManifestReader } from '#package-manifest/io/ManifestReader.ts';
 export { ManifestWriter } from '#package-manifest/io/ManifestWriter.ts';
 export { LockfileSync } from '#package-manifest/resolver/LockfileSync.ts';
 export { Resolver } from '#package-manifest/resolver/Resolver.ts';
+export { acquireGitSource, gitSnapshotIntegrity, type GitSourceSnapshot } from '#package-manifest/git/GitSource.ts';

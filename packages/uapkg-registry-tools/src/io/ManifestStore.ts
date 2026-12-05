@@ -116,7 +116,26 @@ export class ManifestStore {
       return bag.add(diagnostic).toFailure();
     }
     const normalized = this.normalize(manifest);
-    const body = `${stableStringify(normalized)}\n`;
+    // Normalized Git dependencies carry an internal wildcard for the resolver.
+    // Persist only the source declaration so reading it remains lossless.
+    const versions = Object.fromEntries(
+      Object.entries(normalized.versions).map(([version, record]) => {
+        const entry = { ...record };
+        for (const bucket of ['dependencies', 'devDependencies', 'peerDependencies'] as const) {
+          const deps = entry[bucket];
+          if (!deps) continue;
+          entry[bucket] = Object.fromEntries(
+            Object.entries(deps).map(([name, dep]) => {
+              if (!dep.git) return [name, dep];
+              const { version: _version, ...declaration } = dep;
+              return [name, declaration];
+            }),
+          ) as typeof deps;
+        }
+        return [version, entry];
+      }),
+    );
+    const body = `${stableStringify({ ...normalized, versions })}\n`;
 
     try {
       await mkdir(dirname(filePath), { recursive: true });

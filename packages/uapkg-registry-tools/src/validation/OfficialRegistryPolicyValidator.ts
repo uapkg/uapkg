@@ -106,12 +106,20 @@ export class OfficialRegistryPolicyValidator {
 
   private checkExternalDeps(
     bag: DiagnosticBag,
-    deps: Record<string, { readonly registry?: string }> | undefined,
+    deps: Record<string, { readonly registry?: string; readonly git?: string }> | undefined,
     bucket: 'dependencies' | 'devDependencies' | 'peerDependencies',
     manifestPath: string,
   ): void {
     if (!deps) return;
     for (const [name, dep] of Object.entries(deps)) {
+      if (dep.git) {
+        this.report(
+          bag,
+          'git-dependency-forbidden',
+          `dependency "${name}" in ${bucket} targets a Git source`,
+          manifestPath,
+        );
+      }
       if (dep && typeof dep === 'object' && dep.registry) {
         this.report(
           bag,

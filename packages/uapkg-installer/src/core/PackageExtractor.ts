@@ -1,28 +1,22 @@
-import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { InstallPath } from '@uapkg/common-schema';
 import { createExtractionFailedDiagnostic, DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
 import { extract as tarExtract } from 'tar';
+import { changePluginTree, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
 import { workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
 
-/**
- * Extracts a downloaded .tgz into its target install path atomically.
- *
- * Strategy:
- *  1. Extract to a sibling temp directory.
- *  2. Remove the existing target (if any — safety policies already gated).
- *  3. Atomic `rename` tempDir → targetDir.
- *
- * The archive is expected to use the `<name>-<version>/` top-level directory
- * that `@uapkg/pack` emits; we strip one path component during extraction.
- */
+/** Extract the verified archive in staging, then replace only package-owned files. */
 export class PackageExtractor {
   async extract(
     packageName: string,
     tgzPath: string,
     manifestRoot: string,
     installPath: InstallPath,
-  ): Promise<Result<void>> {
+    previous: OwnedFiles = Object.create(null),
+    checkDescriptor?: (root: string) => Promise<void>,
+    commit?: (files: OwnedFiles) => Promise<void>,
+  ): Promise<Result<OwnedFiles>> {
     const bag = new DiagnosticBag();
     let tempDir: string | undefined;
 
@@ -33,15 +27,13 @@ export class PackageExtractor {
       tempDir = await mkdtemp(join(parentDir, '.uapkg-extract-'));
       await tarExtract({ file: tgzPath, cwd: tempDir, strip: 1 });
       await workspaceInstallPath(manifestRoot, installPath);
-      await rm(targetAbs, { recursive: true, force: true });
-      await rename(tempDir, targetAbs);
-
-      return ok(undefined);
+      await checkDescriptor?.(tempDir);
+      return ok(await changePluginTree(targetAbs, previous, tempDir, commit));
     } catch (err) {
       bag.add(createExtractionFailedDiagnostic(packageName, installPath as unknown as string, String(err)));
-      // best-effort cleanup
-      if (tempDir !== undefined) await this.cleanup(tempDir);
       return bag.toFailure();
+    } finally {
+      if (tempDir !== undefined) await this.cleanup(tempDir);
     }
   }
 

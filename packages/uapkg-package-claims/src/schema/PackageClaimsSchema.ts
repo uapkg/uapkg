@@ -1,4 +1,13 @@
-import { PackageNameSchema, PackageVersionSchema, RegistryNameSchema, VersionRangeSchema } from '@uapkg/common-schema';
+import {
+  GitBranchSchema,
+  GitCommitSchema,
+  GitSubdirectorySchema,
+  GitUrlSchema,
+  PackageNameSchema,
+  PackageVersionSchema,
+  RegistryNameSchema,
+  VersionRangeSchema,
+} from '@uapkg/common-schema';
 import { z } from 'zod';
 
 /** A dependency claim in the canonical published-claims representation. */
@@ -6,8 +15,19 @@ export const ClaimedDependencySchema = z
   .object({
     version: VersionRangeSchema,
     registry: RegistryNameSchema.optional(),
+    git: GitUrlSchema.optional(),
+    branch: GitBranchSchema.optional(),
+    commit: GitCommitSchema.optional(),
+    subdirectory: GitSubdirectorySchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (value) =>
+      value.git
+        ? value.version === '*' && !value.registry && !(value.branch && value.commit)
+        : !value.branch && !value.commit && !value.subdirectory,
+    'Git source fields require a Git URL, no registry, version "*", and at most one of branch or commit.',
+  );
 
 type ClaimedDependencyRecord = Record<string, z.output<typeof ClaimedDependencySchema>>;
 type ClaimedDependencyRecordInput = Record<string, z.input<typeof ClaimedDependencySchema>>;

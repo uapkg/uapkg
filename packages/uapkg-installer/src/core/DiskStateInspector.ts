@@ -1,8 +1,9 @@
+import { workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
 import { readFile, stat } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { safeJsonParse } from '@uapkg/common';
 import type { InstallPath, PackageName, PackageVersion } from '@uapkg/common-schema';
-import { ok, type Result } from '@uapkg/diagnostics';
+import { DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
 import { type Lockfile, ManifestSchema } from '@uapkg/package-manifest-schema';
 
 /**
@@ -29,20 +30,18 @@ export class DiskStateInspector {
     const result = new Map<PackageName, DiskStateEntry>();
 
     for (const [pkgName, entry] of Object.entries(lockfile.packages)) {
-      const relPath = this.resolveRelPath(pkgName as PackageName, entry);
-      const absPath = resolve(manifestRoot, relPath);
-      const state = await this.inspectOne(absPath, relPath);
-      result.set(pkgName as PackageName, state);
+      const relPath = entry.git?.path ?? (`Plugins/${pkgName}` as InstallPath);
+      try {
+        const absPath = await workspaceInstallPath(manifestRoot, relPath);
+        result.set(pkgName as PackageName, await this.inspectOne(absPath, relPath));
+      } catch (err) {
+        const bag = new DiagnosticBag();
+        bag.addError('INSTALL_PATH_INVALID', String(err), { name: pkgName, path: relPath });
+        return bag.toFailure();
+      }
     }
 
     return ok(result);
-  }
-
-  private resolveRelPath(name: PackageName, _entry: unknown): InstallPath {
-    // Lockfile entries currently carry no `path` field (future: lockfile
-    // will record the resolved install path per-package).
-    // Default: `Plugins/<name>`.
-    return `Plugins/${name}` as InstallPath;
   }
 
   private async inspectOne(absPath: string, relPath: InstallPath): Promise<DiskStateEntry> {

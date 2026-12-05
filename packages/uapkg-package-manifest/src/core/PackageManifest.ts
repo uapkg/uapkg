@@ -129,8 +129,11 @@ export class PackageManifest {
   private resolutionOptions(manifest: Manifest, options: ResolverOptions) {
     const configuredAge = this.config?.get('packages.resolution.minimumReleaseAge');
     const configuredAgeForNewPackages = this.config?.get('packages.resolution.applyReleaseAgeToNewPackages');
+    const configuredRegistry = this.config?.get('registry');
     return {
       ...options,
+      gitDefaultRegistry:
+        options.gitDefaultRegistry ?? (typeof configuredRegistry === 'string' ? configuredRegistry : undefined),
       overrides: manifest.kind === 'project' ? (manifest.overrides ?? options.overrides) : options.overrides,
       minimumReleaseAge:
         options.minimumReleaseAge ??
@@ -191,7 +194,15 @@ export class PackageManifest {
     // Updating a dependency can change a package's lockfile entry even when the package itself stays at the same version.
     // For the same package version from the same registry, the archive hash and Git tree must still match.
     for (const { name, previous: before, current: after } of diff.updated) {
-      if (!before || !after || before.registry !== after.registry || before.version !== after.version) continue;
+      if (
+        !before ||
+        !after ||
+        before.git ||
+        after.git ||
+        before.registry !== after.registry ||
+        before.version !== after.version
+      )
+        continue;
       if (before.integrity !== after.integrity) {
         bag.add(createIntegrityMismatchDiagnostic(`${name}@${after.version}`, before.integrity, after.integrity));
       }
@@ -220,13 +231,24 @@ export class PackageManifest {
 
     const writeManifest = options.stagedManifest !== undefined || options.bareAdd !== undefined;
     const writeLock = !previous.value || diff.added.length > 0 || diff.updated.length > 0 || diff.removed.length > 0;
+    let commitFiles: ManifestInstallReport['commitFiles'];
     if (writeManifest || writeLock) {
-      const write = await this.installWriter.write(this.manifestRoot, [
+      const files = [
         ...(writeManifest ? [{ name: 'uapkg.json' as const, contents: this.writer.serialize(manifest) }] : []),
         ...(writeLock ? [{ name: 'uapkg.lock' as const, contents: this.lockWriter.serialize(lockfile) }] : []),
-      ]);
-      bag.mergeArray(write.diagnostics);
-      if (!write.ok) return bag.toFailure();
+      ];
+      if (
+        options.deferGitWrites &&
+        [...Object.values(lockfile.packages), ...Object.values(previous.value?.packages ?? {})].some(
+          (entry) => entry.git !== undefined,
+        )
+      ) {
+        commitFiles = () => this.installWriter.write(this.manifestRoot, files);
+      } else {
+        const write = await this.installWriter.write(this.manifestRoot, files);
+        bag.mergeArray(write.diagnostics);
+        if (!write.ok) return bag.toFailure();
+      }
     }
     return bag.toResult({
       manifest,
@@ -234,6 +256,7 @@ export class PackageManifest {
       lockfile,
       minimumReleaseAge: policy.minimumReleaseAge,
       heldBack: graph.value.heldBack,
+      ...(commitFiles ? { commitFiles } : {}),
     });
   }
 

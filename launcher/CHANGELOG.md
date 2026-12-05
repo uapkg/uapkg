@@ -1,5 +1,11 @@
 # uapkg-launcher
 
+## 0.3.12
+
+### Patch Changes
+
+- Install Unreal plugins from Git URLs, branches, and monorepo folders. Pin Git revisions in the lockfile, support plain Unreal plugins, and protect local edits during updates and removal. Add Git dependency declarations to the publishing and registry contracts.
+
 ## 0.3.11
 
 ### Patch Changes

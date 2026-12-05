@@ -22,6 +22,7 @@ export {
   DependencyLongSchema,
   DependencySchema,
   DependencyShortSchema,
+  GitDependencySchema,
   normalizeDependencyDeclaration,
   normalizeDependencyRecord,
   toDependencyDeclaration,

@@ -69,6 +69,10 @@ export class UAPKGApplication {
       case 'add':
         return new AddCommand(root, {
           spec: commandLine.source,
+          branch: commandLine.branch,
+          commit: commandLine.commit,
+          subdirectory: commandLine.subdirectory,
+          name: commandLine.name,
           pin: commandLine.pin,
           dev: commandLine.dev,
           registry: commandLine.registry,

@@ -48,7 +48,9 @@ export class UpdateCommand implements Command {
         continue;
       }
       const spec = parsed.value;
-      if (spec.org) {
+      const name = spec.org ? `@${spec.org}/${spec.name}` : spec.name;
+      const declared = findDeclaredDependency(stagedManifest, name);
+      if (spec.org && !declared?.dependency.git) {
         diagnostics.push(
           createInvalidPackageSpecDiagnostic(
             rawSpec,
@@ -57,10 +59,14 @@ export class UpdateCommand implements Command {
         );
         continue;
       }
-      const name = spec.name;
-      const declared = findDeclaredDependency(stagedManifest, name);
       if (!declared) {
         diagnostics.push(createDependencyNotFoundDiagnostic(name, 'error'));
+        continue;
+      }
+      if (declared.dependency.git && spec.range !== undefined) {
+        diagnostics.push(
+          createInvalidPackageSpecDiagnostic(rawSpec, 'Update a Git dependency by name without a semver range'),
+        );
         continue;
       }
       targets.push(name);

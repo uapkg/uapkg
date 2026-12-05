@@ -26,7 +26,11 @@ export class LockfileSyncValidator {
   ): Promise<LockfileSyncIssue[]> {
     const issues: LockfileSyncIssue[] = [];
     const registries = this.config?.get('registries');
-    for (const registry of new Set(Object.values(lockfile.packages).map((entry) => entry.registry))) {
+    for (const registry of new Set(
+      Object.values(lockfile.packages)
+        .filter((entry) => !entry.git)
+        .map((entry) => entry.registry),
+    )) {
       if (registries && typeof registries === 'object' && !Object.hasOwn(registries, registry)) {
         issues.push({
           severity: 'error',
@@ -35,8 +39,11 @@ export class LockfileSyncValidator {
         });
       }
     }
+    const configuredRegistry = this.config?.get('registry');
     const graph = await this.resolver.resolve(manifest, {
       ...options,
+      gitDefaultRegistry:
+        options?.gitDefaultRegistry ?? (typeof configuredRegistry === 'string' ? configuredRegistry : undefined),
       previousLockfile: lockfile,
       frozen: true,
       overrides: options?.overrides ?? (manifest.kind === 'project' ? manifest.overrides : undefined),
@@ -80,7 +87,7 @@ export class LockfileSyncValidator {
         severity: 'error',
         code,
         packageName: name,
-        message: `The locked ${field} of "${name}" differs from the registry record.`,
+        message: `The locked ${field} of "${name}" differs from the resolved source.`,
       });
     }
     return sortLockfileSyncIssues(issues);

@@ -1,5 +1,12 @@
 # @uapkg/session
 
+## 1.9.0
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @uapkg/client@1.9.0
+
 ## 1.8.3
 
 ### Patch Changes

@@ -104,7 +104,7 @@ export async function runWorkspaceLifecycle(input: WorkspaceLifecycleOptions): P
     const capabilities = releaseCapabilities(manifest.permissions?.releases, release);
     const allowed = capabilities
       ? capabilities.includes(kind)
-      : new LifecyclePolicyResolver().resolve(input.config, release.registry) === 'allow';
+      : !release.git && new LifecyclePolicyResolver().resolve(input.config, release.registry) === 'allow';
     if (input.ignoreScripts || !allowed) {
       if (kind === 'integration' && input.ignoreScripts) retainOwners.add(node.owner);
       if (!input.ignoreScripts) {
@@ -120,7 +120,7 @@ export async function runWorkspaceLifecycle(input: WorkspaceLifecycleOptions): P
         diagnostics.push({
           code: 'LIFECYCLE_APPROVAL_REQUIRED',
           level: matchesRetry ? 'error' : 'info',
-          message: `Installed ${release.packageName}@${release.version} from ${release.registry}. Skipped unapproved ${kind}.`,
+          message: `Installed ${release.packageName}@${release.version} from ${release.git ? release.git.url + (release.git.subdirectory ? '/' + release.git.subdirectory : '') + '#' + release.git.commit : release.registry}. Skipped unapproved ${kind}.`,
           hint: `${approveCommand}\nThen repeat: ${retryCommand}`,
           data: {
             packageName: release.packageName,
@@ -168,6 +168,7 @@ export async function runWorkspaceLifecycle(input: WorkspaceLifecycleOptions): P
           blocked.add(release.packageName);
           return;
         }
+        if (release.git?.plain) return;
         const node = { release, owner: 'integration/' + owner, ...(await readReleaseEntries(source)) };
         capability = 'postinstall';
         await invoke(node, 'postinstall', source);

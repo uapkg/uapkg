@@ -123,6 +123,10 @@ function normalizeRegistryBucket(bucket: RegistryVersion['dependencies']): Reado
     result[name] = {
       version: dependency.version,
       ...(dependency.registry !== undefined ? { registry: dependency.registry } : {}),
+      ...(dependency.git !== undefined ? { git: dependency.git } : {}),
+      ...(dependency.branch !== undefined ? { branch: dependency.branch } : {}),
+      ...(dependency.commit !== undefined ? { commit: dependency.commit } : {}),
+      ...(dependency.subdirectory !== undefined ? { subdirectory: dependency.subdirectory } : {}),
     };
   }
   return result;

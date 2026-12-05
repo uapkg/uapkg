@@ -13,9 +13,18 @@ export class AddCommandModule implements UAPKGCommandModule {
         builder
           .positional('source', {
             type: 'string',
-            describe: 'Package name with an optional version range',
+            describe: 'Package name with an optional version range, or a Git URL',
             demandOption: true,
           })
+          .option('branch', { type: 'string', requiresArg: true, describe: 'Use this Git branch' })
+          .option('commit', { type: 'string', requiresArg: true, describe: 'Pin this full Git commit ID' })
+          .conflicts('commit', 'branch')
+          .option('subdirectory', {
+            type: 'string',
+            requiresArg: true,
+            describe: 'Plugin folder inside the Git repository',
+          })
+          .option('name', { type: 'string', requiresArg: true, describe: 'Package name for a plain Unreal Git plugin' })
           .option('ignore-scripts', {
             type: 'boolean',
             default: false,
@@ -52,6 +61,10 @@ export class AddCommandModule implements UAPKGCommandModule {
         sink.set(
           this.factory.createAdd(String(argv.source), {
             cwd: process.cwd(),
+            branch: argv.branch,
+            commit: argv.commit,
+            subdirectory: argv.subdirectory,
+            name: argv.name,
             ignoreScripts: argv['ignore-scripts'],
             force: argv.force,
             pin: argv.pin,

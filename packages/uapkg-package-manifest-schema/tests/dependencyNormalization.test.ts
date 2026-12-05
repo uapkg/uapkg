@@ -50,7 +50,7 @@ describe('LockfileSchema version dispatch', () => {
     expect(LockfileSchema.safeParse({ lockfileVersion: 1, packages: { foo: entry } }).success).toBe(true);
   });
 
-  it.each([0, 2, 99])('fails closed for unsupported version %s', (version) => {
+  it.each([0, 3, 99])('fails closed for unsupported version %s', (version) => {
     expect(LockfileSchema.safeParse({ lockfileVersion: version, packages: {} }).success).toBe(false);
   });
 });

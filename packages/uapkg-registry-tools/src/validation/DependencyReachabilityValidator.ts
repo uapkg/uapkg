@@ -43,7 +43,7 @@ export class DependencyReachabilityValidator {
     const deps = registryVersion.dependencies ?? {};
 
     for (const [dependency, dep] of Object.entries(deps) as [string, RegistryDependency][]) {
-      if (dep.registry) continue; // external — not our concern here
+      if (dep.registry || dep.git) continue; // external — not our concern here
 
       const target = await this.store.read(dependency as PackageName);
 

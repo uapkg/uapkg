@@ -16,6 +16,12 @@ export type { DurationString } from '#common-schema/primitives/DurationString.ts
 export { DurationStringSchema } from '#common-schema/primitives/DurationString.ts';
 export type { GitTree } from '#common-schema/primitives/GitTree.ts';
 export { GitTreeSchema } from '#common-schema/primitives/GitTree.ts';
+export {
+  GitUrlSchema,
+  GitCommitSchema,
+  GitBranchSchema,
+  GitSubdirectorySchema,
+} from '#common-schema/primitives/GitSource.ts';
 export type { InstallPath } from '#common-schema/primitives/InstallPath.ts';
 export { InstallPathSchema } from '#common-schema/primitives/InstallPath.ts';
 // Added in Phase 0 (commands/installer/postinstall work)

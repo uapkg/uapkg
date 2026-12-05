@@ -24,6 +24,15 @@ pub struct Invocation {
     pub retry_flags: Vec<(usize, Vec<String>)>,
 }
 
+/// String-valued options whose following argument must never be interpreted
+/// as a launcher command or launcher-owned switch.
+pub(crate) fn cli_option_takes_value(text: &str) -> bool {
+    matches!(
+        text,
+        "--registry" | "--config" | "--branch" | "--commit" | "--subdirectory" | "--name"
+    )
+}
+
 impl Invocation {
     pub fn parse(input: Vec<OsString>) -> Result<Self> {
         let mut args = Vec::new();
@@ -71,7 +80,7 @@ impl Invocation {
                 retry_flags.push((args.len(), tokens));
                 override_version = Some(value);
             } else {
-                if matches!(text, "--registry" | "--config") {
+                if cli_option_takes_value(text) {
                     option_value = true;
                 }
                 args.push(arg);
@@ -90,7 +99,7 @@ impl Invocation {
             }
             // These are existing string-valued CLI options. Unknown options are
             // left untouched so future project CLI versions can interpret them.
-            if matches!(text, "--registry" | "--config") {
+            if cli_option_takes_value(text) {
                 skip_value = true;
                 continue;
             }
@@ -284,6 +293,24 @@ pub fn select(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_option_values_do_not_change_launcher_routing() -> Result<()> {
+        for flag in ["--branch", "--commit", "--subdirectory", "--name"] {
+            for value in ["version", "launcher", "--offline", "--cli-version"] {
+                let args: Vec<OsString> = [flag, value, "add", "https://example.test/repo"]
+                    .iter()
+                    .map(OsString::from)
+                    .collect();
+                let parsed = Invocation::parse(args.clone())?;
+                assert_eq!(parsed.args, args);
+                assert_eq!(parsed.command.as_deref(), Some("add"));
+                assert_eq!(parsed.scope(), Scope::Project);
+                assert!(parsed.override_version.is_none());
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn install_reason_explains_the_selection_and_exact_download() -> Result<()> {

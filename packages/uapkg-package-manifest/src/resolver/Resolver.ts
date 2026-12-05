@@ -59,18 +59,41 @@ export class Resolver {
     for (const bucket of this.devPolicy.pickBuckets(manifest, true)) {
       for (const [name, dep] of Object.entries(bucket.map)) rootDeps.set(name, [...(rootDeps.get(name) ?? []), dep]);
     }
-    for (const [name, dep] of Object.entries(options.overrides ?? {})) rootDeps.set(name, [dep]);
+    for (const [name, dep] of Object.entries(options.overrides ?? {})) {
+      // A Git override selects a source, while every original semver demand
+      // remains binding. An override without a root declaration is itself a root.
+      if (!dep.git || !rootDeps.has(name)) rootDeps.set(name, [dep]);
+    }
     const roots: Requirement[] = [...rootDeps]
       .sort(([left], [right]) => left.localeCompare(right, 'en'))
       .flatMap(([name, dependencies]) =>
-        dependencies.map((dep) => ({
-          name,
-          registry: dep.registry ?? DEFAULT_REGISTRY_ALIAS,
-          range: dep.version,
-          root: name,
-          newTree: options.newRoots?.includes(name) ?? false,
-          direct: true,
-        })),
+        dependencies.map((dep) => {
+          const override = options.overrides?.[name];
+          const source = override?.git ? override : dep.git ? dep : undefined;
+          return {
+            name,
+            registry: override?.git
+              ? (options.gitDefaultRegistry ?? DEFAULT_REGISTRY_ALIAS)
+              : (dep.registry ??
+                (source ? (options.gitDefaultRegistry ?? DEFAULT_REGISTRY_ALIAS) : DEFAULT_REGISTRY_ALIAS)),
+            range: dep.version,
+            ...(source?.git
+              ? {
+                  source: {
+                    url: source.git,
+                    branch: source.branch,
+                    commit: source.commit,
+                    subdirectory: source.subdirectory,
+                    path: manifest.kind === 'project' ? (source.path ?? dep.path) : undefined,
+                  },
+                  ...(dep.git ? { semver: false } : {}),
+                }
+              : {}),
+            root: name,
+            newTree: options.newRoots?.includes(name) ?? false,
+            direct: true,
+          };
+        }),
       );
     const search = new ResolutionSearch(this.registryCore, roots, options, minimumAgeMs, nowMs);
     if (
@@ -183,7 +206,7 @@ export class Resolver {
       for (const solution of [selected, unrestricted]) {
         const queue = search.roots
           .filter((root) => targets!.includes(root.root))
-          .map((root) => packageIdentity(root.registry, root.name));
+          .map((root) => packageIdentity(root.registry, root.name, root.source));
         const visited = new Set<string>();
         for (let index = 0; index < queue.length; index++) {
           const key = queue[index]!;
@@ -265,24 +288,39 @@ export class Resolver {
       diagnostics.push(...manifest.diagnostics);
       const version = solution.assignments.get(demand.key)!;
       const entry = versionEntries(manifest.value)[version]!;
+      const snapshot = search.gitSnapshot(demand.key);
       const node: PackageNode = {
         name: demand.name,
         version,
         registry: demand.registry,
         integrity: entry.releaseFiles.package.integrity.hash,
         ...(entry.gitTree === undefined ? {} : { gitTree: entry.gitTree }),
+        ...(demand.source && snapshot
+          ? {
+              git: {
+                url: demand.source.url,
+                ...(demand.source.branch ? { branch: demand.source.branch } : {}),
+                ...(demand.source.subdirectory ? { subdirectory: demand.source.subdirectory } : {}),
+                commit: snapshot.commit,
+                ...(demand.source.commit ? { requestedCommit: demand.source.commit } : {}),
+                ...(!snapshot.manifest ? { plain: true } : {}),
+                descriptor: snapshot.descriptorName,
+                ...(demand.source.path ? { path: demand.source.path } : {}),
+              } as PackageNode['git'],
+            }
+          : {}),
         dependencies: new Map(),
       };
       identities.set(demand.key, node);
-      nodes.set(demand.registry + '::' + demand.name + '@' + version, node);
+      nodes.set(demand.key + '@' + version, node);
     }
     for (const [parent, children] of solution.edges) {
       const node = identities.get(parent)!;
       const dependencies = node.dependencies as Map<string, PackageNode>;
       for (const child of children) dependencies.set(identities.get(child)!.name, identities.get(child)!);
     }
-    const roots = [...new Set(search.roots.map((root) => packageIdentity(root.registry, root.name)))].map((identity) =>
-      identities.get(identity)!,
+    const roots = [...new Set(search.roots.map((root) => packageIdentity(root.registry, root.name, root.source)))].map(
+      (identity) => identities.get(identity)!,
     );
     return ok({ nodes, roots, heldBack }, diagnostics);
   }

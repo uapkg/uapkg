@@ -44,11 +44,15 @@ export class OutdatedChecker {
 
     const declared = { ...manifest.dependencies, ...manifest.devDependencies };
     const overrides = manifest.kind === 'project' ? (manifest.overrides ?? {}) : {};
-    const pkgs = lockfile.packages as Record<string, { version: PackageVersion; registry: RegistryName }>;
+    const pkgs = lockfile.packages as Record<
+      string,
+      { version: PackageVersion; registry: RegistryName; git?: unknown }
+    >;
 
     for (const [name, locked] of Object.entries(pkgs)) {
       const decl = declared[name];
       if (!decl) continue; // transitive — skip
+      if (locked.git || decl.git || overrides[name]?.git) continue; // Git revisions are not registry releases.
 
       // Root-level absence means the configured default alias.
       const declaredRegistry = decl.registry ?? DEFAULT_REGISTRY_ALIAS;

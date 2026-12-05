@@ -1,4 +1,5 @@
-import { unlink } from 'node:fs/promises';
+import { resolve, sep } from 'node:path';
+import { readdir, unlink } from 'node:fs/promises';
 import type { ConfigInstance } from '@uapkg/config';
 import { type Diagnostic, DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
 import type { Lockfile } from '@uapkg/package-manifest-schema';
@@ -26,7 +27,11 @@ import { PackageDownloader } from '#installer/core/PackageDownloader.ts';
 import { PackageExtractor } from '#installer/core/PackageExtractor.ts';
 import { PackageRemover } from '#installer/core/PackageRemover.ts';
 
+import { workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
+import { changePluginTree } from '#installer/core/ManagedPluginTree.ts';
+
 interface ExecutionRuntime {
+  readonly descriptors: Map<string, string>;
   readonly slots: SlotTable;
   readonly stream: StatusStream;
 }
@@ -83,12 +88,13 @@ export class Installer {
   async getVerifiedRelease(lockfile: Lockfile, workspace: string, name: string): Promise<VerifiedRelease> {
     if (!Object.hasOwn(lockfile.packages, name)) throw new Error('Package is not locked: ' + name);
     const item = lockfile.packages[name as InstallAction['packageName']];
-    const registry = this.deps.registryCore.getOrCreateRegistry(item.registry);
-    if (!registry.ok) throw new Error(registry.diagnostics.map((diagnostic) => diagnostic.message).join(' '));
+    const registry = item.git ? undefined : this.deps.registryCore.getOrCreateRegistry(item.registry);
+    if (registry && !registry.ok)
+      throw new Error(registry.diagnostics.map((diagnostic) => diagnostic.message).join(' '));
     const inspected = await this.inspector.inspect(workspace, { ...lockfile, packages: { [name]: item } });
     const state = inspected.ok && inspected.value.get(name as InstallAction['packageName']);
-    if (state && state.installedName === name && state.installedVersion === item.version) {
-      const release = this.releases.release(workspace, name, item, registry.value.id, state.path);
+    if (state && (item.git || (state.installedName === name && state.installedVersion === item.version))) {
+      const release = this.releases.release(workspace, name, item, registry?.value.id, state.path);
       const retained = await this.releases.retained(workspace, release);
       if (retained) return retained;
     }
@@ -140,18 +146,37 @@ export class Installer {
     const releases = new Map<string, VerifiedRelease>();
     for (const [name, state] of diskResult.value) {
       const locked = lockfile.packages[name];
-      const registry = this.deps.registryCore.getOrCreateRegistry(locked.registry);
-      if (!registry.ok) return registry;
-      const release = this.releases.release(options.manifestRoot, name, locked, registry.value.id, state.path);
+      const registry = locked.git ? undefined : this.deps.registryCore.getOrCreateRegistry(locked.registry);
+      if (registry && !registry.ok) return registry;
+      const release = this.releases.release(options.manifestRoot, name, locked, registry?.value.id, state.path);
       releases.set(name, release);
       // A matching name/version in a mutable installation directory does not establish provenance.
-      if (state.installedVersion === locked.version && state.installedName === name) {
+      if (locked.git || (state.installedVersion === locked.version && state.installedName === name)) {
         const retained = await this.releases.retained(options.manifestRoot, release);
-        if (retained) releases.set(name, retained);
-        else diskResult.value.set(name, { ...state, installedVersion: undefined });
+        if (retained) {
+          releases.set(name, retained);
+          diskResult.value.set(name, { ...state, installedVersion: locked.version, installedName: name });
+        } else diskResult.value.set(name, { ...state, installedVersion: undefined });
       }
     }
 
+    try {
+      const destinations = new Set<string>();
+      for (const [name, state] of diskResult.value) {
+        const destination = resolve(options.manifestRoot, state.path).toLowerCase();
+        if (
+          [...destinations].some(
+            (path) => destination === path || destination.startsWith(path + sep) || path.startsWith(destination + sep),
+          )
+        )
+          throw new Error('Duplicate or overlapping plugin installation path: ' + state.path);
+        destinations.add(destination);
+        const descriptor = lockfile.packages[name].git?.descriptor;
+        if (descriptor) this.registerDescriptor(runtime, name, descriptor);
+      }
+    } catch (error) {
+      return this.unexpectedFailure('install plan', error);
+    }
     // 2. Plan
     let orphaned;
     try {
@@ -232,6 +257,17 @@ export class Installer {
           limit(async () => {
             pending.delete(action.packageName);
             if (action.type === 'unchanged') {
+              if ([...releases.values()].some((item) => item.git) && !action.git) {
+                try {
+                  await this.releases.withSnapshot(releases.get(action.packageName)!, (root) =>
+                    this.checkDescriptor(runtime, action.packageName, root),
+                  );
+                } catch (err) {
+                  outcomes.set(action.packageName, 'failed');
+                  failureDiagnostics.push(...this.unexpectedFailure(action.packageName, err).diagnostics);
+                  return;
+                }
+              }
               verified.add(action.packageName);
               outcomes.set(action.packageName, 'unchanged');
               return;
@@ -404,8 +440,16 @@ export class Installer {
 
     try {
       const present = await this.releases.canRemove(manifestRoot, action.packageName, action.path);
-      const result = present ? await this.remover.remove(action.packageName, manifestRoot, action.path) : ok(undefined);
-      if (result.ok) await this.releases.forget(manifestRoot, action.packageName);
+      const result = present
+        ? await this.remover.remove(
+            action.packageName,
+            manifestRoot,
+            action.path,
+            await this.releases.ownedFiles(manifestRoot, action.packageName, action.path),
+            () => this.releases.forget(manifestRoot, action.packageName),
+          )
+        : ok(undefined);
+      if (!present) await this.releases.forget(manifestRoot, action.packageName);
       slots.update(slotId, { state: result.ok ? 'done' : 'failed' });
       stream.publish();
       slots.release(slotId);
@@ -447,6 +491,18 @@ export class Installer {
 
     let downloadedPath: string | undefined;
     try {
+      if (action.git) {
+        await this.releases.withSnapshot(release, async (root) => {
+          await this.checkDescriptor(runtime, action.packageName, root);
+          const target = await workspaceInstallPath(manifestRoot, action.path);
+          const old = await this.releases.ownedFiles(manifestRoot, action.packageName, action.path);
+          await changePluginTree(target, old, root, (files) => this.releases.record(manifestRoot, release, files));
+        });
+        slots.update(slotId, { state: 'done' });
+        stream.publish();
+        slots.release(slotId);
+        return ok(undefined);
+      }
       if (
         !action.downloadUrl ||
         !action.integrity ||
@@ -524,12 +580,20 @@ export class Installer {
       slots.update(slotId, { state: 'extracting' });
       stream.publish();
       await this.releases.keepArchive(release, dl.value.tempPath);
-      const ex = await this.extractor.extract(action.packageName, dl.value.tempPath, manifestRoot, action.path);
+      const owned = await this.releases.ownedFiles(manifestRoot, action.packageName, action.path);
+      const ex = await this.extractor.extract(
+        action.packageName,
+        dl.value.tempPath,
+        manifestRoot,
+        action.path,
+        owned,
+        (root) => this.checkDescriptor(runtime, action.packageName, root),
+        (files) => this.releases.record(manifestRoot, release, files),
+      );
       if (!ex.ok) {
         failSlot();
         return ex as Result<never>;
       }
-      await this.releases.record(manifestRoot, release);
       if (observed)
         this.observe({
           type: 'package.install',
@@ -549,6 +613,21 @@ export class Installer {
       return this.unexpectedFailure(action.packageName, err);
     } finally {
       if (downloadedPath) await this.safeUnlink(downloadedPath);
+    }
+  }
+
+  private registerDescriptor(runtime: ExecutionRuntime, name: string, descriptor: string) {
+    const key = descriptor.toLowerCase().replace(/\.uplugin$/, '');
+    const owner = runtime.descriptors.get(key);
+    if (owner && owner !== name)
+      throw new Error('Unreal descriptor ' + descriptor + ' requested by both ' + owner + ' and ' + name);
+    runtime.descriptors.set(key, name);
+  }
+
+  private async checkDescriptor(runtime: ExecutionRuntime, name: string, source: string) {
+    for (const entry of await readdir(source, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.toLowerCase().endsWith('.uplugin'))
+        this.registerDescriptor(runtime, name, entry.name);
     }
   }
 
@@ -578,7 +657,7 @@ export class Installer {
   private createExecutionRuntime(maxConcurrent: number): ExecutionRuntime {
     const slots = new SlotTable(maxConcurrent);
     const stream = new StatusStream(slots);
-    return { slots, stream };
+    return { slots, stream, descriptors: new Map() };
   }
 
   private readNumber(key: string, fallback: number): number {

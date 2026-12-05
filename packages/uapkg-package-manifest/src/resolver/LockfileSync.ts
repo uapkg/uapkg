@@ -15,7 +15,7 @@ export class LockfileSync {
     }
 
     return {
-      lockfileVersion: 1,
+      lockfileVersion: [...graph.nodes.values()].some((node) => node.git !== undefined) ? 2 : 1,
       ...(previous?.lifecycleRuntimes ? { lifecycleRuntimes: previous.lifecycleRuntimes } : {}),
       packages: packages as Lockfile['packages'],
     };
@@ -32,6 +32,7 @@ export class LockfileSync {
       registry: node.registry,
       integrity: node.integrity,
       ...(node.gitTree !== undefined ? { gitTree: node.gitTree } : {}),
+      ...(node.git !== undefined ? { git: node.git } : {}),
       dependencies: Object.keys(childDeps).length > 0 ? childDeps : undefined,
     } as LockDependency;
   }

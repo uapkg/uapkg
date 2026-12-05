@@ -9,6 +9,7 @@ export interface WhyPath {
   readonly path: readonly {
     readonly name: PackageName;
     readonly version: PackageVersion;
+    readonly git?: { readonly commit: string; readonly plain?: boolean };
   }[];
 }
 
@@ -41,10 +42,17 @@ export class WhyGraph {
   private walk(
     node: PackageNode,
     target: PackageName,
-    stack: { name: PackageName; version: PackageVersion }[],
+    stack: { name: PackageName; version: PackageVersion; git?: { commit: string; plain?: boolean } }[],
     out: WhyPath[],
   ): void {
-    const nextStack = [...stack, { name: node.name as PackageName, version: node.version as PackageVersion }];
+    const nextStack = [
+      ...stack,
+      {
+        name: node.name as PackageName,
+        version: node.version as PackageVersion,
+        ...(node.git ? { git: { commit: node.git.commit, ...(node.git.plain ? { plain: true } : {}) } } : {}),
+      },
+    ];
 
     if (node.name === target) {
       out.push({ path: nextStack });

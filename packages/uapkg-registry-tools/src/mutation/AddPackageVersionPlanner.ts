@@ -4,6 +4,7 @@ import {
   createRegistryToolsPathMismatchDiagnostic,
   createRegistryToolsVersionExistsDiagnostic,
   createSchemaInvalidDiagnostic,
+  createDiagnostic,
   DiagnosticBag,
   type Result,
 } from '@uapkg/diagnostics';
@@ -28,16 +29,13 @@ import { sortVersionsNewestFirst } from '#registry-tools/mutation/VersionSorter.
  */
 export class AddPackageVersionPlanner {
   constructor(
-    _policy: ResolvedRegistryToolsPolicy,
+    private readonly policy: ResolvedRegistryToolsPolicy,
     private readonly paths: RegistryRepoPaths,
     private readonly store: ManifestStore,
     private readonly externalRegistry: ExternalRegistryPolicyValidator,
     private readonly dependencyReachability: DependencyReachabilityValidator,
     private readonly aggregator: RegistryToolsAggregator,
-  ) {
-    // The resolved policy is consumed transitively through the validators we compose.
-    void _policy;
-  }
+  ) {}
 
   async plan(request: AddPackageVersionRequest): Promise<Result<RegistryMutationPlan>> {
     const bag = new DiagnosticBag();
@@ -51,6 +49,22 @@ export class AddPackageVersionPlanner {
       bag.add(diag);
       this.aggregator.add(diag);
       return bag.toFailure();
+    }
+
+    if (!this.policy.allowGitDependencies) {
+      for (const bucket of ['dependencies', 'devDependencies', 'peerDependencies'] as const) {
+        for (const [dependency, dep] of Object.entries(versionResult.data[bucket] ?? {})) {
+          if (!dep.git) continue;
+          const diag = createDiagnostic(
+            'REGISTRY_TOOLS_GIT_DEPENDENCY_DENIED',
+            'error',
+            `Git dependency "${dependency}" is not permitted in new registry submissions.`,
+            { packageName: request.packageName, dependency, bucket },
+          );
+          bag.add(diag);
+          this.aggregator.add(diag);
+        }
+      }
     }
 
     // 2. Load existing manifest, if any.

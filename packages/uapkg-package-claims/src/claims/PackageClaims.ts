@@ -33,6 +33,10 @@ function normalizeBucket(
     result[name] = {
       version: normalized.version,
       ...(normalized.registry !== undefined ? { registry: normalized.registry } : {}),
+      ...(normalized.git !== undefined ? { git: normalized.git } : {}),
+      ...(normalized.branch !== undefined ? { branch: normalized.branch } : {}),
+      ...(normalized.commit !== undefined ? { commit: normalized.commit } : {}),
+      ...(normalized.subdirectory !== undefined ? { subdirectory: normalized.subdirectory } : {}),
     };
   }
   return result;

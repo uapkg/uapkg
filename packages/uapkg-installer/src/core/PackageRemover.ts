@@ -1,4 +1,4 @@
-import { rm } from 'node:fs/promises';
+import { changePluginTree, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
 import type { InstallPath } from '@uapkg/common-schema';
 import { createDiskRemoveFailedDiagnostic, DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
 import { workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
@@ -10,11 +10,17 @@ import { workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
  * outside this tree. Safe against partially-extracted state.
  */
 export class PackageRemover {
-  async remove(packageName: string, manifestRoot: string, installPath: InstallPath): Promise<Result<void>> {
+  async remove(
+    packageName: string,
+    manifestRoot: string,
+    installPath: InstallPath,
+    previous: OwnedFiles,
+    forget: () => Promise<void>,
+  ): Promise<Result<void>> {
     const bag = new DiagnosticBag();
     try {
       const target = await workspaceInstallPath(manifestRoot, installPath);
-      await rm(target, { recursive: true, force: true });
+      await changePluginTree(target, previous, undefined, forget);
       return ok(undefined);
     } catch (err) {
       bag.add(createDiskRemoveFailedDiagnostic(packageName, installPath as unknown as string, String(err)));

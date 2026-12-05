@@ -1,5 +1,6 @@
 import type { PackageName } from '@uapkg/common-schema';
-import type { Dependency, Lockfile, Manifest } from '@uapkg/package-manifest-schema';
+import type { Dependency, LockDependency, Lockfile, Manifest } from '@uapkg/package-manifest-schema';
+import type { Result } from '@uapkg/diagnostics';
 import type { DependencyBucket } from '#package-manifest/core/DependencyMutator.ts';
 
 /** Options shared by manifest operations. */
@@ -21,11 +22,14 @@ export interface PackageNode {
   readonly registry: string;
   readonly integrity: string;
   readonly gitTree?: string;
+  readonly git?: LockDependency['git'];
   readonly dependencies: ReadonlyMap<string, PackageNode>;
 }
 
 /** Options for the Resolver. */
 export interface ResolverOptions {
+  /** Registry context for Git dependencies declared at the project root. */
+  readonly gitDefaultRegistry?: string;
   /** Overrides to apply before resolution (from project manifest). */
   readonly overrides?: Record<string, Dependency>;
   /** If true, use lockfile and skip fresh resolution. */
@@ -64,9 +68,11 @@ export interface ManifestInstallReport {
   readonly lockfile: Lockfile;
   readonly heldBack: readonly HeldBackRelease[];
   readonly minimumReleaseAge: string;
+  readonly commitFiles?: () => Promise<Result<void>>;
 }
 
 export interface ManifestInstallOptions extends ResolverOptions {
+  readonly deferGitWrites?: boolean;
   /** The manifest as it was before `add`, `update`, or `remove` changed its dependencies. */
   readonly originalManifest?: Manifest;
   readonly stagedManifest?: Manifest;

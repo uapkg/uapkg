@@ -1,4 +1,14 @@
-import { AssetHashSchema, GitTreeSchema, PackageVersionSchema, RegistryNameSchema } from '@uapkg/common-schema';
+import {
+  AssetHashSchema,
+  GitBranchSchema,
+  GitCommitSchema,
+  GitSubdirectorySchema,
+  GitTreeSchema,
+  GitUrlSchema,
+  InstallPathSchema,
+  PackageVersionSchema,
+  RegistryNameSchema,
+} from '@uapkg/common-schema';
 import { z } from 'zod';
 
 /**
@@ -9,6 +19,20 @@ export const LockDependencySchema = z.object({
   registry: RegistryNameSchema,
   integrity: AssetHashSchema,
   gitTree: GitTreeSchema.optional(),
+  git: z
+    .object({
+      url: GitUrlSchema,
+      branch: GitBranchSchema.optional(),
+      subdirectory: GitSubdirectorySchema.optional(),
+      commit: GitCommitSchema,
+      requestedCommit: GitCommitSchema.optional(),
+      plain: z.boolean().optional(),
+      descriptor: z.string().min(1).optional(),
+      path: InstallPathSchema.optional(),
+    })
+    .strict()
+    .refine((value) => !(value.branch && value.requestedCommit), 'Specify a branch or requested commit, not both.')
+    .optional(),
   dependencies: z.record(z.string(), z.string()).optional(),
 });
 

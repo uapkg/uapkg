@@ -1,3 +1,4 @@
+import type { LockDependency } from '@uapkg/package-manifest-schema';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 import type { Command } from '#cli/commands/Command.ts';
 
@@ -18,6 +19,14 @@ export class ListCommand implements Command {
     private readonly root: CompositionRoot,
     private readonly options: ListCommandOptions,
   ) {}
+
+  private formatPackage(name: string, entry: LockDependency): string {
+    if (entry.git) {
+      const revision = entry.git.commit.slice(0, 12);
+      return `  ${name}@${entry.git.plain ? revision : entry.version + '#' + revision}  [${entry.git.url}]\n`;
+    }
+    return `  ${name}@${entry.version}  [${entry.registry}]\n`;
+  }
 
   public async execute(): Promise<number> {
     const manifestResult = await this.root.packageManifest.readManifest();
@@ -72,21 +81,21 @@ export class ListCommand implements Command {
 
     process.stdout.write(`${this.root.cwd}\n`);
     for (const name of declared) {
-      const locked = (lockfile.packages as Record<string, { version: string; registry: string }>)[name];
+      const locked = (lockfile.packages as Record<string, LockDependency>)[name];
       if (!locked) {
         process.stdout.write(`  ${name} (not in lockfile)\n`);
         continue;
       }
-      process.stdout.write(`  ${name}@${locked.version}  [${locked.registry}]\n`);
+      process.stdout.write(this.formatPackage(name, locked));
     }
     if (this.options.depth > 0) {
-      const remaining = Object.entries(
-        lockfile.packages as Record<string, { version: string; registry: string }>,
-      ).filter(([name]) => !declared.includes(name));
+      const remaining = Object.entries(lockfile.packages as Record<string, LockDependency>).filter(
+        ([name]) => !declared.includes(name),
+      );
       if (remaining.length > 0) {
         process.stdout.write('  --- transitive ---\n');
         for (const [name, locked] of remaining) {
-          process.stdout.write(`  ${name}@${locked.version}  [${locked.registry}]\n`);
+          process.stdout.write(this.formatPackage(name, locked));
         }
       }
     }

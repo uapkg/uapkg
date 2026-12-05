@@ -40,6 +40,7 @@ export class InstallCommand implements Command {
     const resolvePackages = () =>
       pm.installWithReport({
         ...this.options.resolution,
+        deferGitWrites: true,
         frozen: this.options.frozen,
         ignoreReleaseAge: this.options.ignoreReleaseAge === true,
         nowMs: this.options.resolution?.nowMs ?? Date.now(),
@@ -76,17 +77,38 @@ export class InstallCommand implements Command {
     const plan = report.plan;
     const hasBranchFailures = report.failed.length > 0 || report.skipped.length > 0;
 
-    const postDiagnostics = this.options.dryRun
-      ? []
-      : await this.root.lifecycle.install({
-          report,
-          manifest,
-          frozen: this.options.frozen,
-          ignoreScripts: this.options.ignoreScripts === true,
-          refresh: this.commandName === 'update',
-          retry: this.options.retry,
-          invocation: this.root.invocation ?? [this.commandName],
-        });
+    if (!this.options.dryRun && !hasBranchFailures && installResult.value.commitFiles) {
+      const committed = await installResult.value.commitFiles();
+      if (!committed.ok) return this.fail([...commandDiagnostics, ...committed.diagnostics]);
+    }
+    const revisions = plan.actions.flatMap((action) =>
+      action.git &&
+      action.type !== 'unchanged' &&
+      (this.options.dryRun || report.installed.includes(action.packageName))
+        ? [
+            {
+              name: action.packageName,
+              previous: previousLockfile?.packages[action.packageName]?.git?.commit,
+              current: action.git.commit,
+            },
+          ]
+        : [],
+    );
+    const gitOperation = [lockfile, previousLockfile].some((lock) =>
+      Object.values(lock?.packages ?? {}).some((entry) => entry.git),
+    );
+    const postDiagnostics =
+      this.options.dryRun || (gitOperation && hasBranchFailures)
+        ? []
+        : await this.root.lifecycle.install({
+            report,
+            manifest,
+            frozen: this.options.frozen,
+            ignoreScripts: this.options.ignoreScripts === true,
+            refresh: this.commandName === 'update',
+            retry: this.options.retry,
+            invocation: this.root.invocation ?? [this.commandName],
+          });
     const hasFailures = hasBranchFailures || postDiagnostics.some((d) => d.level === 'error');
 
     if (this.options.outputFormat === 'json') {
@@ -96,6 +118,7 @@ export class InstallCommand implements Command {
         data: {
           plan: plan.summary,
           installed: report.installed,
+          ...(revisions.length ? { revisions } : {}),
           failed: report.failed,
           skipped: report.skipped,
           incompleteClosure: report.incompleteClosure,
@@ -114,6 +137,11 @@ export class InstallCommand implements Command {
       plan.summary,
       this.options.dryRun || hasBranchFailures || report.incompleteClosure.length > 0,
     );
+    for (const revision of revisions) {
+      process.stdout.write(
+        `${revision.name}  ${revision.previous?.slice(0, 12) ?? '(new)'} -> ${revision.current.slice(0, 12)}\n`,
+      );
+    }
     progress.renderHeldBack(heldBack, minimumReleaseAge, {
       showEmpty: this.commandName === 'update',
       // A successful bare add saves a caret range. Repeating it may no longer allow the held-back major version.
