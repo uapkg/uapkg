@@ -1,0 +1,7 @@
+9cb2ea0994cfca6212e095a7f31d7c82b060ca77fe2e6ceb0754383fe8e3532e  uapkg-cli-1.9.0-darwin-arm64.tar.gz
+37270567fc94f3328a40eff89268e13fe54fdbbc668c2b46f2afd118ce037b98  uapkg-cli-1.9.0-darwin-x64.tar.gz
+a555d6b8dbb9f88769a16ff08ac53d2538780ec8193a4e7c6802e6427371daba  uapkg-cli-1.9.0-linux-arm64.tar.gz
+aa569db3a2a1d6aecf9432a8e495fab73bc50eded04153c5d75a6cbbb801b774  uapkg-cli-1.9.0-linux-x64-musl.tar.gz
+d491e9fc28b4912be94223c28f8bdbc18a971710b9c5644eefabb6fad2c04a9a  uapkg-cli-1.9.0-linux-x64.tar.gz
+629fd3f8d7b55a8e3ca0b5ef05cdd61a1a193333d17e863da8e1005af8b1c3d5  uapkg-cli-1.9.0-win-arm64.tar.gz
+d6e1b62451f9dacb0b36d592969ae98dd9386ab8bc500479eb20037a7d932cdb  uapkg-cli-1.9.0-win-x64.tar.gz
