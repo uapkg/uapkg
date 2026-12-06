@@ -1,5 +1,17 @@
 # @uapkg/pack
 
+## 1.9.2
+
+### Patch Changes
+
+- [`bb47d1e`](https://github.com/uapkg/uapkg/commit/bb47d1eca3af496f7be8826b7576931ebacf605d) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - Reject project dependency overrides when packing, publishing, or installing plugin artifacts.
+
+- Updated dependencies [[`bb47d1e`](https://github.com/uapkg/uapkg/commit/bb47d1eca3af496f7be8826b7576931ebacf605d)]:
+  - @uapkg/package-manifest-schema@1.9.2
+  - @uapkg/diagnostics@1.9.2
+  - @uapkg/lifecycle@1.9.2
+  - @uapkg/log@1.9.2
+
 ## 1.9.1
 
 ### Patch Changes

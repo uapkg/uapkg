@@ -1,5 +1,12 @@
 # @uapkg/client
 
+## 1.9.2
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @uapkg/common@1.9.2
+
 ## 1.9.1
 
 ### Patch Changes

@@ -1,5 +1,13 @@
 # @uapkg/registry-schema
 
+## 1.9.2
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @uapkg/common-schema@1.9.2
+  - @uapkg/diagnostics@1.9.2
+
 ## 1.9.1
 
 ### Patch Changes

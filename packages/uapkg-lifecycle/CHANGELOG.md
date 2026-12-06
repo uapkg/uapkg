@@ -1,5 +1,17 @@
 # @uapkg/lifecycle
 
+## 1.9.2
+
+### Patch Changes
+
+- Updated dependencies [[`bb47d1e`](https://github.com/uapkg/uapkg/commit/bb47d1eca3af496f7be8826b7576931ebacf605d)]:
+  - @uapkg/package-manifest-schema@1.9.2
+  - @uapkg/common@1.9.2
+  - @uapkg/config@1.9.2
+  - @uapkg/diagnostics@1.9.2
+  - @uapkg/installer@1.9.2
+  - @uapkg/integration@1.9.2
+
 ## 1.9.1
 
 ### Patch Changes

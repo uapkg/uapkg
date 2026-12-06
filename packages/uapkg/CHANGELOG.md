@@ -1,5 +1,32 @@
 # uapkg
 
+## 1.9.2
+
+### Patch Changes
+
+- Reject plugin manifests that declare project dependency overrides during packing, publication, and installation.
+
+- Updated dependencies [[`bb47d1e`](https://github.com/uapkg/uapkg/commit/bb47d1eca3af496f7be8826b7576931ebacf605d)]:
+  - @uapkg/package-manifest-schema@1.9.2
+  - @uapkg/pack@1.9.2
+  - @uapkg/package-claims@1.9.2
+  - @uapkg/client@1.9.2
+  - @uapkg/common@1.9.2
+  - @uapkg/common-schema@1.9.2
+  - @uapkg/config@1.9.2
+  - @uapkg/diagnostics@1.9.2
+  - @uapkg/diagnostics-format@1.9.2
+  - @uapkg/engine-discovery@1.9.2
+  - @uapkg/installer@1.9.2
+  - @uapkg/integration@1.9.2
+  - @uapkg/lifecycle@1.9.2
+  - @uapkg/log@1.9.2
+  - @uapkg/node-version-manager@1.9.2
+  - @uapkg/package-manifest@1.9.2
+  - @uapkg/registry-core@1.9.2
+  - @uapkg/registry-schema@1.9.2
+  - @uapkg/session@1.9.2
+
 ## 1.9.1
 
 ### Patch Changes
