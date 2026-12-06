@@ -89,6 +89,20 @@ describe('readPackagedManifest', () => {
 });
 
 describe('readPackageClaimsFromArchive', () => {
+  it('rejects overrides in a prebuilt artifact even if its manifest omits kind', async () => {
+    const archive = await makeArchive({
+      'uapkg.json': JSON.stringify({ name: 'my-plugin', version: '1.0.0', overrides: {} }),
+    });
+    const result = await readPackageClaimsFromArchive(archive);
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics).toMatchObject([
+      {
+        code: 'CLAIMS_MANIFEST_INVALID',
+        data: { issues: ['overrides: Overrides are not allowed in plugin manifests'] },
+      },
+    ]);
+  });
+
   it('produces normalized claims from the archive', async () => {
     const archive = await makeArchive({
       'uapkg.json': JSON.stringify({

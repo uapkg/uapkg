@@ -3,9 +3,32 @@ import {
   DependencySchema,
   LockfileSchema,
   ManifestSchema,
+  PluginOverridesSchema,
   normalizeDependencyDeclaration,
   toDependencyDeclaration,
 } from '../src/index.ts';
+
+describe('dependency overrides', () => {
+  const metadata = { name: 'mesh', version: '1.0.0' };
+
+  it('accepts overrides in the root project', () => {
+    const manifest = { ...metadata, kind: 'project', overrides: { shared: '1.0.0' } };
+    expect(ManifestSchema.parse(manifest).overrides).toEqual({ shared: { version: '1.0.0' } });
+  });
+
+  it('rejects any defined overrides field in a plugin', () => {
+    for (const overrides of [null, false, 0, '', [], {}, { shared: '1.0.0' }]) {
+      const manifest = { ...metadata, kind: 'plugin', overrides };
+      for (const schema of [PluginOverridesSchema, ManifestSchema]) {
+        const result = schema.safeParse(manifest);
+        expect(result.success).toBe(false);
+        expect(result.error?.issues).toMatchObject([
+          { path: ['overrides'], message: 'Overrides are not allowed in plugin manifests' },
+        ]);
+      }
+    }
+  });
+});
 
 describe('dependency registry normalization', () => {
   it('normalizes string shorthand to an inherited (absent) registry', () => {

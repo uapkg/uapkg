@@ -25,7 +25,6 @@ export interface PackManifest {
   dependencies?: Record<string, unknown>;
   devDependencies?: Record<string, unknown>;
   peerDependencies?: Record<string, unknown>;
-  overrides?: Record<string, unknown>;
 }
 
 export interface CollectedFile {

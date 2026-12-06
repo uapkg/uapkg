@@ -20,6 +20,38 @@ function writeBasicPluginFixture(root: string) {
 }
 
 describe('PackService', () => {
+  it.each(['before', 'after'] as const)('rejects plugin overrides %s prepack', async (stage) => {
+    const root = createTempDir();
+    try {
+      writeBasicPluginFixture(root);
+      const manifest = {
+        name: 'pkg',
+        version: '1.0.0',
+        lifecycle: { scripts: { prepack: 'prepare.mjs' } },
+      };
+      const invalid = { ...manifest, overrides: { shared: '2.0.0' } };
+      fs.writeFileSync(path.join(root, 'uapkg.json'), JSON.stringify(stage === 'before' ? invalid : manifest));
+      fs.writeFileSync(
+        path.join(root, 'prepare.mjs'),
+        `import fs from 'node:fs';
+         export default () => {
+           fs.writeFileSync('hook-ran.txt', 'yes');
+           fs.writeFileSync('uapkg.json', JSON.stringify(${JSON.stringify(invalid)}));
+         };`,
+      );
+      const archive = path.join(root, 'pkg.tgz');
+      const result = await new PackService().pack({ cwd: root, outFile: archive });
+      expect(result.ok).toBe(false);
+      expect(result.diagnostics).toMatchObject([
+        { code: 'MANIFEST_INVALID', data: { issues: ['overrides: Overrides are not allowed in plugin manifests'] } },
+      ]);
+      expect(fs.existsSync(path.join(root, 'hook-ran.txt'))).toBe(stage === 'after');
+      expect(fs.existsSync(archive)).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('ships an explicit override and imported helpers under one prefix for a scoped release', async () => {
     const root = createTempDir(),
       unpacked = createTempDir();

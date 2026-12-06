@@ -1,6 +1,10 @@
 import { PackageNameSchema, PackageVersionSchema } from '@uapkg/common-schema';
 import { DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
-import { DependencyDeclarationSchema, normalizeDependencyDeclaration } from '@uapkg/package-manifest-schema';
+import {
+  DependencyDeclarationSchema,
+  normalizeDependencyDeclaration,
+  PluginOverridesSchema,
+} from '@uapkg/package-manifest-schema';
 import { z } from 'zod';
 import {
   type ClaimedDependency,
@@ -14,6 +18,7 @@ import {
  * a newer client still yields claims for this one.
  */
 const ClaimsManifestSchema = z.looseObject({
+  ...PluginOverridesSchema.shape,
   name: PackageNameSchema,
   version: PackageVersionSchema,
   private: z.boolean().optional(),

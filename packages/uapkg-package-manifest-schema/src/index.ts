@@ -30,7 +30,11 @@ export {
 } from '#package-manifest-schema/manifest/DependencySchema.ts';
 export { type ManifestKind, ManifestKindSchema } from '#package-manifest-schema/manifest/ManifestKind.ts';
 export { type Manifest, ManifestSchema } from '#package-manifest-schema/manifest/ManifestSchema.ts';
-export { type PluginManifest, PluginManifestSchema } from '#package-manifest-schema/manifest/PluginManifestSchema.ts';
+export {
+  type PluginManifest,
+  PluginManifestSchema,
+  PluginOverridesSchema,
+} from '#package-manifest-schema/manifest/PluginManifestSchema.ts';
 export {
   type ProjectManifest,
   ProjectManifestSchema,

@@ -4,12 +4,13 @@ import { join } from 'node:path';
 import { safeJsonParse } from '@uapkg/common';
 import type { PackageName, PackageVersion } from '@uapkg/common-schema';
 import { createRegistryToolsOfficialPolicyViolationDiagnostic, DiagnosticBag, type Result } from '@uapkg/diagnostics';
-import { BaseManifestSchema } from '@uapkg/package-manifest-schema';
+import { BaseManifestSchema, PluginOverridesSchema } from '@uapkg/package-manifest-schema';
 import type { RegistryToolsAggregator } from '#registry-tools/aggregator/RegistryToolsAggregator.ts';
 import type { OfficialPackagePolicyReport } from '#registry-tools/contracts/RegistryToolsTypes.ts';
 
 const UAPKG_MANIFEST = 'uapkg.json';
 const UAPKG_LOCKFILE = 'uapkg.lock';
+const officialManifestSchema = BaseManifestSchema.extend(PluginOverridesSchema.shape);
 
 export interface OfficialRegistryPolicyRequest {
   /** Absolute path to the extracted package's root directory. */
@@ -27,6 +28,7 @@ export interface OfficialRegistryPolicyRequest {
  *  - `uapkg.json#name` must match the registry-declared package name.
  *  - `uapkg.json#version` must match the registry-declared version.
  *  - `uapkg.json#private: true` is rejected.
+ *  - Project-wide dependency overrides are forbidden in plugin submissions.
  *  - `uapkg.lock` must not be present.
  *  - Dependencies must not target external registries.
  *
@@ -66,7 +68,7 @@ export class OfficialRegistryPolicyValidator {
       return bag.toFailure();
     }
 
-    const validated = BaseManifestSchema.safeParse(parsed.value);
+    const validated = officialManifestSchema.safeParse(parsed.value);
     if (!validated.success) {
       const detail = validated.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
       this.report(bag, 'manifest-invalid', detail, manifestPath);

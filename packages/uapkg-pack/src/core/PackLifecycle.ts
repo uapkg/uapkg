@@ -36,12 +36,7 @@ export function excludedPackagePaths(root: string, manifest: PackManifest): (fil
     '.uapkg/lifecycle-work',
     '.uapkg/integration-transaction.json',
   ]);
-  for (const bucket of [
-    manifest.dependencies,
-    manifest.devDependencies,
-    manifest.peerDependencies,
-    manifest.overrides,
-  ]) {
+  for (const bucket of [manifest.dependencies, manifest.devDependencies, manifest.peerDependencies]) {
     for (const [name, declaration] of Object.entries(bucket ?? {})) {
       paths.add('Plugins/' + name);
       if (
