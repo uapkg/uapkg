@@ -5,7 +5,7 @@ import { assertPatchOutsidePluginDirectories, patchBase, readProjectPatch } from
 import { applyPluginPatch } from '#installer/patch/ApplyPluginPatch.ts';
 import type { ConfigInstance } from '@uapkg/config';
 import { type Diagnostic, DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
-import type { LockDependency, Lockfile } from '@uapkg/package-manifest-schema';
+import type { LockDependency, LockedPatch, Lockfile } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import pLimit from 'p-limit';
 import type {
@@ -238,7 +238,14 @@ export class Installer {
     name: string,
     lock: Lockfile,
     manifest: NonNullable<InstallerOptions['manifest']>,
-    options: { dryRun: boolean; force: boolean; onDiscardEdit?: (path: string) => void },
+    options: {
+      dryRun: boolean;
+      force: boolean;
+      selectedPaths?: ReadonlySet<string>;
+      remainingPatch?: { text: string; lock: LockedPatch };
+      onDiscardEdit?: (path: string) => void;
+      onChange?: (path: string, action: 'delete' | 'write') => void;
+    },
     commit: (record: () => Promise<void>) => Promise<void>,
   ): Promise<boolean> {
     const path = await workspaceInstallPath(workspace, pluginInstallPath(name, lock, manifest));
@@ -257,8 +264,12 @@ export class Installer {
         );
       const release = await this.getVerifiedRelease(lock, workspace, name, manifest);
       const owned = await this.getInstalledFiles(workspace, release);
-      await this.withVerifiedSnapshot(release, (upstream) =>
-        changePluginTree(
+      const entry = lockedPlugin(lock, name);
+      const selectedPaths = options.selectedPaths;
+      await this.withVerifiedSnapshot(release, async (upstream) => {
+        if (options.remainingPatch)
+          await applyPluginPatch(upstream, options.remainingPatch.text, patchBase(name, entry, release.registryId));
+        await changePluginTree(
           path,
           owned,
           upstream,
@@ -267,14 +278,27 @@ export class Installer {
               this.recordCapturedPatch(
                 workspace,
                 release,
-                { ...lockedPlugin(lock, name), patch: undefined },
+                { ...entry, patch: options.remainingPatch?.lock },
                 files,
                 'remove',
               ),
             ),
-          { dryRun: options.dryRun, discardConflictingEdits: options.force, onDiscardEdit: options.onDiscardEdit },
-        ),
-      );
+          {
+            dryRun: options.dryRun,
+            discardConflictingEdits: options.force,
+            onDiscardEdit: options.onDiscardEdit,
+            onChange: options.onChange,
+            checkChangedPath:
+              selectedPaths &&
+              ((path) => {
+                if (!selectedPaths.has(path))
+                  throw new Error(
+                    `The saved patch also changed "${path}" outside the selected files. Run "uapkg install" to apply the project's patch, then retry the removal.`,
+                  );
+              }),
+          },
+        );
+      });
       return true;
     };
     try {
@@ -287,12 +311,15 @@ export class Installer {
           `Removing the patch for ${name} would replace a directory, link or special file at:\n${files}\nUse ordinary plugin files at these paths, then retry.`,
           { cause: error },
         );
-      const retry = options.dryRun
-        ? `Run "uapkg patch remove ${name} --force --dry-run" to preview removing the patch and discarding those edits.`
+      const retry = options.selectedPaths
+        ? `To discard those edits, repeat the command with the same file selection and --force${options.dryRun ? ', omitting --dry-run' : ''}.`
         : `Run "uapkg patch remove ${name} --force" to discard those edits and remove the patch.`;
-      throw new Error(`Removing the patch for ${name} would discard installed edits in:\n${files}\n${retry}`, {
-        cause: error,
-      });
+      throw new Error(
+        `Removing ${options.selectedPaths ? 'the selected patch entries' : 'the patch'} for ${name} would discard installed edits in:\n${files}\n${retry}`,
+        {
+          cause: error,
+        },
+      );
     }
   }
 
@@ -436,7 +463,28 @@ export class Installer {
   ): Promise<Result<InstallReport>> {
     const bag = new DiagnosticBag();
     // 1. Inspect disk
-    const diskResult = await this.inspector.inspect(options.manifestRoot, lockfile, options.manifest, options.force);
+    const diskResult = await this.inspector.inspect(
+      options.manifestRoot,
+      lockfile,
+      options.manifest,
+      options.force,
+      options.dryRun
+        ? async (target, local, effects) => {
+            const reference = await this.getLinkReference(
+              options.manifestRoot,
+              lockfile,
+              target.name,
+              options.manifest,
+            );
+            return new LocalPluginLinks().link(
+              { ...target, expectedDescriptor: reference.descriptor, upstream: reference.upstream },
+              local,
+              undefined,
+              effects,
+            );
+          }
+        : undefined,
+    );
     if (!diskResult.ok) return diskResult as Result<never>;
 
     const releases = new Map<string, VerifiedRelease>();
@@ -513,13 +561,14 @@ export class Installer {
 
     // 3. Safety gate
     const verdictsResult = await this.safety.evaluatePlan(options.manifestRoot, plan.actions, options.force ?? false);
+    bag.mergeArray(diskResult.diagnostics);
+    bag.mergeArray(verdictsResult.diagnostics);
     if (!verdictsResult.ok) {
-      bag.mergeArray(verdictsResult.diagnostics);
       return bag.toFailure();
     }
 
     if (options.dryRun) {
-      return ok(this.emptyReport(plan));
+      return ok(this.emptyReport(plan), bag.all());
     }
 
     try {

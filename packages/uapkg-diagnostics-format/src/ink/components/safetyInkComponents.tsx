@@ -1,5 +1,4 @@
 import type {
-  SafetyOverriddenByForceDiagnostic,
   SafetyPathNotProjectManifestDiagnostic,
   SafetyTargetExistsNoManifestDiagnostic,
 } from '@uapkg/diagnostics';
@@ -40,13 +39,7 @@ function PathNotProjectManifest({ diagnostic }: DiagnosticBodyProps): ReactEleme
 }
 
 function OverriddenByForce({ diagnostic }: DiagnosticBodyProps): ReactElement {
-  const data = (diagnostic as SafetyOverriddenByForceDiagnostic).data;
-  return (
-    <Text>
-      Policy <Text color="yellow">{data.policy}</Text> bypassed for <Text color="cyan">{data.packageName}</Text> via
-      --force.
-    </Text>
-  );
+  return <Text>{diagnostic.message}</Text>;
 }
 
 export const safetyInkComponents: DiagnosticInkComponentMap = {

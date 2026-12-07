@@ -65,6 +65,6 @@ export class SafetyPolicyRegistry {
     }
 
     if (bag.hasErrors()) return bag.toFailure();
-    return ok(verdicts);
+    return ok(verdicts, bag.all());
   }
 }

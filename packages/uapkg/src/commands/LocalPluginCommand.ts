@@ -1,17 +1,25 @@
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, readdir, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { useForce } from '@uapkg/common';
+import { formatCliPathArgument, useForce } from '@uapkg/common';
 import { PackageNameSchema } from '@uapkg/common-schema';
 import { DiagnosticBag, type Result } from '@uapkg/diagnostics';
 import {
   checkoutDescriptor,
+  describeSwitchEffects,
   LocalPluginLinks,
   pluginInstallPath,
   preservedPluginName,
+  switchRequiresForce,
   type PluginSwitchEffect,
 } from '@uapkg/installer';
 import { planWorkspaceIntegration } from '@uapkg/integration/runtime';
-import { assertProjectPatchLocation, LockfileDiffer, LockfileWriter, readProjectPatch } from '@uapkg/package-manifest';
+import {
+  assertProjectPatchLocation,
+  LockfileDiffer,
+  LockfileWriter,
+  ManifestReader,
+  readProjectPatch,
+} from '@uapkg/package-manifest';
 import { ProjectManifestSchema, splitPatchSelector, type Lockfile } from '@uapkg/package-manifest-schema';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 import type { Command } from '#cli/commands/Command.ts';
@@ -20,7 +28,7 @@ import { gitTrackedPluginFileCount } from '#cli/commands/ProjectGit.ts';
 
 interface LocalPluginOptions {
   command: 'link' | 'unlink';
-  packageName: string;
+  packageName?: string;
   checkout?: string;
   dryRun?: boolean;
   outputFormat?: 'json' | 'text';
@@ -66,26 +74,42 @@ function updatedLockText(original: string | null, previous: Lockfile | null, res
   return JSON.stringify({ ...raw, ...resolved, packages }, null, 2) + '\n';
 }
 
-async function projectRelativeFolder(
-  workspace: string,
-  name: string,
-  folder?: string,
-  recorded?: string,
-): Promise<string> {
-  if (folder === undefined) {
-    const specify = `Run "uapkg link ${name} <plugin-folder>" with the folder containing the plugin's .uplugin file.`;
-    if (!recorded) throw new Error(`uapkg.json has no local folder for ${name}.\n${specify}`);
-    const info = await stat(resolve(workspace, recorded)).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
-    });
-    if (!info?.isDirectory())
-      throw new Error(`uapkg.json links ${name} to "${recorded}", but there is no folder there.\n${specify}`);
-    return recorded;
-  }
+async function recordedPluginFolder(workspace: string, name: string, recorded?: string) {
+  const specify = `Run "uapkg link ${name} <plugin-folder>" with the folder containing the plugin's .uplugin file.`;
+  if (!recorded) throw new Error(`uapkg.json has no local folder for ${name}.\n${specify}`);
+  const info = await stat(resolve(workspace, recorded)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+  });
+  if (!info?.isDirectory())
+    throw new Error(`uapkg.json links ${name} to "${recorded}", but there is no folder there.\n${specify}`);
+  return recorded;
+}
+
+function projectRelativeFolder(workspace: string, folder: string) {
   const absolute = resolve(workspace, folder);
   const path = relative(workspace, absolute);
   if (isAbsolute(path)) throw new Error(`The plugin folder "${absolute}" must be on the same drive as the project.`);
   return path.split(sep).join('/') || '.';
+}
+
+async function packageNameFromFolder(workspace: string, local: string) {
+  const source = resolve(workspace, local);
+  const children = await readdir(source, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+    throw new Error(`No plugin folder found at "${local}".\nUse the folder containing the plugin's .uplugin file.`);
+  });
+  const manifest = children.find((entry) => entry.name === 'uapkg.json');
+  if (!manifest) {
+    const argument = formatCliPathArgument(local) ?? '<plugin-folder>';
+    throw new Error(
+      `The folder "${local}" has no uapkg.json to identify the package.\nFrom the project folder, use the package name from the project's dependencies:\n  uapkg link <package-name> ${argument}`,
+    );
+  }
+  if (!manifest.isFile()) throw new Error(`Expected a regular uapkg.json file in "${local}".`);
+  const plugin = value(await new ManifestReader().read(source));
+  if (plugin.kind !== 'plugin')
+    throw new Error(`"${local}/uapkg.json" describes a project. Use the folder whose uapkg.json has "kind": "plugin".`);
+  return plugin.name;
 }
 
 export class LocalPluginCommand implements Command {
@@ -99,8 +123,13 @@ export class LocalPluginCommand implements Command {
     const preview: PluginSwitchEffect[] | undefined = dryRun ? [] : undefined;
     const projectFiles: string[] = [];
     const repair = command === 'link' && this.options.checkout === undefined;
+    let packageName = this.options.packageName;
     try {
-      const name = PackageNameSchema.parse(this.options.packageName);
+      const folder =
+        this.options.checkout === undefined ? undefined : projectRelativeFolder(this.root.cwd, this.options.checkout);
+      if (packageName === undefined && folder !== undefined)
+        packageName = await packageNameFromFolder(this.root.cwd, folder);
+      const name = PackageNameSchema.parse(packageName);
       const packages = this.root.packageManifest;
       const original = await readFile(join(this.root.cwd, 'uapkg.json'), 'utf8');
       const manifest = value(await packages.readManifest());
@@ -113,18 +142,40 @@ export class LocalPluginCommand implements Command {
         return 0;
       }
       const requestedLocal =
-        command === 'link'
-          ? await projectRelativeFolder(this.root.cwd, name, this.options.checkout, override?.local)
-          : undefined;
+        command === 'link' ? (folder ?? (await recordedPluginFolder(this.root.cwd, name, override?.local))) : undefined;
       const intent = ProjectManifestSchema.parse(JSON.parse(manifestWithCheckout(original, name, requestedLocal)));
       const originalLock = await readOptionalLock(this.root.cwd);
       const previous = value(await packages.readLockfileOptional());
+      let registrySource:
+        | {
+            registry: string;
+            version: string;
+            previousIntegrity: string;
+            currentIntegrity: string;
+            previousGitTree?: string;
+            currentGitTree?: string;
+            selected: 'previous' | 'resolved';
+          }
+        | undefined;
       const lockfile = value(
         await packages.preparePluginOperation(
           intent,
           previous,
           name,
-          (old) => this.root.installer.choosePluginRegistrySource(this.root.cwd, name, old, useForce()),
+          async (old, current) => {
+            const selected = await this.root.installer.choosePluginRegistrySource(this.root.cwd, name, old, useForce());
+            if (dryRun)
+              registrySource = {
+                registry: current.registry,
+                version: current.version,
+                previousIntegrity: old.integrity,
+                currentIntegrity: current.integrity,
+                previousGitTree: old.gitTree,
+                currentGitTree: current.gitTree,
+                selected,
+              };
+            return selected;
+          },
           command === 'unlink',
         ),
       );
@@ -194,8 +245,7 @@ export class LocalPluginCommand implements Command {
         let message = `${dryRun ? 'Would unlink' : 'Unlinked'} ${name}. The project no longer depends on it.`;
         if (inactive.length)
           message += `\nThe project still has a patch for ${inactive.join(', ')}. Run "uapkg patch remove ${name}" to remove it.`;
-        await this.reportSwitch(name, message, result.preservedPaths, result, preview, projectFiles);
-        return 0;
+        return await this.reportSwitch(name, message, result.preservedPaths, result, preview, projectFiles);
       }
       const installPath = pluginInstallPath(name, lockfile, manifest);
       const where = installPath.toLowerCase();
@@ -277,12 +327,19 @@ export class LocalPluginCommand implements Command {
           installPath,
           ...(patch && { patch: { path: patch.path, action: command === 'link' ? 'suspend' : 'apply' } }),
         });
-      await this.reportSwitch(name, message, preservedPaths, details, preview, projectFiles);
-      return 0;
+      if (registrySource) {
+        message += `\nRegistry "${registrySource.registry}" changed the source for ${name}@${registrySource.version}. `;
+        message +=
+          registrySource.selected === 'resolved'
+            ? 'With --force, uapkg would record the verified current registry source in uapkg.lock.'
+            : 'This switch would use the verified cached archive. With --force, uapkg would verify and record the current registry source.';
+        Object.assign(details, { registrySource });
+      }
+      return await this.reportSwitch(name, message, preservedPaths, details, preview, projectFiles);
     } catch (error) {
       const diagnostics = new DiagnosticBag();
       diagnostics.addError('PLUGIN_LINK_FAILED', error instanceof Error ? error.message : String(error), {
-        packageName: this.options.packageName,
+        ...(packageName && { packageName }),
       });
       if (this.options.outputFormat === 'json') this.root.json.emitError(command, diagnostics.all());
       else this.root.diagnostics.reportAll(diagnostics.all());
@@ -299,22 +356,27 @@ export class LocalPluginCommand implements Command {
     projectFiles: string[] = [],
   ) {
     if (preview) {
-      for (const entry of preview) {
-        if (entry.action === 'discard-edits' || entry.action === 'discard-copy') {
-          message +=
-            entry.action === 'discard-copy'
-              ? `\nWould discard the copy of ${name} at "${entry.path}", including its contents.`
-              : `\nWould discard these changes in "${entry.path}":`;
-          const visible = entry.files.slice(0, 12);
-          for (const file of visible) message += '\n  ' + file;
-          if (visible.length < entry.files.length)
-            message += `\n  ... and ${entry.files.length - visible.length} more. Add --json to list every file.`;
-        } else if (entry.action === 'preserve')
-          message += `\nWould keep ${entry.packageName ?? 'the files'} from "${entry.path}" at "${entry.destination}".`;
-        else message += `\nWould remove the link at "${entry.path}". The folder "${entry.source}" keeps its contents.`;
-      }
+      message = [message, ...describeSwitchEffects(name, preview)].join('\n');
       if (projectFiles.length) message += '\nWould update ' + projectFiles.join(', ') + '.';
       Object.assign(details, { effects: preview, projectFiles });
+      if (switchRequiresForce(preview) && !useForce()) {
+        const diagnostics = new DiagnosticBag();
+        diagnostics.addError(
+          'PLUGIN_LINK_FAILED',
+          'This switch requires --force. With --force:\n' +
+            message +
+            '\nTo make this switch, rerun with --force and omit --dry-run.',
+          {
+            ...details,
+            packageName: name,
+            dryRun: true,
+            requiresForce: true,
+          },
+        );
+        if (this.options.outputFormat === 'json') this.root.json.emitError(this.options.command, diagnostics.all());
+        else this.root.diagnostics.reportAll(diagnostics.all());
+        return 1;
+      }
     }
     if (paths.length) {
       const preserved = await Promise.all(
@@ -326,6 +388,7 @@ export class LocalPluginCommand implements Command {
       details.preserved = preserved;
     }
     this.report(name, message, details);
+    return 0;
   }
 
   private report(name: string, message: string, details: Record<string, unknown> = {}): void {

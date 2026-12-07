@@ -123,7 +123,13 @@ export async function changePluginTree(
   before: OwnedFiles,
   source?: string,
   commit?: (files: OwnedFiles) => Promise<void>,
-  options?: { dryRun?: boolean; discardConflictingEdits?: boolean; onDiscardEdit?: (path: string) => void },
+  options?: {
+    dryRun?: boolean;
+    discardConflictingEdits?: boolean;
+    onDiscardEdit?: (path: string) => void;
+    checkChangedPath?: (path: string) => void;
+    onChange?: (path: string, action: 'delete' | 'write') => void;
+  },
 ): Promise<OwnedFiles> {
   const after = source ? await packageFiles(source) : (Object.create(null) as OwnedFiles);
   const disk = await scan(target, false);
@@ -137,6 +143,7 @@ export async function changePluginTree(
     const oldHash = Object.hasOwn(before, key) ? before[key] : undefined;
     const newHash = Object.hasOwn(after, key) ? after[key] : undefined;
     if (oldHash === newHash) continue;
+    options?.checkChangedPath?.(key);
     let prefix = '';
     const blockedParent = key
       .split('/')
@@ -193,6 +200,7 @@ export async function changePluginTree(
     if (current !== undefined) observed.set(key, current);
   }
   if (conflicts.length) throw new PluginTreeConflict(target, conflicts.sort(), canDiscard);
+  for (const key of changed) options?.onChange?.(key, Object.hasOwn(after, key) ? 'write' : 'delete');
   if (options?.dryRun) return after;
   await mkdir(dirname(target), { recursive: true });
   const backup = await mkdtemp(join(dirname(target), '.uapkg-update-'));

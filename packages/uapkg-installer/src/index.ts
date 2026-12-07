@@ -34,6 +34,7 @@ export { type DiskStateEntry, DiskStateInspector } from '#installer/core/DiskSta
 export { Installer, type InstallerConstructorOptions } from '#installer/core/Installer.ts';
 export { InstallPlanner } from '#installer/core/InstallPlanner.ts';
 export { LocalPluginLinks, preservedPluginName, type PluginSwitchEffect } from '#installer/core/LocalPluginLinks.ts';
+export { describeSwitchEffects, switchRequiresForce } from '#installer/core/PluginSwitchPreview.ts';
 export { observePluginLink, type ObservedPluginLink } from '#installer/core/ObservedPluginLink.ts';
 export { checkoutDescriptor, lockedPlugin, pluginInstallPath } from '#installer/core/LocalPluginCheckout.ts';
 export { packageFiles } from '#installer/core/ManagedPluginTree.ts';
@@ -48,6 +49,7 @@ export {
 export { PackageExtractor } from '#installer/core/PackageExtractor.ts';
 export { PackageRemover } from '#installer/core/PackageRemover.ts';
 export { applyPluginPatch } from '#installer/patch/ApplyPluginPatch.ts';
+export { resolvePatchFilters } from '#installer/patch/PatchPathFilters.ts';
 export {
   capturePluginPatch,
   describeGeneratedFiles,

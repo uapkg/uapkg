@@ -3,10 +3,11 @@ import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { safeJsonParse } from '@uapkg/common';
 import type { InstallPath, PackageName, PackageVersion } from '@uapkg/common-schema';
-import { DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
+import { DiagnosticBag, type Result } from '@uapkg/diagnostics';
 import { type Lockfile, type Manifest, ManifestSchema } from '@uapkg/package-manifest-schema';
-import { LocalPluginLinks } from '#installer/core/LocalPluginLinks.ts';
-import { pluginInstallPath } from '#installer/core/LocalPluginCheckout.ts';
+import { LocalPluginLinks, type PluginSwitchEffect } from '#installer/core/LocalPluginLinks.ts';
+import { pluginInstallPath, type LocalPluginTarget } from '#installer/core/LocalPluginCheckout.ts';
+import { describeSwitchEffects, switchRequiresForce } from '#installer/core/PluginSwitchPreview.ts';
 
 /**
  * What we found at a given install path on disk.
@@ -34,8 +35,14 @@ export class DiskStateInspector {
     lockfile: Lockfile,
     manifest?: Manifest,
     force = false,
+    previewLink?: (
+      target: LocalPluginTarget,
+      local: string,
+      effects: PluginSwitchEffect[],
+    ) => ReturnType<LocalPluginLinks['link']>,
   ): Promise<Result<Map<PackageName, DiskStateEntry>>> {
     const result = new Map<PackageName, DiskStateEntry>();
+    const bag = new DiagnosticBag();
 
     for (const [pkgName, entry] of Object.entries(lockfile.packages)) {
       const relPath = pluginInstallPath(pkgName, lockfile, manifest);
@@ -46,7 +53,17 @@ export class DiskStateInspector {
             : undefined;
         if (local) {
           const target = { workspace: manifestRoot, name: pkgName, lockfile, installPath: relPath, manifest, force };
-          const found = await new LocalPluginLinks().inspect(target, local);
+          const effects: PluginSwitchEffect[] = [];
+          const found = previewLink
+            ? await previewLink(target, local, effects)
+            : await new LocalPluginLinks().inspect(target, local);
+          if (switchRequiresForce(effects)) {
+            const impact = describeSwitchEffects(pkgName, effects).join('\n');
+            const data = { packageName: pkgName, path: relPath, dryRun: true, requiresForce: true, effects };
+            if (!force)
+              bag.addError('PLUGIN_LINK_FAILED', `Linking ${pkgName} requires --force. With --force:\n${impact}`, data);
+            else bag.addInfo('PLUGIN_LINK_FORCE_PREVIEW', `Linking ${pkgName} with --force:\n${impact}`, data);
+          }
           result.set(pkgName as PackageName, {
             path: relPath,
             exists: true,
@@ -60,13 +77,12 @@ export class DiskStateInspector {
         const absPath = await workspaceInstallPath(manifestRoot, relPath);
         result.set(pkgName as PackageName, await this.inspectOne(absPath, relPath));
       } catch (err) {
-        const bag = new DiagnosticBag();
         bag.addError('INSTALL_PATH_INVALID', String(err), { name: pkgName, path: relPath });
         return bag.toFailure();
       }
     }
 
-    return ok(result);
+    return bag.toResult(result);
   }
 
   private async inspectOne(absPath: string, relPath: InstallPath): Promise<DiskStateEntry> {

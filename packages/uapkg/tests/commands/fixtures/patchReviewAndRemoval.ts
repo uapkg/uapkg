@@ -47,9 +47,9 @@ export async function verifyPatchReviewAndRemoval(
   const previousOverrides = changedManifest.overrides;
   changedManifest.overrides = { ...previousOverrides, mesh: { version: '*', path: 'Plugins/NewMesh' } };
   await writeFile(uri, JSON.stringify(changedManifest));
-  expect((await run([...remove, '--dry-run'], 1)).replace(/\s+/g, ' ')).toContain(
-    'uapkg patch remove mesh --force --dry-run',
-  );
+  const blockedPreview = await run([...remove, '--dry-run'], 1);
+  expect(blockedPreview).toContain('asset.txt');
+  expect(blockedPreview).toMatch(/discard/i);
   const preview = await run([...remove, '--force', '--dry-run']);
   expect(preview).toContain('original contents in Plugins/mesh');
   expect(preview).toContain('Would discard unsaved edits in Plugins/mesh:\n  asset.txt');
@@ -91,11 +91,45 @@ export async function verifyPatchReviewAndRemoval(
   await unlink(personal);
 
   await writeFile(text, 'saved while installed\n');
-  await run(['patch', 'update', 'mesh']);
+  await mkdir(join(installed, 'Content'), { recursive: true });
+  await writeFile(join(installed, binaryPath), bytes);
+  await run(['patch', 'update', 'mesh', '--binary']);
+  const removeAsset = [...remove, '--include', 'Content\\**\\*.uasset'];
+  const firstLock = await readFile(lock);
+  const safePreview = JSON.parse(await run([...removeAsset, '--dry-run', '--json'])).data;
+  expect(safePreview).toMatchObject({ removedPaths: [binaryPath], remainingPaths: ['asset.txt'] });
+  const unsavedAsset = Buffer.from([0, 123, 45]);
+  await writeFile(join(installed, binaryPath), unsavedAsset);
+  expect(await run([...removeAsset, '--dry-run'], 1)).toContain(binaryPath);
+  const forcePreview = JSON.parse(await run([...removeAsset, '--force', '--dry-run', '--json'])).data;
+  expect(forcePreview.discardedEdits).toEqual([binaryPath]);
+  expect(await readFile(join(installed, binaryPath))).toEqual(unsavedAsset);
+  expect(await readFile(lock)).toEqual(firstLock);
+  await run([...removeAsset, '--force']);
+  await expect(readFile(join(installed, binaryPath))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await readFile(text, 'utf8')).toBe('saved while installed\n');
+  expect(JSON.parse(await run([...show, '--json'])).data.patches[0].files.map((f: { path: string }) => f.path)).toEqual(
+    ['asset.txt'],
+  );
+  await run(['install', '--frozen', '--json']);
+
+  // Drop the same entry from a suspended patch. The sibling folder has its own copy.
+  await mkdir(join(installed, 'Content'), { recursive: true });
+  await writeFile(join(installed, binaryPath), bytes);
+  await run(['patch', 'update', 'mesh', '--binary']);
   await run(['link', 'mesh', sibling]);
   const siblingAsset = await readFile(join(sibling, 'asset.txt'));
+  await mkdir(join(sibling, 'Content'), { recursive: true });
+  await writeFile(join(sibling, binaryPath), unsavedAsset);
+  await run([...remove, '--exclude', 'asset.txt']);
+  expect(await realpath(installed)).toBe(await realpath(sibling));
+  expect(await readFile(join(sibling, binaryPath))).toEqual(unsavedAsset);
   expect(await run(show)).toContain('+saved while installed');
-  await run(remove);
+  await run(['unlink', 'mesh']);
+  expect(await readFile(text, 'utf8')).toBe('saved while installed\n');
+  await expect(readFile(join(installed, binaryPath))).rejects.toMatchObject({ code: 'ENOENT' });
+  await run(['link', 'mesh', sibling]);
+  await run([...remove, '--include', 'asset.txt']);
   expect(await realpath(installed)).toBe(await realpath(sibling));
   expect(await readFile(join(sibling, 'asset.txt'))).toEqual(siblingAsset);
   expect(JSON.parse(await readFile(uri, 'utf8')).patchedDependencies).toBeUndefined();

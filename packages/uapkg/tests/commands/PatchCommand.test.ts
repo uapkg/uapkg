@@ -278,7 +278,18 @@ describe('patch command', () => {
     expect(
       await new PatchCommand(root, { action: 'update', packageName: name, dryRun: true, json: true }).execute(),
     ).toBe(1);
-    expect(failureMessage()).toContain(`uapkg patch update ${name} --force --dry-run`);
+    expect(failureMessage()).toContain(
+      'With --force, the project patch would use your installed changes for:\n  Source/file.cpp',
+    );
+    expect(JSON.parse(output.mock.calls.at(-1)![0]).diagnostics[0].data).toMatchObject({
+      requiresForce: true,
+      replacedPatchFiles: ['Source/file.cpp'],
+    });
+    expect(await withForce(true, () => update(true))).toBe(0);
+    expect(JSON.parse(output.mock.calls.at(-1)![0]).data).toMatchObject({
+      saved: false,
+      replacedPatchFiles: ['Source/file.cpp'],
+    });
     expect(await readFile(join(game, path), 'utf8')).toBe(divergent);
     expect(await withForce(true, () => update())).toBe(0);
     expect(await readFile(join(game, path), 'utf8')).toContain('latest installed edit');

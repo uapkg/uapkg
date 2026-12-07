@@ -1,15 +1,20 @@
 import type { Argv } from 'yargs';
+import { PackageNameSchema } from '@uapkg/common-schema';
 import type { CommandLineSink, UAPKGCommandModule } from '#cli/cli/parsing/contracts/UAPKGCommandModule.ts';
 
 export class LocalPluginCommandModule implements UAPKGCommandModule {
   register(parser: Argv, sink: CommandLineSink): Argv {
     return parser
       .command(
-        'link <package> [folder]',
+        'link <target> [folder]',
         'Use a local plugin folder, or repair the link recorded in uapkg.json',
         (args) =>
           args
-            .positional('package', { type: 'string', demandOption: true })
+            .positional('target', {
+              type: 'string',
+              demandOption: true,
+              describe: 'Package name or plugin folder such as ../MeshTools',
+            })
             .positional('folder', { type: 'string', describe: 'Plugin folder to use instead of the recorded folder' })
             .option('dry-run', { type: 'boolean', describe: 'Show what would change in the project' })
             .option('json', { type: 'boolean', describe: 'Emit machine-readable output' }),
@@ -17,8 +22,9 @@ export class LocalPluginCommandModule implements UAPKGCommandModule {
           sink.set({
             command: 'link',
             cwd: process.cwd(),
-            packageName: args.package,
-            checkout: args.folder,
+            ...(args.folder === undefined && !PackageNameSchema.safeParse(args.target).success
+              ? { checkout: args.target }
+              : { packageName: args.target, checkout: args.folder }),
             ...(args['dry-run'] && { dryRun: true }),
             outputFormat: args.json ? 'json' : 'text',
           }),

@@ -10,6 +10,7 @@ export function resolvePatchFilters(
   files: ReadonlySet<string>,
   directories: ReadonlySet<string> | undefined,
   name: string,
+  source: 'working' | 'saved' = 'working',
 ) {
   const filters = [];
   const seen = new Set<string>();
@@ -54,7 +55,9 @@ export function resolvePatchFilters(
     // Minimatch can optimize singleton character classes into plain strings.
     if (matcher && option === 'include' && !matches.size && !matcher.hasMagic() && !/\[[^/\]]+\]/.test(path))
       throw new Error(
-        `No plugin file or folder matches --include "${path}".\nRun "uapkg patch status ${name}" to see changed files. Use a path relative to the plugin folder.`,
+        source === 'saved'
+          ? `No saved patch file or folder matches --include "${path}".\nRun "uapkg patch show ${name}" to see the saved paths.`
+          : `No plugin file or folder matches --include "${path}".\nRun "uapkg patch status ${name}" to see changed files. Use a path relative to the plugin folder.`,
       );
     filters.push({ option, path, matches });
   }

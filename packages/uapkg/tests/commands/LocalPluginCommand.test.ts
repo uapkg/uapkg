@@ -3,6 +3,7 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 import { PackageNameSchema } from '@uapkg/common-schema';
+import { withForce } from '@uapkg/common';
 import { ok } from '@uapkg/diagnostics';
 import { patchBase, serializePluginPatch } from '@uapkg/package-manifest';
 import { PackageRegistryManifestSchema } from '@uapkg/registry-schema';
@@ -18,6 +19,45 @@ const manifest = { name: 'game', version: '1.0.0', kind: 'project', dependencies
 const plugin = { name: 'mesh', kind: 'plugin', version: '1.0.0' };
 const write = (file: string, data: unknown) => writeFile(file, JSON.stringify(data));
 const link = () => new LocalPluginCommand(root, { command: 'link', packageName: 'mesh', checkout }).execute();
+
+it('links the package named by a folder and records its project-relative path', async () => {
+  const folder = '../Mesh work';
+  await rename(checkout, join(workspace, folder));
+  const report = vi.spyOn(root.json, 'emitSuccess');
+  const options = { command: 'link', checkout: folder, outputFormat: 'json' } as const;
+  for (const dryRun of [true, false]) {
+    expect(await new LocalPluginCommand(root, { ...options, dryRun }).execute()).toBe(0);
+    expect(report.mock.lastCall?.[1]).toMatchObject({ packageName: 'mesh', local: folder });
+    const project = JSON.parse(await readFile(join(workspace, 'uapkg.json'), 'utf8'));
+    if (dryRun) expect(project.overrides).toBeUndefined();
+    else expect(project.overrides.mesh.local).toBe(folder);
+  }
+});
+
+it('resolves a folder-only argument from the invoking directory and requires a project dependency', async () => {
+  const subdir = join(workspace, 'Source');
+  await mkdir(subdir);
+  await write(join(workspace, 'uapkg.json'), { ...manifest, dependencies: {} });
+  const project = await readFile(join(workspace, 'uapkg.json'));
+  const lock = await readFile(join(workspace, 'uapkg.lock'));
+  const report = JSON.parse(await fixtureCli(subdir, ['link', join('..', '..', 'checkout'), '--dry-run', '--json'], 1));
+  expect(report.diagnostics[0]).toMatchObject({
+    message: expect.stringContaining('The project does not depend on "mesh"'),
+    data: { packageName: 'mesh' },
+  });
+  expect(await readFile(join(workspace, 'uapkg.json'))).toEqual(project);
+  expect(await readFile(join(workspace, 'uapkg.lock'))).toEqual(lock);
+});
+
+it('explains the named form for a plain Git folder with no manifest and keeps scoped name repair', async () => {
+  const folder = '../Mesh work';
+  await rm(join(checkout, 'uapkg.json'));
+  await rename(checkout, join(workspace, folder));
+  const plain = JSON.parse(await fixtureCli(workspace, ['link', folder, '--dry-run', '--json'], 1));
+  expect(plain.diagnostics[0].message).toContain('uapkg link <package-name> "../Mesh work"');
+  const named = JSON.parse(await fixtureCli(workspace, ['link', '@team/mesh', '--dry-run', '--json'], 1));
+  expect(named.diagnostics[0].message).toContain('uapkg.json has no local folder for @team/mesh.');
+});
 
 it('reports a project diagnostic without creating game state in a standalone plugin', async () => {
   const result = await fixtureCli(checkout, ['link', 'mesh', '.', '--json'], 1);
@@ -239,7 +279,7 @@ it('uses the project index, its case setting, and exact directory boundaries', a
   }
 });
 
-it('keeps a blocked preview in dry-run mode when suggesting a forced retry', async () => {
+it('shows the exact preservation destination on the first blocked preview without writing state', async () => {
   const destination = join(workspace, 'Plugins/mesh');
   await mkdir(destination, { recursive: true });
   await write(join(destination, 'uapkg.json'), { ...plugin, name: 'other' });
@@ -255,10 +295,42 @@ it('keeps a blocked preview in dry-run mode when suggesting a forced retry', asy
     }).execute(),
   ).toBe(1);
   expect(failure).toHaveBeenCalledWith('link', [
-    expect.objectContaining({ message: expect.stringContaining('uapkg link mesh ../checkout --force --dry-run') }),
+    expect.objectContaining({
+      message: expect.stringContaining('Would keep other from "Plugins/mesh" at ".uapkg/state/preserved/'),
+      data: expect.objectContaining({
+        dryRun: true,
+        requiresForce: true,
+        effects: [expect.objectContaining({ action: 'preserve', packageName: 'other', path: 'Plugins/mesh' })],
+      }),
+    }),
   ]);
   await expect(lstat(join(workspace, '.uapkg'))).rejects.toMatchObject({ code: 'ENOENT' });
   expect((await lstat(destination)).isDirectory()).toBe(true);
+});
+
+it('shows how force changes the registry source selected for the same version', async () => {
+  const old = 'sha256:' + '2'.repeat(64);
+  const file = join(workspace, 'uapkg.lock');
+  await write(file, {
+    lockfileVersion: 1,
+    packages: { mesh: { version: '1.0.0', registry: 'default', integrity: old } },
+  });
+  const original = await readFile(file);
+  vi.spyOn(root.installer, 'choosePluginRegistrySource').mockImplementation(
+    async (_workspace, _name, _previous, force) => (force ? 'resolved' : 'previous'),
+  );
+  const json = vi.spyOn(root.json, 'emitSuccess');
+  const options = { command: 'link', packageName: 'mesh', checkout, dryRun: true, outputFormat: 'json' } as const;
+  for (const force of [false, true]) {
+    expect(await withForce(force, () => new LocalPluginCommand(root, options).execute())).toBe(0);
+    expect(json.mock.lastCall?.[1]).toMatchObject({
+      message: expect.stringContaining(
+        force ? 'would record the verified current registry source' : 'would use the verified cached archive',
+      ),
+      registrySource: { previousIntegrity: old, selected: force ? 'resolved' : 'previous' },
+    });
+    expect(await readFile(file)).toEqual(original);
+  }
 });
 
 it('leaves an unfinished host integration transaction intact during a preview', async () => {

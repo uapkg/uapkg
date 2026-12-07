@@ -63,6 +63,10 @@ be in the project's dependency graph. The command records the folder in `uapkg.j
 and links the installed plugin directory to it. Edits through either directory are immediately
 visible in the other. Each project can choose its own plugin folder.
 
+When the sibling folder has a plugin `uapkg.json`, `uapkg link ../MeshTools` reads the
+package name from that file. For a plain Git plugin with only a `.uplugin` descriptor,
+use the two-argument form to supply the package name.
+
 To switch folders, run `uapkg link mesh-tools ../OtherMeshTools`. The project now
 uses that folder and both folders keep their edits. If you edit the `local` path in
 `uapkg.json` directly, run `uapkg install` to apply it.
@@ -78,8 +82,8 @@ Unlink also handles a link that points to a different folder. It leaves the cont
 of both plugin folders intact. Repeating unlink succeeds when the plugin is already unlinked.
 
 To see what a switch would do, add `--dry-run` to the link or unlink command.
-For example, `uapkg link mesh-tools ../MeshTools --force --dry-run` lists the
-installed edits it would discard or the location where it would keep a different plugin.
+If the switch needs `--force`, the first preview explains why it is blocked and
+shows which edits forcing it would discard or where it would keep a different plugin.
 `uapkg unlink mesh-tools --dry-run` shows which dependency it would install
 and which saved patch it would apply. Run the same command without `--dry-run`
 to make the switch.
@@ -180,10 +184,17 @@ plugin is linked. `uapkg patch status mesh-tools` shows edits since the last sav
 `uapkg patch remove mesh-tools --dry-run` previews removal. Run
 `uapkg patch remove mesh-tools` to remove the project's patch and update the
 lockfile. In an installed plugin, removal returns affected files to their
-upstream contents and keeps unrelated edits. If an unsaved edit would be lost,
-the command lists its path. Use `--force --dry-run` to review the files whose
-unsaved edits would be discarded, then `--force` to proceed. A linked sibling
+upstream contents and keeps unrelated edits. If unsaved edits would be lost,
+the first dry run lists them. Add `--force` to discard those edits when removing
+the patch. A linked sibling
 keeps its contents and the next unlink installs the original plugin.
+
+To drop one file from a saved patch, run
+`uapkg patch remove mesh-tools --include "Content/Preview.uasset" --dry-run`.
+The preview shows which saved entries would be removed and which would remain.
+The same file, folder and glob filters used by `patch update` work here. Removing
+the last entry removes the patch. While a plugin is linked, removing entries
+changes the project's saved patch for the next unlink.
 
 When saving a patch in a Git project, uapkg checks the attributes for that patch path.
 If the patch needs a line-ending rule, uapkg adds one for that file and prints the

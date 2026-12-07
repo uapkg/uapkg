@@ -60,11 +60,12 @@ interface EntryPlan {
   files?: OwnedFiles;
   preserve?: boolean;
   discardEdits?: string[];
+  saveCommand?: string;
   replacement?: ReplacementPluginIdentity;
 }
 
 export type PluginSwitchEffect =
-  | { action: 'discard-edits'; path: string; files: string[] }
+  | { action: 'discard-edits'; path: string; files: string[]; saveCommand?: string }
   | { action: 'discard-copy'; path: string; files: string[] }
   | { action: 'preserve'; path: string; destination: string; packageName?: string }
   | { action: 'remove-link'; path: string; source: string };
@@ -221,14 +222,6 @@ function occupiedDestination(
   folder?: { name?: string },
 ) {
   const pluginName = folder?.name;
-  if (target.dryRun) {
-    const occupant = pluginName
-      ? `"${path}" contains a plugin named "${pluginName}".`
-      : `A file or folder already exists at "${path}".`;
-    return new Error(
-      `${occupant}\nRun ${commandFor(target, operation, local, true)} to see where uapkg would keep it.`,
-    );
-  }
   if (pluginName && pluginName !== target.name && operation !== 'detach') {
     const entry = target.lockfile && lockedPlugin(target.lockfile, target.name);
     const install = entry
@@ -566,7 +559,8 @@ export class LocalPluginLinks {
     if (owned) {
       const declaredName = await readPluginPackageName(path);
       if (declaredName && declaredName !== target.name) {
-        if (!target.force) throw occupiedDestination(target, path, operation, local, true, { name: declaredName });
+        if (!target.force && !target.dryRun)
+          throw occupiedDestination(target, path, operation, local, true, { name: declaredName });
         await assertNoProtectedProjectData(path);
         return { identity, preserve: true };
       }
@@ -614,6 +608,14 @@ export class LocalPluginLinks {
       const patchCommand = displayCommand(
         `uapkg patch update ${target.name}${flags}${binary ? ' --include-binary-changes' : ''}`,
       );
+      if (target.dryRun) {
+        await assertNoProtectedProjectData(path);
+        return {
+          identity,
+          discardEdits: changed.map((entry) => entry.path),
+          ...(selected.length && !alreadyLocal ? { saveCommand: patchCommand } : {}),
+        };
+      }
       const lines: string[] = [];
       if (edits.length) lines.push(`Local changes in "${path}": ${edits.join(', ')}.`);
       if (generated.length) lines.push(`The installed plugin contains ${describeGeneratedFiles(generated)}.`);
@@ -629,11 +631,7 @@ export class LocalPluginLinks {
         : edits.length
           ? 'the generated files and any unsaved plugin edits'
           : 'the generated files';
-      lines.push(
-        target.dryRun
-          ? `To preview which files uapkg would discard, run ${commandFor(target, operation, local, true)}.`
-          : `To discard ${discard}, run ${commandFor(target, operation, local, true)}.`,
-      );
+      lines.push(`To discard ${discard}, run ${commandFor(target, operation, local, true)}.`);
       throw new Error(lines.join('\n'));
     }
     const git = target.lockfile && lockedPlugin(target.lockfile, target.name).git;
@@ -650,14 +648,14 @@ export class LocalPluginLinks {
       }
       if (await matchesReplacementPlugin(path, replacement)) {
         await assertNoProtectedProjectData(path);
-        if (!target.force)
+        if (!target.force && !target.dryRun)
           throw new Error(
-            `A copy of ${target.name} already exists at "${path}".\nRun ${commandFor(target, operation, local, true)} ${target.dryRun ? 'to preview which files uapkg would discard' : 'to discard this copy and continue'}.`,
+            `A copy of ${target.name} already exists at "${path}".\nRun ${commandFor(target, operation, local, true)} to discard this copy and continue.`,
           );
         return { identity, replacement };
       }
     }
-    if (!target.force)
+    if (!target.force && !target.dryRun)
       throw occupiedDestination(
         target,
         path,
@@ -805,7 +803,7 @@ export class LocalPluginLinks {
     if (preview) {
       if (await entryIdentity(join(dir, 'switch')))
         throw new Error(
-          `An earlier link operation for ${target.name} is unfinished. Run ${commandFor({ ...target, dryRun: false }, operation, local, target.force)} to finish it.`,
+          `An earlier link operation for ${target.name} is unfinished. Its result determines which files this switch would affect. Run ${commandFor({ ...target, dryRun: false }, operation, local)} to finish it, then retry the preview.`,
         );
       return use(dir, []);
     }
@@ -828,7 +826,12 @@ export class LocalPluginLinks {
       const files = (await changedPluginEntries(path, {})).map((entry) => entry.path);
       effects.push({ action: 'discard-copy', path: relativePath, files });
     } else if (plan.discardEdits) {
-      effects.push({ action: 'discard-edits', path: relativePath, files: plan.discardEdits });
+      effects.push({
+        action: 'discard-edits',
+        path: relativePath,
+        files: plan.discardEdits,
+        ...(plan.saveCommand && { saveCommand: plan.saveCommand }),
+      });
     } else if (plan.symlink) {
       const link = resolve(dirname(path), await readlink(path));
       const source = relative(target.workspace, link).split(sep).join('/') || '.';

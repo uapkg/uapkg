@@ -1,5 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -109,6 +109,9 @@ describe('Git install and local project state', () => {
   it('discards matching Git plugin copies and keeps different plugins on forced link and unlink', async () => {
     const { game, checkout } = await createGitProject('manifest-game', 'Plugins/PackagedMesh');
     await fixtureCli(game, ['install']);
+    await fixtureCli(game, ['link', checkout]);
+    expect(await realpath(join(game, 'Plugins/mesh'))).toBe(await realpath(checkout));
+    await fixtureCli(game, ['unlink', 'mesh']);
     await writeFile(join(game, 'Plugins/mesh/asset.txt'), 'patched Git asset\n');
     await fixtureCli(game, ['patch', 'update', 'mesh']);
     await writeFile(join(checkout, 'asset.txt'), 'sibling edits\n');

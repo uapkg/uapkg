@@ -31,12 +31,12 @@ export class NoMarkerPolicy implements SafetyPolicy {
     if (context.force) {
       return {
         kind: 'warn',
-        diagnostics: [createSafetyOverriddenByForceDiagnostic(action.packageName, this.id)],
+        diagnostics: [createSafetyOverriddenByForceDiagnostic(action.packageName, this.id, action.path)],
       };
     }
     return {
       kind: 'block',
-      diagnostics: [createSafetyTargetExistsNoManifestDiagnostic(action.packageName, action.path as unknown as string)],
+      diagnostics: [createSafetyTargetExistsNoManifestDiagnostic(action.packageName, action.path)],
     };
   }
 

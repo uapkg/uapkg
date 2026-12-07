@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vite-plus/test';
 import { PackageNameSchema } from '@uapkg/common-schema';
-import { patchHash, serializePluginPatch } from '@uapkg/package-manifest';
+import { parsePluginPatch, patchHash, serializePluginPatch } from '@uapkg/package-manifest';
+import type { PatchSelection } from '@uapkg/installer';
 import { LockfileSchema, ProjectManifestSchema } from '@uapkg/package-manifest-schema';
 import type { CompositionRoot } from '../../src/app/CompositionRoot.ts';
 import { removeSavedPatch } from '../../src/commands/RemoveSavedPatch.ts';
@@ -175,4 +176,194 @@ it.each(['no lock', 'linked with a lock'])('recognizes an uppercase Git selector
   );
   expect(result).toHaveProperty('files.length', 1);
   await expect(readFile(join(cwd, 'Mesh.patch'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it.each(['registry', 'git'])(
+  'removes selected entries from a suspended %s patch without touching the link',
+  async (source) => {
+    const cwd = await mkdtemp(join(tmpdir(), 'uapkg-scoped-removal-'));
+    dirs.push(cwd);
+    const name = PackageNameSchema.parse('mesh');
+    const commit = 'a'.repeat(40);
+    const git = { url: 'https://example.com/mesh.git', commit };
+    const subject = source === 'git' ? { git } : { registryId: '1'.repeat(64) };
+    const base = { name, version: '1.0.0', integrity: patchHash('archive'), ...subject };
+    const onlyInPatch = ['Content/Preview.uasset', 'Content/Keep.uasset'];
+    const added = onlyInPatch.map((path) => {
+      const data = Buffer.from(path);
+      return { path, before: null, after: patchHash(data), binary: true, body: data.toString('base64') + '\n' };
+    });
+    const saved = serializePluginPatch(base, added);
+    const manifestText = JSON.stringify({
+      kind: 'project',
+      name: 'sample',
+      version: '1.0.0',
+      overrides: { mesh: { local: 'dev' } },
+      patchedDependencies: { ['mesh@' + (source === 'git' ? commit : base.version)]: 'Mesh.patch' },
+    });
+    const lockText = JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        mesh: {
+          registry: 'default',
+          version: base.version,
+          integrity: base.integrity,
+          ...(source === 'git' && { git: { ...git, descriptor: 'Mesh' } }),
+          patch: {
+            path: 'Mesh.patch',
+            digest: patchHash(saved),
+            binaryDigests: parsePluginPatch(saved).binaryDigests,
+            ...(source === 'registry' && { registryId: '1'.repeat(64) }),
+          },
+        },
+      },
+    });
+    await mkdir(join(cwd, 'Plugins'));
+    await mkdir(join(cwd, 'dev', 'Content'), { recursive: true });
+    const siblingFile = join(cwd, 'dev', onlyInPatch[0]!);
+    await writeFile(siblingFile, 'personal edit');
+    await symlink(join(cwd, 'dev'), join(cwd, 'Plugins', 'mesh'), process.platform === 'win32' ? 'junction' : 'dir');
+    const patch = join(cwd, 'Mesh.patch');
+    await writeFile(patch, saved);
+    await writeFile(join(cwd, 'uapkg.json'), manifestText);
+    await writeFile(join(cwd, 'uapkg.lock'), lockText);
+    const run = async (selection: PatchSelection, dryRun = false) => {
+      const manifest = await readFile(join(cwd, 'uapkg.json'), 'utf8');
+      const lock = await readFile(join(cwd, 'uapkg.lock'), 'utf8');
+      return removeSavedPatch(
+        { cwd } as CompositionRoot,
+        name,
+        ProjectManifestSchema.parse(JSON.parse(manifest)),
+        LockfileSchema.parse(JSON.parse(lock)),
+        manifest,
+        lock,
+        dryRun,
+        selection,
+      );
+    };
+    const selection = { include: ['Content\\**\\*.uasset'], exclude: ['**/Keep.uasset'] };
+    const expected = {
+      removedPaths: [onlyInPatch[0]],
+      remainingPaths: [onlyInPatch[1]],
+      linked: true,
+      installedChanges: [],
+    };
+    expect(await run(selection, true)).toMatchObject({ ...expected, removed: false });
+    expect(await readFile(patch, 'utf8')).toBe(saved);
+    expect(await readFile(join(cwd, 'uapkg.lock'), 'utf8')).toBe(lockText);
+    expect(await run(selection)).toMatchObject({ ...expected, removed: true });
+    const updated = await readFile(patch, 'utf8');
+    expect(parsePluginPatch(updated).files).toEqual([added[1]]);
+    const updatedLock = JSON.parse(await readFile(join(cwd, 'uapkg.lock'), 'utf8'));
+    expect(updatedLock.packages.mesh.patch).toMatchObject({
+      digest: patchHash(updated),
+      binaryDigests: parsePluginPatch(updated).binaryDigests,
+    });
+    expect(await readFile(join(cwd, 'uapkg.json'), 'utf8')).toBe(manifestText);
+    expect(await run({ include: ['**/*.cpp'] })).toMatchObject({
+      removed: false,
+      unmatchedFilters: [{ option: 'include', path: '**/*.cpp' }],
+    });
+    await expect(run({ include: ['Source/Missing.cpp'] })).rejects.toThrow('uapkg patch show mesh');
+    expect(await run({ include: ['Content'] })).toMatchObject({
+      files: ['Mesh.patch'],
+      removedPaths: [onlyInPatch[1]],
+      remainingPaths: [],
+    });
+    await expect(readFile(patch)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(JSON.parse(await readFile(join(cwd, 'uapkg.json'), 'utf8')).patchedDependencies).toBeUndefined();
+    expect(JSON.parse(await readFile(join(cwd, 'uapkg.lock'), 'utf8')).packages.mesh.patch).toBeUndefined();
+    expect(await readFile(siblingFile, 'utf8')).toBe('personal edit');
+  },
+);
+
+it('keeps a patch usable when an upstream file became a folder', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'uapkg-patch-file-to-folder-'));
+  dirs.push(cwd);
+  const name = PackageNameSchema.parse('mesh');
+  const original = Buffer.from('original');
+  const child = Buffer.from('replacement');
+  const saved = serializePluginPatch(
+    { name, version: '1.0.0', integrity: patchHash('archive'), registryId: '1'.repeat(64) },
+    [
+      { path: 'Resources/Preview', before: patchHash(original), after: null, binary: true, body: '' },
+      {
+        path: 'Resources/Preview/new',
+        before: null,
+        after: patchHash(child),
+        binary: true,
+        body: child.toString('base64') + '\n',
+      },
+    ],
+  );
+  const manifest = ProjectManifestSchema.parse({
+    kind: 'project',
+    name: 'project',
+    version: '1.0.0',
+    patchedDependencies: { 'mesh@1.0.0': 'mesh.patch' },
+  });
+  const manifestText = JSON.stringify(manifest);
+  await writeFile(join(cwd, 'mesh.patch'), saved);
+  await writeFile(join(cwd, 'uapkg.json'), manifestText);
+  await expect(
+    removeSavedPatch({ cwd } as CompositionRoot, name, manifest, null, manifestText, null, false, {
+      include: ['Resources/Preview'],
+      exclude: ['Resources/Preview/new'],
+    }),
+  ).rejects.toThrow('both a file and a folder');
+  expect(await readFile(join(cwd, 'mesh.patch'), 'utf8')).toBe(saved);
+  expect(await readFile(join(cwd, 'uapkg.json'), 'utf8')).toBe(manifestText);
+});
+
+it.each([
+  ['current.patch', 'old.patch'],
+  ['current.patch', undefined],
+  [undefined, 'old.patch'],
+])('protects scoped removal when the manifest uses %s and the lock uses %s', async (declared, installed) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'uapkg-divergent-patches-'));
+  dirs.push(cwd);
+  const name = PackageNameSchema.parse('mesh');
+  const base = { name, version: '1.0.0', integrity: patchHash('archive'), registryId: '1'.repeat(64) };
+  const saved = serializePluginPatch(base, [
+    { path: 'Source/mesh.cpp', before: null, after: patchHash(''), binary: true, body: '\n' },
+  ]);
+  const manifest = ProjectManifestSchema.parse({
+    kind: 'project',
+    name: 'project',
+    version: '1.0.0',
+    ...(declared && { patchedDependencies: { 'mesh@1.0.0': declared } }),
+  });
+  const lock = LockfileSchema.parse({
+    lockfileVersion: installed ? 3 : 1,
+    packages: {
+      mesh: {
+        registry: 'default',
+        version: base.version,
+        integrity: base.integrity,
+        ...(installed && {
+          patch: {
+            path: installed,
+            digest: patchHash(saved),
+            registryId: base.registryId,
+            binaryDigests: parsePluginPatch(saved).binaryDigests,
+          },
+        }),
+      },
+    },
+  });
+  const manifestText = JSON.stringify(manifest);
+  const lockText = JSON.stringify(lock);
+  const originals = Object.entries({
+    'uapkg.json': manifestText,
+    'uapkg.lock': lockText,
+    'current.patch': saved,
+    'old.patch': saved,
+  });
+  for (const [path, text] of originals) await writeFile(join(cwd, path), text);
+  await expect(
+    removeSavedPatch({ cwd } as CompositionRoot, name, manifest, lock, manifestText, lockText, false, {
+      include: ['Source'],
+    }),
+  ).rejects.toThrow('uapkg install');
+  for (const [path, text] of originals) expect(await readFile(join(cwd, path), 'utf8')).toBe(text);
 });

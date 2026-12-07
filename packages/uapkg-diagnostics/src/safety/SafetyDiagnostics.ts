@@ -38,6 +38,7 @@ export type SafetyOverriddenByForceDiagnostic = DiagnosticBase<
   {
     readonly packageName: string;
     readonly policy: string;
+    readonly path?: string;
   }
 >;
 
@@ -57,8 +58,8 @@ export function createSafetyTargetExistsNoManifestDiagnostic(
   return {
     level: 'error',
     code: 'SAFETY_TARGET_EXISTS_NO_MANIFEST',
-    message: `Refusing to overwrite "${path}" (no uapkg.json found) for package "${packageName}".`,
-    hint: 'Remove the directory or re-run with --force to overwrite.',
+    message: `"${path}" has no uapkg.json to identify "${packageName}".`,
+    hint: 'With --force, uapkg can install into this folder after checking for conflicts with existing files.',
     data: { packageName, path },
   };
 }
@@ -81,11 +82,15 @@ export function createSafetyPathNotProjectManifestDiagnostic(
 export function createSafetyOverriddenByForceDiagnostic(
   packageName: string,
   policy: string,
+  path?: string,
 ): SafetyOverriddenByForceDiagnostic {
   return {
     level: 'info',
     code: 'SAFETY_OVERRIDDEN_BY_FORCE',
-    message: `Safety policy "${policy}" bypassed for "${packageName}" (--force).`,
-    data: { packageName, policy },
+    message:
+      path && policy === 'no-marker'
+        ? `With --force, uapkg can install "${packageName}" into "${path}" without uapkg.json after checking for conflicts with existing files.`
+        : `Safety policy "${policy}" bypassed for "${packageName}" (--force).`,
+    data: { packageName, policy, ...(path && { path }) },
   };
 }

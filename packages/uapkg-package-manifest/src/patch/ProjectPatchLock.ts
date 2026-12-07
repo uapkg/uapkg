@@ -78,7 +78,9 @@ export async function resolveProjectPatchLock(
       if (override.local && !Object.hasOwn(upstream.packages, name)) {
         bag.addError(
           'LOCAL_OVERRIDE_NOT_LOCKED',
-          `The project links "${name}" but does not depend on it. Add the dependency to uapkg.json or remove overrides.${name}.`,
+          operation?.name === name && !operation.allowAbsent
+            ? `The project does not depend on "${name}". Add the package to uapkg.json before linking it.`
+            : `The project links "${name}" but does not depend on it. Add the dependency to uapkg.json or remove overrides.${name}.`,
           { packageName: name },
         );
         return bag.toFailure();

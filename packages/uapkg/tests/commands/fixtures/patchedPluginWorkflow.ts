@@ -96,7 +96,15 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
 
   const invocationDir = join(game, 'Source');
   await mkdir(invocationDir);
-  await fixtureCli(invocationDir, ['link', 'mesh', relative(invocationDir, checkout)]);
+  const relativeFolder = relative(invocationDir, checkout);
+  if (expectedMesh.git?.plain) {
+    const missingName = await fixtureCli(invocationDir, ['link', relativeFolder], 1);
+    expect(missingName).toContain('uapkg link');
+    expect(missingName).toContain('uapkg.json');
+    await fixtureCli(invocationDir, ['link', 'mesh', relativeFolder]);
+  } else {
+    await fixtureCli(invocationDir, ['link', relativeFolder]);
+  }
   expect((await lstat(installed)).isSymbolicLink()).toBe(true);
   expect(await listedMesh()).toMatchObject({ link: { state: 'linked' }, patch: { state: 'suspended' } });
   const linked = JSON.parse(await readFile(manifestPath, 'utf8'));
@@ -215,6 +223,19 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
 
   await writeFile(manifestPath, JSON.stringify(withLocal));
   await writeFile(join(installed, file), 'unsaved project edit\n');
+  for (const force of [false, true]) {
+    const result = JSON.parse(
+      await fixtureCli(game, ['install', '--dry-run', '--json', ...(force ? ['--force'] : [])], force ? 0 : 1),
+    );
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        message: expect.stringContaining(file),
+        data: expect.objectContaining({ requiresForce: true, dryRun: true }),
+      }),
+    );
+    expect(await readFile(join(installed, file), 'utf8')).toBe('unsaved project edit\n');
+    expect(await readFile(lockPath)).toEqual(updatedLock);
+  }
   const forcedInstall = JSON.parse(await fixtureCli(game, ['install', '--force', '--json']));
   expect(forcedInstall.data.preservedPaths ?? []).toEqual([]);
   expect(await realpath(installed)).toBe(await realpath(checkout));
@@ -282,6 +303,10 @@ export async function replacementPluginSwitches(game: string, checkout: string) 
       const replacementAsset = await readFile(join(installed, 'asset.txt'), 'utf8');
       const before = await preservedEntries();
       const command = action === 'link' ? [action, 'mesh', checkout] : [action, 'mesh'];
+      const firstPreview = JSON.parse(await fixtureCli(game, [...command, '--dry-run', '--json'], 1));
+      const explanation = firstPreview.diagnostics[0].message;
+      expect(explanation).toContain(copy === 'same' ? 'asset.txt' : '.uapkg/state/preserved/');
+      if (copy === 'different') expect(explanation).toContain('other-mesh');
       const refused = JSON.parse(await fixtureCli(game, [...command, '--json'], 1));
       expect(refused.diagnostics[0].message).toContain('--force');
       expect(refused.diagnostics[0].message).toContain(

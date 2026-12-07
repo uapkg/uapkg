@@ -58,15 +58,20 @@ export class PatchCommand {
     try {
       return await this.run();
     } catch (error) {
-      const diagnostics = new DiagnosticBag();
-      diagnostics.addError('PLUGIN_PATCH_FAILED', error instanceof Error ? error.message : String(error), {
-        packageName: this.options.packageName,
-        action: this.options.action,
-      });
-      if (this.options.json) this.root.json.emitError('patch', diagnostics.all());
-      else this.root.diagnostics.reportAll(diagnostics.all());
-      return 1;
+      return this.reportError(error instanceof Error ? error.message : String(error));
     }
+  }
+
+  private reportError(message: string, details: Record<string, unknown> = {}): number {
+    const diagnostics = new DiagnosticBag();
+    diagnostics.addError('PLUGIN_PATCH_FAILED', message, {
+      packageName: this.options.packageName,
+      action: this.options.action,
+      ...details,
+    });
+    if (this.options.json) this.root.json.emitError('patch', diagnostics.all());
+    else this.root.diagnostics.reportAll(diagnostics.all());
+    return 1;
   }
 
   private async run(): Promise<number> {
@@ -74,14 +79,18 @@ export class PatchCommand {
     const name = PackageNameSchema.parse(this.options.packageName);
     if (this.options.diff && this.options.action !== 'status')
       throw new Error(`Use "uapkg patch status ${name} --diff" to review unsaved text changes.`);
-    if (this.options.action === 'show' || this.options.action === 'remove') {
+    if (this.options.action === 'show') {
       if (this.options.include?.length || this.options.exclude?.length || this.options.binary) {
         throw new Error(
           `Patch ${this.options.action} uses the entire saved patch. Use "uapkg patch ${this.options.action} ${name}" without file selection flags.`,
         );
       }
-      if (this.options.action === 'show') return showSavedPatch(this.root, name, !!this.options.json);
+      return showSavedPatch(this.root, name, !!this.options.json);
     }
+    if (this.options.action === 'remove' && this.options.binary)
+      throw new Error(
+        'Patch removal already includes saved binary files. Omit --binary and use --include or --exclude to choose files.',
+      );
     const [manifestPath, lockPath] = await Promise.all([
       patchTreePath(cwd, 'uapkg.json'),
       patchTreePath(cwd, 'uapkg.lock'),
@@ -115,7 +124,9 @@ export class PatchCommand {
         manifestText.value,
         lockText.status === 'fulfilled' ? lockText.value : null,
         !!this.options.dryRun,
+        this.options,
       );
+      if ('blocked' in removal && removal.blocked) return this.reportError(removal.message, removal);
       this.report(removal.message, [], removal);
       return 0;
     }
@@ -205,28 +216,39 @@ export class PatchCommand {
         message += `\n--${filter.option} "${filter.path}" matched no changed files.`;
       if (captured.unmatchedFilters.length && captured.changes.length)
         message += `\nRun "uapkg patch status ${name}" to see the changed plugin paths.`;
+      let replacedPatchFiles: string[] | undefined;
       if (patchChanged) {
         const intent = saved ? `the patch in "${file}"` : `${name} without a patch`;
-        if (this.options.action === 'update' && selected && !useForce()) {
+        if (this.options.action === 'update' && selected && (this.options.dryRun || !useForce())) {
           const installed = await installer.getInstalledFiles(cwd, release);
           const expected = await installer.withVerifiedSnapshot(release, async (snapshot) => {
             if (saved) await applyPluginPatch(snapshot, saved.text, base);
             return packageFiles(snapshot);
           });
-          const overlap = captured.changes.find(
+          const overlap = captured.changes.filter(
             (change) => change.selected && installed[change.path] !== expected[change.path],
           );
-          if (overlap) {
-            const retry =
-              this.options.include?.length || this.options.exclude?.length || this.options.binary
-                ? `Retry this ${this.options.dryRun ? 'preview' : 'command'} with the same file selection and --force`
-                : `Run "uapkg patch update ${name} --force${this.options.dryRun ? ' --dry-run' : ''}"`;
-            const effect = this.options.dryRun
-              ? 'to see how your selected installed edits would change the project patch.'
-              : 'to save the selected installed files as the project patch. This replaces the patch changes for those files.';
-            throw new Error(
-              `The installed copy of "${overlap.path}" differs from ${saved ? `the patch in "${file}"` : 'the unpatched version selected in uapkg.json'}.\n${retry} ${effect}`,
-            );
+          if (overlap.length) {
+            replacedPatchFiles = overlap.map((change) => change.path);
+            const impact = `With --force, the project patch would use your installed changes for:\n${replacedPatchFiles.map((path) => '  ' + path).join('\n')}`;
+            const conflict = `The installed copy of "${overlap[0]!.path}" differs from ${saved ? `the patch in "${file}"` : 'the unpatched version selected in uapkg.json'}.`;
+            if (this.options.dryRun) {
+              message += '\n' + impact;
+              if (!useForce())
+                return this.reportError(conflict + '\n' + impact, {
+                  dryRun: true,
+                  requiresForce: true,
+                  replacedPatchFiles,
+                });
+            } else {
+              const retry =
+                this.options.include?.length || this.options.exclude?.length || this.options.binary
+                  ? 'Retry this command with the same file selection and --force'
+                  : `Run "uapkg patch update ${name} --force"`;
+              throw new Error(
+                `${conflict}\n${retry} to save the selected installed files as the project patch. This replaces the patch changes for those files.`,
+              );
+            }
           }
         }
         if (this.options.action === 'status' || (!selected && captured.changes.length)) {
@@ -297,6 +319,7 @@ export class PatchCommand {
         ...summary,
         path: file,
         saved: saving,
+        ...(replacedPatchFiles && { replacedPatchFiles }),
         ...(captured.unmatchedFilters.length > 0 && { unmatchedFilters: captured.unmatchedFilters }),
         ...(gitAttributes ? { gitAttributes } : {}),
         ...(sizes && { estimatedPatchBytes: sizes.estimatedPatchBytes }),

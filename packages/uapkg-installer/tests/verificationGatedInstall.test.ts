@@ -233,6 +233,84 @@ function fixtureKey(name: string, version: string): string {
 }
 
 describe('verification-gated partial installation', () => {
+  it('explains the effect of force on a registry install into an existing folder on the first preview', async () => {
+    const version = '1.0.0';
+    const artifact = await makeArtifact('mesh', version, { kind: 'plugin', name: 'mesh', version });
+    const lock = buildLockfile({ mesh: { version, sha256: artifact.sha256 } });
+    const installer = new Installer({
+      registryCore: buildRegistryCore(new Map([[fixtureKey('mesh', version), { artifact }]]), 'testshortid'),
+      config: buildConfig(),
+    });
+    const manifestRoot = await makeTempDir('uapkg-preview-marker-');
+    const folder = join(manifestRoot, 'Plugins/mesh');
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, 'notes.txt'), 'local file');
+    const blocked = await installer.execute(lock, null, { manifestRoot, dryRun: true });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'SAFETY_TARGET_EXISTS_NO_MANIFEST',
+        hint: expect.stringContaining('conflicts with existing files'),
+      }),
+    );
+    const allowed = await installer.execute(lock, null, { manifestRoot, dryRun: true, force: true });
+    expect(allowed.ok).toBe(true);
+    expect(allowed.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'SAFETY_OVERRIDDEN_BY_FORCE',
+        message: expect.stringContaining('can install "mesh" into "Plugins/mesh"'),
+        data: { packageName: 'mesh', path: 'Plugins/mesh', policy: 'no-marker' },
+      }),
+    );
+    expect(existsSync(join(folder, 'uapkg.json'))).toBe(false);
+    expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('local file');
+  });
+  it('previews the effect of activating a local override on an occupied install path', async () => {
+    const version = '1.0.0';
+    const plugin = { name: 'mesh', kind: 'plugin', version };
+    const artifact = await makeArtifact('mesh', version, plugin);
+    const lock = buildLockfile({ mesh: { version, sha256: artifact.sha256 } });
+    const installer = new Installer({
+      registryCore: buildRegistryCore(new Map([[fixtureKey('mesh', version), { artifact }]]), 'testshortid'),
+      config: buildConfig(),
+    });
+    vi.spyOn(installer, 'getLinkReference').mockResolvedValue({
+      descriptor: 'Mesh',
+      upstream: 'test',
+      registryId: 'a'.repeat(64),
+    });
+    const manifestRoot = await makeTempDir('uapkg-preview-local-override-');
+    const manifest = ProjectManifestSchema.parse({
+      kind: 'project',
+      name: 'sandbox',
+      version,
+      overrides: { mesh: { local: 'Local/Mesh' } },
+    });
+    for (const path of ['Plugins/mesh', 'Local/Mesh']) {
+      const directory = join(manifestRoot, path);
+      await mkdir(directory, { recursive: true });
+      await writeFile(join(directory, 'Mesh.uplugin'), '{}');
+      await writeFile(join(directory, 'uapkg.json'), JSON.stringify(plugin));
+    }
+    const edits = join(manifestRoot, 'Plugins/mesh/my-edit.cpp');
+    await writeFile(edits, 'user edits');
+    for (const force of [false, true]) {
+      const preview = await installer.execute(lock, null, { manifestRoot, manifest, dryRun: true, force });
+      expect(preview.ok).toBe(force);
+      expect(preview.diagnostics).toContainEqual(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            effects: [
+              expect.objectContaining({ action: 'discard-copy', files: expect.arrayContaining(['my-edit.cpp']) }),
+            ],
+          }),
+          message: expect.stringContaining('Would discard the copy of mesh at "Plugins/mesh"'),
+        }),
+      );
+      expect(await readFile(edits, 'utf8')).toBe('user edits');
+      expect(existsSync(join(manifestRoot, '.uapkg'))).toBe(false);
+    }
+  });
   it('uses a verified cached release after same-version registry drift, or verifies the new bytes when forced', async () => {
     const name = PackageNameSchema.parse('mesh');
     const version = '1.0.0';

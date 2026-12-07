@@ -216,7 +216,7 @@ type ParsedCommand =
   | {
       command: 'link';
       cwd: string;
-      packageName: string;
+      packageName?: string;
       checkout?: string;
       dryRun?: boolean;
       outputFormat?: UAPKGOutputFormat;
