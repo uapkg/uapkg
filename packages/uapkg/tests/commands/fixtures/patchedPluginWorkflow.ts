@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import {
   cp,
   lstat,
@@ -225,6 +226,18 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   expect(await readdir(preservedDir)).toEqual(keptBefore);
   await replacementPluginSwitches(game, checkout);
   await verifyPatchReviewAndRemoval(game, checkout, upstream, (args, expected) => fixtureCli(game, args, expected));
+
+  execFileSync('git', ['init', '--quiet', '--template='], { cwd: game });
+  execFileSync('git', ['add', '--force', '--', 'Plugins/mesh/asset.txt'], { cwd: game });
+  const gitIndex = await readFile(join(game, '.git/index'));
+  const link = ['link', 'mesh', checkout];
+  for (const args of [[...link, '--dry-run'], link]) {
+    const output = await fixtureCli(game, args);
+    expect(output).toContain('Git tracks 1 file');
+    expect(output).toContain('uapkg unlink mesh');
+    expect(await readFile(join(game, '.git/index'))).toEqual(gitIndex);
+  }
+  await fixtureCli(game, ['unlink', 'mesh']);
 }
 
 /** Exercise both commands with the same saved patch but a fresh physical directory in the install slot. */

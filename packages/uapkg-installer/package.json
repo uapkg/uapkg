@@ -38,6 +38,7 @@
     "@uapkg/registry-core": "workspace:^",
     "@uapkg/registry-schema": "workspace:^",
     "diff": "9.0.0",
+    "minimatch": "11.0.10",
     "p-limit": "7.1.1",
     "tar": "7.5.13"
   },

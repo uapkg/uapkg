@@ -3,6 +3,16 @@ import { splitPatchSelector } from '@uapkg/package-manifest-schema';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 import { projectFileReadError } from '#cli/commands/ProjectFileReadError.ts';
 
+/** Source text is printable even when a diff hunk contains terminal control characters. */
+export function printablePatchDiff(diff: string): string {
+  const text = diff
+    .replace(/\r\n/g, '\n')
+    .replace(/\p{Cc}/gu, (char) =>
+      char === '\n' || char === '\t' ? char : '\\x' + char.charCodeAt(0).toString(16).padStart(2, '0'),
+    );
+  return text.endsWith('\n') ? text : text + '\n';
+}
+
 /** Inspection needs only the committed project manifest and the patch files it names. */
 export async function showSavedPatch(root: CompositionRoot, name: string, json: boolean) {
   const manifest = await root.packageManifest.readManifest();
@@ -37,15 +47,7 @@ export async function showSavedPatch(root: CompositionRoot, name: string, json: 
       if (!patch.files.length) process.stdout.write('  No file changes.\n');
       for (const file of patch.files) {
         if (file.diff === undefined) process.stdout.write(`  ${file.change} ${file.path} (binary)\n`);
-        else {
-          // Render source as text even if a saved hunk contains terminal control characters.
-          const text = file.diff
-            .replace(/\r\n/g, '\n')
-            .replace(/\p{Cc}/gu, (char) =>
-              char === '\n' || char === '\t' ? char : '\\x' + char.charCodeAt(0).toString(16).padStart(2, '0'),
-            );
-          process.stdout.write(text.endsWith('\n') ? text : text + '\n');
-        }
+        else process.stdout.write(printablePatchDiff(file.diff));
       }
     }
   }

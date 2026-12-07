@@ -131,20 +131,35 @@ their removal from Git and keeps them on disk. Files such as `.uapkg/config.json
 
 If Git shows the linked plugin as untracked, add its repository-relative
 path to your clone's `.git/info/exclude`, for example `/Plugins/mesh-tools` when the
-project is at the repository root. If Git already tracks that directory, unlink before
-staging its files.
+project is at the repository root. If Git tracks files under the install path, both
+`link` and `link --dry-run` report the count when switching. Run `uapkg unlink mesh-tools`
+before staging changes to that folder.
 
 ### Save and reproduce a plugin patch
 
 Edit the installed plugin in the project's `Plugins` directory and test it in Unreal. Run
 `uapkg patch status mesh-tools` to see which files differ from the expected installation.
+Add `--diff` to review the selected text edits since the last saved patch. On the
+first capture, the diff compares your edits with the original plugin. Binary files
+appear by name.
 `uapkg patch update mesh-tools --dry-run` previews a capture. Run
 `uapkg patch update mesh-tools` to save it. The output counts selected and skipped
 changes and shows how to include skipped assets that require an explicit selection.
 Updating regenerates the patch against the
 original registry artifact or Git commit, including previously saved changes.
 
-Use `--include <path>` and `--exclude <path>` to select plugin-relative files.
+Use `--include` and `--exclude` with plugin-relative files, directories, or
+quoted glob patterns. Both filters use case-sensitive Minimatch patterns and accept
+forward or backward slashes on every platform. An existing file or directory name
+matches literally, including names containing brackets. A directory selects its
+descendants, and exclusions take precedence. This command previews C++ edits
+outside generated directories.
+
+```sh
+uapkg patch status mesh-tools --diff --include "Source/**/*.cpp" --exclude "**/Generated/**"
+```
+
+Use the same filters with `patch update` to save that selection.
 New generated build output is excluded by default. Review binary assets separately and
 use `--include-binary-changes` to capture their exact bytes. Commit the patch file,
 project manifest and lockfile together. A clean `uapkg install --frozen` verifies the source

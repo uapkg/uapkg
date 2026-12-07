@@ -96,8 +96,8 @@ describe('plugin patch capture and replay', () => {
     expect(preview.changes).toContainEqual(
       expect.objectContaining({ path: 'Docs/note.txt', selected: false, reason: expect.stringContaining('--include') }),
     );
-    await expect(capturePluginPatch(pristine, working, base, first.text, { include: ['Docs'] })).rejects.toThrow(
-      'Run "uapkg patch status @studio/tools" to see changed files. Use --include with a file path relative to the plugin folder',
+    await expect(capturePluginPatch(pristine, working, base, first.text, { include: ['Missing'] })).rejects.toThrow(
+      'No plugin file or folder matches --include "Missing".',
     );
     const next = await capturePluginPatch(pristine, working, base, first.text, {
       include: ['Source/a', 'Docs/note.txt'],
@@ -105,6 +105,75 @@ describe('plugin patch capture and replay', () => {
     expect(next.files.map((f) => f.path)).toEqual(['Docs/note.txt', 'Source/b']);
     expect(next.files[1]).toEqual(first.files.find((f) => f.path === 'Source/b'));
     expect(await readFile(join(working, 'Source/b'), 'utf8')).toBe('additional unsaved edits');
+  });
+  it('selects folder descendants and reports filters with zero changed files', async () => {
+    const { pristine, working } = await fixture();
+    await put(pristine, 'Source/Mesh/removed.cpp', 'removed');
+    for (const path of [
+      'Source/Mesh/private/main.cpp',
+      'Source/Mesh/Generated/a.cpp',
+      'Source/Mesh/GeneratedExtra/b.cpp',
+      'Source/MeshExtra/other.cpp',
+      'Content/Tile.uasset',
+      'Source/Mesh/same.cpp',
+    ])
+      await put(working, path, 'ok');
+    await put(pristine, 'Source/Mesh/same.cpp', 'ok');
+    await mkdir(join(working, 'Empty'));
+    const captured = await capturePluginPatch(pristine, working, base, undefined, {
+      include: ['.\\Source\\Mesh\\', 'Content', 'Empty'],
+      exclude: ['Source/Mesh/Generated', 'Config/missing.ini', 'Source/Mesh/same.cpp'],
+    });
+    expect(captured.files.map((f) => f.path)).toEqual([
+      'Source/Mesh/GeneratedExtra/b.cpp',
+      'Source/Mesh/private/main.cpp',
+      'Source/Mesh/removed.cpp',
+    ]);
+    expect(captured.unmatchedFilters).toEqual([
+      { option: 'include', path: 'Empty' },
+      { option: 'exclude', path: 'Config/missing.ini' },
+      { option: 'exclude', path: 'Source/Mesh/same.cpp' },
+    ]);
+    expect(captured.changes).toContainEqual(
+      expect.objectContaining({ path: 'Content/Tile.uasset', selected: false, includeWith: 'binary' }),
+    );
+  });
+  it('matches portable globs against files and folder ancestors with exact filename precedence', async () => {
+    const { pristine, working } = await fixture();
+    for (const path of [
+      'Source/A.cpp',
+      'Source/Mesh/Run.h',
+      'Source/MeshTests/Nested/Test.cpp',
+      'Source/Generated/Deep/A.h',
+      'Content/Mesh[1].uasset',
+      'Content/Mesh1.uasset',
+      'Source/wrong.CPP',
+      'uapkg.json',
+    ])
+      await put(working, path, 'edit');
+    const captured = await capturePluginPatch(pristine, working, base, undefined, {
+      include: ['Source\\**\\*.{cpp,h}', 'Content/Mesh[1].uasset', 'Absent/**/*.cpp', 'uapkg.json'],
+      exclude: ['**/Generated/**', 'Source/*Tests'],
+      binary: true,
+    });
+    expect(captured.files.map((f) => f.path)).toEqual(['Content/Mesh[1].uasset', 'Source/A.cpp', 'Source/Mesh/Run.h']);
+    expect(captured.unmatchedFilters).toEqual([{ option: 'include', path: 'Absent/**/*.cpp' }]);
+    expect(captured.changes).toContainEqual(
+      expect.objectContaining({ path: 'uapkg.json', reason: 'protected package metadata' }),
+    );
+    const digit = await capturePluginPatch(pristine, working, base, undefined, {
+      include: ['Content/Mesh[[:digit:]].uasset', 'Source/[A].cpp', 'Source/Mesh/**'],
+      exclude: ['Source/Mesh/**'],
+      binary: true,
+    });
+    expect(digit.files.map((f) => f.path)).toEqual(['Content/Mesh1.uasset', 'Source/A.cpp']);
+    const noMatch = await capturePluginPatch(pristine, working, base, undefined, { include: ['**/*.umap'] });
+    expect(noMatch.files).toEqual([]);
+    expect(noMatch.unmatchedFilters).toEqual([{ option: 'include', path: '**/*.umap' }]);
+    for (const input of ['/Source/**/*.h', 'C:\\Source\\*', '\\\\server\\share\\*', 'Source/{..,Mesh}/**/a'])
+      await expect(capturePluginPatch(pristine, working, base, undefined, { exclude: [input] })).rejects.toThrow(
+        'Invalid --exclude path',
+      );
   });
   it('selects authored binary changes separately from incidental new build outputs', async () => {
     const { root, pristine, working } = await fixture();
@@ -166,6 +235,12 @@ describe('plugin patch capture and replay', () => {
     await expect(
       capturePluginPatch(pristine, working, base, undefined, { include: ['Source/test.cpp'] }),
     ).rejects.toThrow('linked directory');
+    await put(working, 'Docs/model.cpp', 'authored');
+    await symlink(external, join(working, 'Docs/external'), process.platform === 'win32' ? 'junction' : 'dir');
+    for (const include of [['Docs'], ['**/*.cpp']]) {
+      const captured = await capturePluginPatch(pristine, working, base, undefined, { include });
+      expect(captured.files.map((file) => file.path)).toEqual(['Docs/model.cpp']);
+    }
     const linked = join(root, 'linked');
     await symlink(working, linked, process.platform === 'win32' ? 'junction' : 'dir');
     await expect(capturePluginPatch(pristine, linked, base, undefined)).rejects.toThrow('linked plugin');

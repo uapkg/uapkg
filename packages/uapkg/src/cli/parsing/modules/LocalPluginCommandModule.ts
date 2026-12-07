@@ -47,14 +47,23 @@ export class LocalPluginCommandModule implements UAPKGCommandModule {
           args
             .positional('action', { choices: ['status', 'update', 'show', 'remove'] as const, demandOption: true })
             .positional('package', { type: 'string', demandOption: true })
-            .option('include', { type: 'string', array: true, describe: 'Select plugin-relative paths' })
-            .option('exclude', { type: 'string', array: true, describe: 'Exclude plugin-relative paths' })
+            .option('include', {
+              type: 'string',
+              array: true,
+              describe: 'Select plugin-relative files, folders or quoted glob patterns',
+            })
+            .option('exclude', {
+              type: 'string',
+              array: true,
+              describe: 'Exclude plugin-relative files, folders or quoted glob patterns',
+            })
             .option('include-binary-changes', {
               type: 'boolean',
               alias: 'binary',
               describe: 'Include changed binary files',
             })
             .option('dry-run', { type: 'boolean', describe: 'Preview a patch update or removal' })
+            .option('diff', { type: 'boolean', describe: 'Show the unsaved text changes selected by patch status' })
             .option('json', { type: 'boolean', describe: 'Emit machine-readable output' }),
         (args) =>
           sink.set({
@@ -65,6 +74,7 @@ export class LocalPluginCommandModule implements UAPKGCommandModule {
             include: args.include,
             exclude: args.exclude,
             binary: args['include-binary-changes'],
+            ...(args.diff && { diff: true }),
             dryRun: args['dry-run'],
             json: args.json,
           }),

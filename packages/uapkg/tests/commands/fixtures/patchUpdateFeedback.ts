@@ -52,9 +52,21 @@ export async function verifyPatchUpdateFeedback(
   expect(partial).toContain(`Saved 1 change to ${preview.path}. Skipped 1 binary file.`);
   expect(partial).toContain(retry);
   expect(await readFile(join(game, preview.path), 'utf8')).not.toContain(asset);
-  const complete = JSON.parse(await run([...update, '--include', asset, '--binary', '--json'])).data;
-  expect(complete).toMatchObject({ selectedCount: 1, skippedCount: 0, saved: true, outcome: 'save' });
+  const excludedAsset = 'Content/Generated/Scratch.uasset';
+  await mkdir(join(plugin, 'Content/Generated'));
+  await writeFile(join(plugin, excludedAsset), Buffer.from([0, 255]));
+  const selection = ['--exclude', 'Content\\Generated', '--binary', '--json'];
+  const byPattern = JSON.parse(
+    await run([...update, '--include', 'Content\\**\\*.uasset', ...selection, '--dry-run']),
+  ).data;
+  expect(byPattern.changes.filter((change: { selected: boolean }) => change.selected)).toEqual([
+    expect.objectContaining({ path: asset }),
+  ]);
+  const complete = JSON.parse(await run([...update, '--include', 'Content', ...selection])).data;
+  expect(complete).toMatchObject({ selectedCount: 1, skippedCount: 1, saved: true, outcome: 'save' });
   expect(await readFile(join(game, preview.path), 'utf8')).toContain(asset);
+  expect(await readFile(join(game, preview.path), 'utf8')).not.toContain(excludedAsset);
+  await unlink(join(plugin, excludedAsset));
   expect(expanded.estimatedPatchBytes).toBe((await readFile(join(game, preview.path))).length);
   expect(await run(update)).toContain('No unsaved changes for mesh.');
 

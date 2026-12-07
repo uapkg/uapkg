@@ -81,6 +81,80 @@ function failureMessage(): string {
   return envelope.diagnostics[0].message;
 }
 describe('patch command', () => {
+  it('reports a filter matching zero changed files in status and patch previews', async () => {
+    await writeFile(join(work, 'Source/file.cpp'), 'new edit');
+    const selection = { ...options, include: ['Source\\**\\*.cpp'], exclude: ['Source/not-edited*'] };
+    const stdout = vi.spyOn(process.stdout, 'write');
+    expect(await new PatchCommand(root, { ...selection, action: 'status', json: false }).execute()).toBe(0);
+    expect(stdout).toHaveBeenCalledWith(
+      expect.stringContaining('--exclude "Source/not-edited*" matched no changed files.'),
+    );
+    expect(await new PatchCommand(root, { ...selection, dryRun: true }).execute()).toBe(0);
+    expect(JSON.parse(output.mock.calls.at(-1)![0]).data).toMatchObject({
+      selectedCount: 1,
+      unmatchedFilters: [{ option: 'exclude', path: 'Source/not-edited*' }],
+    });
+  });
+  it('diffs selected unsaved text against the saved installation without changing any project files', async () => {
+    const source = join(work, 'Source/file.cpp');
+    await writeFile(source, 'saved fix\n');
+    expect(await update()).toBe(0);
+    const manifest = await project();
+    const lock = await locked();
+    const file = join(game, JSON.parse(manifest).patchedDependencies[name + '@1.0.0']);
+    const patch = await readFile(file);
+    const review = { action: 'status', packageName: name, diff: true } as const;
+    await writeFile(source, 'additional edit\u009b\n');
+    await rm(join(work, 'Source/unsaved.cpp'));
+    await writeFile(join(work, 'Source/added.cpp'), 'new file\n');
+    await writeFile(join(work, 'Source/data.uasset'), Buffer.from([0, 1, 2, 255]));
+    expect(await new PatchCommand(root, { ...review, json: true, binary: true }).execute()).toBe(0);
+    const changes = JSON.parse(output.mock.calls.at(-1)![0]).data.changes;
+    expect(changes).toContainEqual(
+      expect.objectContaining({
+        path: 'Source/file.cpp',
+        diff: expect.stringContaining('-saved fix\n+additional edit\u009b\n'),
+      }),
+    );
+    expect(changes).toContainEqual(
+      expect.objectContaining({ path: 'Source/added.cpp', diff: expect.stringContaining('--- /dev/null') }),
+    );
+    expect(changes).toContainEqual(
+      expect.objectContaining({ path: 'Source/unsaved.cpp', diff: expect.stringContaining('+++ /dev/null') }),
+    );
+    expect(changes.find((item: { binary: boolean }) => item.binary)).not.toHaveProperty('diff');
+    const stdout = vi.spyOn(process.stdout, 'write');
+    stdout.mockClear();
+    expect(await new PatchCommand(root, { ...review, include: ['Source/file.cpp'] }).execute()).toBe(0);
+    const human = stdout.mock.calls.map(([chunk]) => chunk).join('');
+    expect(human).toContain('-saved fix\n+additional edit\\x9b\n');
+    expect(human).not.toMatch(/\u009b|diff --git a\/Source\/(?:added|unsaved)\.cpp/);
+    expect(await project()).toBe(manifest);
+    expect(await locked()).toBe(lock);
+    expect(await readFile(file)).toEqual(patch);
+    expect(await readFile(source, 'utf8')).toBe('additional edit\u009b\n');
+    expect(record).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the full diff on the terminal and when redirected', async () => {
+    const review = { action: 'status', packageName: name, diff: true } as const;
+    const descriptor = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+    const tail = 'end of the long diff';
+    await writeFile(join(work, 'Source/file.cpp'), 'content\n'.repeat(4500) + tail);
+    try {
+      const stdout = vi.spyOn(process.stdout, 'write');
+      for (const terminal of [true, false]) {
+        Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: terminal });
+        stdout.mockClear();
+        expect(await new PatchCommand(root, review).execute()).toBe(0);
+        const human = stdout.mock.calls.map(([chunk]) => chunk).join('');
+        expect(human).toContain(tail);
+      }
+    } finally {
+      if (descriptor) Object.defineProperty(process.stdout, 'isTTY', descriptor);
+      else Reflect.deleteProperty(process.stdout, 'isTTY');
+    }
+  });
   it('previews the Git attributes edit on the first save and omits it once the rule is present', async () => {
     execFileSync('git', ['init', '--quiet', '--template='], { cwd: game, windowsHide: true });
     await writeFile(join(work, 'Source/file.cpp'), 'first edit');

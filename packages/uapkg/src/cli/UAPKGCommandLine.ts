@@ -230,6 +230,7 @@ type ParsedCommand =
       include?: string[];
       exclude?: string[];
       binary?: boolean;
+      diff?: boolean;
       dryRun?: boolean;
       json?: boolean;
     }

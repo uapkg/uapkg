@@ -67,12 +67,18 @@ it('reviews a saved patch in a fresh project checkout, without creating install 
 });
 
 it('keeps the patch action and package when project discovery or locking fails', async () => {
-  const args = ['patch', 'status', 'mesh'];
-  const data = { packageName: 'mesh', action: 'status' };
+  const args = ['patch', 'update', 'mesh'];
+  const data = { packageName: 'mesh', action: 'update' };
   const outside = JSON.parse(await fixtureCli(directory, [...args, '--json'], 1));
   expect(outside).toMatchObject({ command: 'patch', diagnostics: [{ code: 'PROJECT_MANIFEST_REQUIRED', data }] });
-  expect(await fixtureCli(directory, args, 1)).toContain('uapkg patch status mesh\n');
+  expect(await fixtureCli(directory, args, 1)).toContain('uapkg patch update mesh\n');
   await writeFile(join(project, '.uapkg'), '');
   const locked = JSON.parse(await fixtureCli(project, [...args, '--json'], 1));
   expect(locked).toMatchObject({ command: 'patch', diagnostics: [{ code: 'WORKSPACE_COMMAND_FAILED', data }] });
+});
+
+it('reads patch status --diff without creating project state', async () => {
+  const result = JSON.parse(await fixtureCli(project, ['patch', 'status', 'mesh', '--diff', '--json'], 1));
+  expect(result.diagnostics[0]).toMatchObject({ code: 'PLUGIN_PATCH_FAILED', data: { action: 'status' } });
+  expect(await readdir(project)).toEqual(['uapkg.json']);
 });

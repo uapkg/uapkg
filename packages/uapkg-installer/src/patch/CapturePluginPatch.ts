@@ -14,6 +14,7 @@ import {
 import { applyPatchFile, protectedPatchPath, textPatch } from '#installer/patch/ApplyPluginPatch.ts';
 import { hashPluginFile } from '#installer/core/ManagedPluginTree.ts';
 import { descriptorPatchIssue, isRootDescriptor } from '#installer/patch/PatchDescriptor.ts';
+import { resolvePatchFilters } from '#installer/patch/PatchPathFilters.ts';
 
 type EntryKind = 'file' | 'link' | 'special';
 const GENERATED =
@@ -35,6 +36,8 @@ export interface PluginPatchChange {
   readonly reason: string;
   readonly includeWith?: 'path' | 'binary';
   readonly generated?: true;
+  /** Unsaved unified diff against the expected (possibly patched) installation, requested by patch status. */
+  readonly diff?: string;
 }
 
 /** A changed file already shipped or saved in a patch remains an authored edit, even under Binaries/. */
@@ -52,11 +55,12 @@ export function describeGeneratedFiles(paths: readonly string[]): string {
   return `${paths.length} generated or editor file${paths.length === 1 ? '' : 's'} in ${[...folders].sort().join(', ')}`;
 }
 
-async function inventory(root: string): Promise<Map<string, EntryKind>> {
+async function inventory(root: string, directories?: Set<string>): Promise<Map<string, EntryKind>> {
   const result = new Map<string, EntryKind>();
   const stat = await lstat(root);
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('Cannot capture a linked plugin: ' + root);
   async function visit(relative: string) {
+    directories?.add(relative || '.');
     for (const entry of await readdir(join(root, relative), { withFileTypes: true })) {
       if (['.git', '.uapkg'].includes(entry.name.toLowerCase())) continue;
       const path = relative ? relative + '/' + entry.name : entry.name;
@@ -101,17 +105,23 @@ export async function isPatchBinary(path: string, diskFile?: string): Promise<bo
   return BINARY_EXT.test(path) || (await binaryPrefix(diskFile));
 }
 
+interface SelectedPaths {
+  readonly include?: ReadonlySet<string>;
+  readonly exclude?: ReadonlySet<string>;
+  readonly binary?: boolean;
+}
+
 function decide(
   path: string,
   upstream: boolean,
   saved: boolean,
   binary: boolean,
-  selection: PatchSelection,
+  selection: SelectedPaths,
 ): [boolean, string, PluginPatchChange['includeWith']?] {
   if (protectedPatchPath(path)) return [false, 'protected package metadata'];
-  if (selection.exclude?.includes(path)) return [false, 'excluded by path'];
-  const explicit = selection.include?.includes(path);
-  if (selection.include?.length && !explicit) return [false, 'outside selected paths'];
+  if (selection.exclude?.has(path)) return [false, 'excluded by path'];
+  const explicit = selection.include?.has(path);
+  if (selection.include && !explicit) return [false, 'outside selected paths'];
   if (!explicit && isNewGeneratedFile(path, upstream || saved)) return [false, 'generated or editor output'];
   if (!explicit && !upstream && !saved && !NORMAL.test(path))
     return [false, 'use --include to add this file to the patch', 'path'];
@@ -130,7 +140,7 @@ async function previewWithoutContents(
   path: string,
   upstream: string | undefined,
   working: string | undefined,
-  selection: PatchSelection,
+  selection: SelectedPaths,
 ): Promise<PluginPatchChange | 'unchanged' | undefined> {
   const knownBinary = BINARY_EXT.test(path);
   if (isRootDescriptor(path) && (!upstream || !working)) {
@@ -160,7 +170,7 @@ async function previewWithoutContents(
       selected,
       reason,
       includeWith,
-      ...(isNewGeneratedFile(path, !!upstream) && !selection.include?.includes(path) && { generated: true }),
+      ...(isNewGeneratedFile(path, !!upstream) && !selection.include?.has(path) && { generated: true }),
     };
 }
 
@@ -170,29 +180,36 @@ export async function capturePluginPatch(
   base: PatchBase,
   previousText: string | undefined,
   selection: PatchSelection = {},
+  review?: 'status' | 'diff',
 ) {
-  for (const path of [...(selection.include ?? []), ...(selection.exclude ?? [])]) validatePatchPath(path);
   const saved = previousText === undefined ? undefined : parsePluginPatch(previousText);
   if (saved) assertPatchBase(saved.base, base);
-  const baseline = await inventory(pristine);
-  const installed = await inventory(working);
+  const directories = selection.include?.length || selection.exclude?.length ? new Set<string>() : undefined;
+  const baseline = await inventory(pristine, directories);
+  const installed = await inventory(working, directories);
   const previous = new Map(saved?.files.map((file) => [file.path, file]));
   const paths = new Set([...baseline.keys(), ...installed.keys(), ...previous.keys()]);
-  for (const path of selection.include ?? []) {
-    if (!paths.has(path))
-      throw new Error(
-        `No plugin file matches --include "${path}".\nRun "uapkg patch status ${base.name}" to see changed files. Use --include with a file path relative to the plugin folder.`,
-      );
-    if (selection.exclude?.includes(path)) throw new Error('Plugin path is both included and excluded: ' + path);
-  }
-  const next = new Map(previous);
+  if (directories)
+    for (const path of previous.keys())
+      for (let split = path.indexOf('/'); split >= 0; split = path.indexOf('/', split + 1))
+        directories.add(path.slice(0, split));
+  const include = resolvePatchFilters('include', selection.include, paths, directories, base.name);
+  const exclude = resolvePatchFilters('exclude', selection.exclude, paths, directories, base.name);
+  const directIncludes = new Set(include.map((filter) => filter.path));
+  const selectedPaths: SelectedPaths = {
+    include: include.length ? new Set(include.flatMap((filter) => [...filter.matches])) : undefined,
+    exclude: exclude.length ? new Set(exclude.flatMap((filter) => [...filter.matches])) : undefined,
+    binary: selection.binary,
+  };
+  const next = review ? new Map<string, PatchFile>() : new Map(previous);
   const changes: PluginPatchChange[] = [];
   for (const path of [...paths].sort()) {
     const prior = previous.get(path);
     const upstream = baseline.get(path);
     const local = installed.get(path);
     if ((upstream && upstream !== 'file') || (local && local !== 'file')) {
-      if (prior || selection.include?.includes(path)) throw new Error('Cannot capture linked or special file: ' + path);
+      if (prior || (directIncludes.has(path) && !selectedPaths.exclude?.has(path)))
+        throw new Error('Cannot capture linked or special file: ' + path);
       changes.push({
         path,
         change: upstream ? 'modified' : 'added',
@@ -205,13 +222,14 @@ export async function capturePluginPatch(
     // A link replacing a parent directory must not look like deletions of all its children.
     const segments = path.split('/');
     if (segments.slice(0, -1).some((_, index) => installed.get(segments.slice(0, index + 1).join('/')) === 'link')) {
-      if (selection.include?.includes(path)) throw new Error('Cannot capture through a linked directory: ' + path);
+      if (directIncludes.has(path) && !selectedPaths.exclude?.has(path))
+        throw new Error('Cannot capture through a linked directory: ' + path);
       continue;
     }
     const upstreamPath = upstream ? await patchTreePath(pristine, path) : undefined;
     const workingPath = local ? await patchTreePath(working, path) : undefined;
     if (!prior) {
-      const preview = await previewWithoutContents(path, upstreamPath, workingPath, selection);
+      const preview = await previewWithoutContents(path, upstreamPath, workingPath, selectedPaths);
       if (preview === 'unchanged') continue;
       if (preview) {
         changes.push(preview);
@@ -226,7 +244,7 @@ export async function capturePluginPatch(
     const problem = descriptorPatchIssue(path, original, current, binary);
     const [selected, reason, includeWith] = problem
       ? ([false, problem] as const)
-      : decide(path, !!upstream, !!prior, binary, selection);
+      : decide(path, !!upstream, !!prior, binary, selectedPaths);
     changes.push({
       path,
       change: !expected ? 'added' : !current ? 'deleted' : 'modified',
@@ -234,8 +252,9 @@ export async function capturePluginPatch(
       selected,
       reason,
       includeWith,
+      ...(selected && !binary && review === 'diff' && { diff: textPatch(path, expected, current) }),
     });
-    if (!selected) continue;
+    if (!selected || review) continue;
     if (original === current || (original && current && original.equals(current))) {
       next.delete(path);
       continue;
@@ -251,5 +270,8 @@ export async function capturePluginPatch(
   }
   const files = [...next.keys()].sort().map((path) => next.get(path)!);
   const text = serializePluginPatch(base, files);
-  return { text, changes, files, binaryDigests: parsePluginPatch(text).binaryDigests };
+  const unmatchedFilters = [...include, ...exclude]
+    .filter((filter) => !changes.some((change) => filter.matches.has(change.path)))
+    .map(({ option, path }) => ({ option, path }));
+  return { text, changes, files, unmatchedFilters, binaryDigests: parsePluginPatch(text).binaryDigests };
 }

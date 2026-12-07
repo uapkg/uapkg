@@ -37,12 +37,13 @@ import { availablePatchFilename } from '#cli/commands/PatchFilename.ts';
 import { planPatchAttributes } from '#cli/commands/PatchGitAttributes.ts';
 import { projectFileReadError } from '#cli/commands/ProjectFileReadError.ts';
 import { projectLinkStatus } from '#cli/commands/PluginLinkStatus.ts';
-import { showSavedPatch } from '#cli/commands/ShowSavedPatch.ts';
+import { printablePatchDiff, showSavedPatch } from '#cli/commands/ShowSavedPatch.ts';
 import { removeSavedPatch } from '#cli/commands/RemoveSavedPatch.ts';
 
 interface PatchOptions extends PatchSelection {
   readonly action: 'update' | 'status' | 'show' | 'remove';
   readonly packageName: string;
+  readonly diff?: boolean;
   readonly dryRun?: boolean;
   readonly json?: boolean;
 }
@@ -71,6 +72,8 @@ export class PatchCommand {
   private async run(): Promise<number> {
     const { cwd, packageManifest, installer } = this.root;
     const name = PackageNameSchema.parse(this.options.packageName);
+    if (this.options.diff && this.options.action !== 'status')
+      throw new Error(`Use "uapkg patch status ${name} --diff" to review unsaved text changes.`);
     if (this.options.action === 'show' || this.options.action === 'remove') {
       if (this.options.include?.length || this.options.exclude?.length || this.options.binary) {
         throw new Error(
@@ -159,7 +162,15 @@ export class PatchCommand {
       (!!saved && base.registryId !== entry.patch?.registryId) ||
       !isDeepStrictEqual({ ...saved?.binaryDigests }, { ...entry.patch?.binaryDigests });
     return installer.withVerifiedSnapshot(release, async (pristine) => {
-      const captured = await capturePluginPatch(pristine, release.installedPath, base, saved?.text, this.options);
+      const review = this.options.action === 'status' ? (this.options.diff ? 'diff' : 'status') : undefined;
+      const captured = await capturePluginPatch(
+        pristine,
+        release.installedPath,
+        base,
+        saved?.text,
+        this.options,
+        review,
+      );
       const selected = captured.changes.some((change) => change.selected);
       const sizes =
         this.options.action === 'update' && this.options.dryRun
@@ -190,6 +201,10 @@ export class PatchCommand {
       let message =
         summary?.message ?? (captured.changes.length ? 'Plugin changes for ' + name : 'No unsaved changes for ' + name);
       if (!declared && file !== defaultFile) message += `\n"${defaultFile}" is already in use.`;
+      for (const filter of captured.unmatchedFilters)
+        message += `\n--${filter.option} "${filter.path}" matched no changed files.`;
+      if (captured.unmatchedFilters.length && captured.changes.length)
+        message += `\nRun "uapkg patch status ${name}" to see the changed plugin paths.`;
       if (patchChanged) {
         const intent = saved ? `the patch in "${file}"` : `${name} without a patch`;
         if (this.options.action === 'update' && selected && !useForce()) {
@@ -282,6 +297,7 @@ export class PatchCommand {
         ...summary,
         path: file,
         saved: saving,
+        ...(captured.unmatchedFilters.length > 0 && { unmatchedFilters: captured.unmatchedFilters }),
         ...(gitAttributes ? { gitAttributes } : {}),
         ...(sizes && { estimatedPatchBytes: sizes.estimatedPatchBytes }),
       });
@@ -322,6 +338,7 @@ export class PatchCommand {
             ? ' (binary)'
             : '';
       process.stdout.write('  ' + label + ' ' + change.change + ' ' + change.path + binaryLabel + reason + '\n');
+      if (change.diff) process.stdout.write(printablePatchDiff(change.diff));
     }
     if (generated.length) process.stdout.write('  Excluded ' + describeGeneratedFiles(generated) + '.\n');
     if (estimatedPatchBytes !== undefined)

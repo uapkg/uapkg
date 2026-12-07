@@ -116,7 +116,8 @@ export class UAPKGApplication {
     const root = new CompositionRoot({ cwd, ...rootOptions });
 
     const changingWorkspace =
-      (gameCommand && !(commandLine.command === 'patch' && commandLine.action === 'show')) ||
+      (gameCommand &&
+        !(commandLine.command === 'patch' && (commandLine.action === 'show' || commandLine.action === 'status'))) ||
       ['add', 'install', 'update', 'remove', 'pack', 'lifecycle-retry', 'permissions'].includes(commandLine.command);
     try {
       if (

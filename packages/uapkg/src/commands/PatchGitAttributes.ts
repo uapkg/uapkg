@@ -5,14 +5,12 @@ import { devNull, tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { patchTreePath } from '@uapkg/package-manifest';
+import { projectGitEnvironment } from '#cli/commands/ProjectGit.ts';
 
 const run = promisify(execFile);
 
 async function git(args: string[], cwd: string) {
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_ATTR_NOSYSTEM: '1' };
-  // A command invoked by a Git hook can inherit another index or repository.
-  for (const key of ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_ATTR_SOURCE'])
-    delete env[key];
+  const env = { ...projectGitEnvironment(), GIT_ATTR_NOSYSTEM: '1' };
   try {
     const { stdout } = await run('git', args, { cwd, env, windowsHide: true });
     return stdout;

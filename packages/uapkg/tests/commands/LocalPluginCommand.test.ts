@@ -1,4 +1,5 @@
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 import { PackageNameSchema } from '@uapkg/common-schema';
@@ -8,6 +9,7 @@ import { PackageRegistryManifestSchema } from '@uapkg/registry-schema';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { CompositionRoot } from '../../src/app/CompositionRoot.ts';
 import { LocalPluginCommand } from '../../src/commands/LocalPluginCommand.ts';
+import { gitTrackedPluginFileCount } from '../../src/commands/ProjectGit.ts';
 import { fixtureCli } from './fixtures/patchedPluginWorkflow.ts';
 
 let directory: string, workspace: string, checkout: string;
@@ -182,6 +184,59 @@ it('previews a first link without creating project state, a lockfile, or its des
   expect(await readFile(project)).toEqual(original);
   expect(await readFile(join(workspace, 'Game.uproject'))).toEqual(host);
   expect(await readdir(workspace)).toEqual(before);
+});
+
+it('warns when a switch affects files in the Git index and leaves that index unchanged', async () => {
+  const path = 'Plugins/Mesh [FX]';
+  await write(join(workspace, 'uapkg.json'), { ...manifest, overrides: { mesh: { version: '*', path } } });
+  const installed = join(workspace, path);
+  await mkdir(join(installed, 'Source'), { recursive: true });
+  await writeFile(join(installed, 'Source', 'mesh.cpp'), 'source');
+  await writeFile(join(installed, 'Mesh.uplugin'), '{}');
+  // The project is a subdirectory of the repo. Neither a similarly named folder nor the sibling
+  // the new link will point to belongs in the index count for the install path.
+  await mkdir(join(workspace, 'Plugins/Mesh F'), { recursive: true });
+  await writeFile(join(workspace, 'Plugins/Mesh F/extra.cpp'), 'neighbor');
+  const git = (...args: string[]) => execFileSync('git', ['-C', directory, ...args], { windowsHide: true });
+  git('init', '--quiet', '--template=');
+  git('add', '--all');
+  await rename(installed, join(workspace, 'old-install'));
+  const index = join(directory, '.git', 'index');
+  const originalIndex = await readFile(index);
+  const json = vi.spyOn(root.json, 'emitSuccess');
+  const options = { command: 'link', packageName: 'mesh', checkout, outputFormat: 'json' } as const;
+  for (const dryRun of [true, false]) {
+    expect(await new LocalPluginCommand(root, { ...options, dryRun }).execute()).toBe(0);
+    expect(json.mock.lastCall?.[1]).toMatchObject({
+      gitTrackedFiles: { path, count: 2 },
+      message: expect.stringContaining(
+        `Git tracks 2 files under "${path}". Run "uapkg unlink mesh" before staging changes to this folder.`,
+      ),
+    });
+    expect(await readFile(index)).toEqual(originalIndex);
+  }
+  expect(await new LocalPluginCommand(root, options).execute()).toBe(0);
+  expect(json.mock.lastCall?.[1]).not.toHaveProperty('gitTrackedFiles');
+});
+
+it('uses the project index, its case setting, and exact directory boundaries', async () => {
+  const git = (...args: string[]) => execFileSync('git', ['-C', directory, ...args], { windowsHide: true });
+  git('init', '--quiet', '--template=');
+  await mkdir(join(workspace, 'Plugins/Mesh'), { recursive: true });
+  await writeFile(join(workspace, 'Plugins/Mesh/item.cpp'), 'test');
+  await writeFile(join(workspace, 'Plugins/root-file'), 'test');
+  git('add', '--all');
+  git('config', 'core.ignorecase', 'true');
+  vi.stubEnv('GIT_INDEX_FILE', join(checkout, 'unrelated-index'));
+  try {
+    expect(await gitTrackedPluginFileCount(workspace, 'Plugins/mesh')).toBe(1);
+    expect(await gitTrackedPluginFileCount(workspace, 'Plugins/Mes')).toBe(0);
+    expect(await gitTrackedPluginFileCount(workspace, 'Plugins/root-file')).toBe(0);
+    git('config', 'core.ignorecase', 'false');
+    expect(await gitTrackedPluginFileCount(workspace, 'Plugins/mesh')).toBe(0);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it('keeps a blocked preview in dry-run mode when suggesting a forced retry', async () => {

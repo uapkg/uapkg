@@ -24,6 +24,11 @@ export async function verifyPatchReviewAndRemoval(
   const show = ['patch', 'show', 'mesh'];
   const remove = ['patch', 'remove', 'mesh'];
   await writeFile(text, 'extra unsaved edit\n');
+  const unsaved = await run(['patch', 'status', 'mesh', '--diff']);
+  expect(unsaved).toContain('-updated patch');
+  expect(unsaved).toContain('+extra unsaved edit');
+  expect(unsaved).not.toContain(bytes.toString('base64'));
+  expect(await readFile(join(project, savedFile))).toEqual(saved);
   const shown = await run(show);
   expect(shown).toContain('+updated patch');
   expect(shown).toContain('added Content/Test.uasset (binary)');

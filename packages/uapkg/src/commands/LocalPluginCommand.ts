@@ -16,6 +16,7 @@ import { ProjectManifestSchema, splitPatchSelector, type Lockfile } from '@uapkg
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 import type { Command } from '#cli/commands/Command.ts';
 import { projectFileReadError } from '#cli/commands/ProjectFileReadError.ts';
+import { gitTrackedPluginFileCount } from '#cli/commands/ProjectGit.ts';
 
 interface LocalPluginOptions {
   command: 'link' | 'unlink';
@@ -263,6 +264,13 @@ export class LocalPluginCommand implements Command {
       }
       const details =
         command === 'link' ? { local, alreadyLinked, patchSuspended: !!lockfile.packages[name].patch } : {};
+      if (command === 'link' && !alreadyLinked) {
+        const count = await gitTrackedPluginFileCount(this.root.cwd, installPath);
+        if (count) {
+          message += `\nGit tracks ${count} ${count === 1 ? 'file' : 'files'} under "${installPath}". Run "uapkg unlink ${name}" before staging changes to this folder.`;
+          Object.assign(details, { gitTrackedFiles: { path: installPath, count } });
+        }
+      }
       const patch = lockfile.packages[name].patch;
       if (dryRun)
         Object.assign(details, {
