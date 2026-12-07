@@ -1,8 +1,11 @@
 import { resolve, sep } from 'node:path';
-import { readdir, unlink } from 'node:fs/promises';
+import { lstat, readdir, stat, unlink } from 'node:fs/promises';
+import { PackageNameSchema } from '@uapkg/common-schema';
+import { assertPatchOutsidePluginDirectories, patchBase, readProjectPatch } from '@uapkg/package-manifest';
+import { applyPluginPatch } from '#installer/patch/ApplyPluginPatch.ts';
 import type { ConfigInstance } from '@uapkg/config';
 import { type Diagnostic, DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
-import type { Lockfile } from '@uapkg/package-manifest-schema';
+import type { LockDependency, Lockfile } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import pLimit from 'p-limit';
 import type {
@@ -14,13 +17,21 @@ import type {
   VerifiedRelease,
 } from '#installer/contracts/InstallerTypes.ts';
 import { VerifiedReleaseStore } from '#installer/core/VerifiedReleaseStore.ts';
+import { projectStateDirectory } from '#installer/core/ProjectStateDirectory.ts';
 import type { DownloadStatusSnapshot } from '#installer/contracts/StatusStreamTypes.ts';
 import { NoMarkerPolicy } from '#installer/safety/NoMarkerPolicy.ts';
 import { SafetyPolicyRegistry } from '#installer/safety/SafetyPolicyRegistry.ts';
 import { SlotTable } from '#installer/status/SlotTable.ts';
 import { StatusStream } from '#installer/status/StatusStream.ts';
-import { ClaimsVerifier } from '#installer/core/ClaimsVerifier.ts';
+import { ClaimsVerifier, type ClaimsVerificationInput } from '#installer/core/ClaimsVerifier.ts';
 import { DiskStateInspector } from '#installer/core/DiskStateInspector.ts';
+import { ActivePluginLinkError, LocalPluginLinks, withManagedPluginEntry } from '#installer/core/LocalPluginLinks.ts';
+import {
+  checkoutDescriptor,
+  lockedPlugin,
+  pluginInstallPath,
+  readPluginPackageName,
+} from '#installer/core/LocalPluginCheckout.ts';
 import { InstallPlanner } from '#installer/core/InstallPlanner.ts';
 import { IntegrityVerifier } from '#installer/core/IntegrityVerifier.ts';
 import { PackageDownloader } from '#installer/core/PackageDownloader.ts';
@@ -28,7 +39,12 @@ import { PackageExtractor } from '#installer/core/PackageExtractor.ts';
 import { PackageRemover } from '#installer/core/PackageRemover.ts';
 
 import { workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
-import { changePluginTree } from '#installer/core/ManagedPluginTree.ts';
+import { changePluginTree, PluginTreeConflict, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
+
+function unwrap<T>(result: Result<T>): T {
+  if (!result.ok) throw new Error(result.diagnostics.map((entry) => entry.message).join('\n'));
+  return result.value;
+}
 
 interface ExecutionRuntime {
   readonly descriptors: Map<string, string>;
@@ -85,24 +101,304 @@ export class Installer {
   }
 
   /** Inspect an existing activation without performing an installation or invoking any package code. */
-  async getVerifiedRelease(lockfile: Lockfile, workspace: string, name: string): Promise<VerifiedRelease> {
-    if (!Object.hasOwn(lockfile.packages, name)) throw new Error('Package is not locked: ' + name);
-    const item = lockfile.packages[name as InstallAction['packageName']];
+  async getVerifiedRelease(
+    lockfile: Lockfile,
+    workspace: string,
+    name: string,
+    manifest?: InstallerOptions['manifest'],
+  ): Promise<VerifiedRelease> {
+    const item = lockedPlugin(lockfile, name);
     const registry = item.git ? undefined : this.deps.registryCore.getOrCreateRegistry(item.registry);
     if (registry && !registry.ok)
       throw new Error(registry.diagnostics.map((diagnostic) => diagnostic.message).join(' '));
-    const inspected = await this.inspector.inspect(workspace, { ...lockfile, packages: { [name]: item } });
+    if (
+      manifest?.kind === 'project' &&
+      manifest.overrides &&
+      Object.hasOwn(manifest.overrides, name) &&
+      manifest.overrides[name]?.local
+    ) {
+      throw new Error(
+        `uapkg.json links ${name} to a local folder. Run "uapkg unlink ${name}" to use its installed version. The folder keeps your edits.`,
+      );
+    }
+    const inspected = await this.inspector.inspect(workspace, { ...lockfile, packages: { [name]: item } }, manifest);
     const state = inspected.ok && inspected.value.get(name as InstallAction['packageName']);
     if (state && (item.git || (state.installedName === name && state.installedVersion === item.version))) {
       const release = this.releases.release(workspace, name, item, registry?.value.id, state.path);
       const retained = await this.releases.retained(workspace, release);
       if (retained) return retained;
     }
-    throw new Error('Run uapkg install to verify and activate the locked release of ' + name + ' before approving it.');
+    throw new Error(
+      `uapkg could not verify an installation of ${name}@${item.git?.commit ?? item.version} in "${workspace}".\nRun "uapkg install" there, then retry this command.`,
+    );
   }
 
   withVerifiedSnapshot<T>(release: VerifiedRelease, use: (root: string) => Promise<T>): Promise<T> {
     return this.releases.withSnapshot(release, use);
+  }
+
+  /** Use the immutable upstream identity even while patch application is suspended for local development. */
+  async getLinkReference(
+    workspace: string,
+    lockfile: Lockfile,
+    name: string,
+    manifest?: InstallerOptions['manifest'],
+    verifyPayload = false,
+  ) {
+    const installPath = pluginInstallPath(name, lockfile, manifest);
+    const entry = lockfile.packages[PackageNameSchema.parse(name)];
+    const registry = entry.git ? undefined : unwrap(this.deps.registryCore.getOrCreateRegistry(entry.registry));
+    const release = this.releases.release(workspace, name, entry, registry?.id, installPath);
+    const upstream = JSON.stringify([release.registryId, release.version, release.integrity]);
+    if (verifyPayload) {
+      // A checkout suspends any saved patch. Verify its actual upstream descriptor before activating the link.
+      const pristine = { ...lockfile, packages: { ...lockfile.packages, [name]: { ...entry, patch: undefined } } };
+      const descriptor = await this.withLockedPluginSnapshot(
+        workspace,
+        pristine,
+        name,
+        checkoutDescriptor,
+        installPath,
+        true,
+      );
+      return { descriptor, registryId: release.registryId, upstream };
+    }
+    let descriptor =
+      entry.git?.descriptor ??
+      (await new LocalPluginLinks().retainedDescriptor({ workspace, name, lockfile, installPath }, upstream));
+    if (!descriptor) {
+      try {
+        descriptor = await this.releases.withSnapshot(release, checkoutDescriptor);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        const upstream = { ...lockfile, packages: { ...lockfile.packages, [name]: { ...entry, patch: undefined } } };
+        descriptor = await this.withLockedPluginSnapshot(workspace, upstream, name, checkoutDescriptor, installPath);
+      }
+    }
+    return { descriptor, registryId: release.registryId, upstream };
+  }
+
+  async choosePluginRegistrySource(
+    workspace: string,
+    name: string,
+    previous: LockDependency,
+    force: boolean,
+  ): Promise<'previous' | 'resolved'> {
+    if (force) return 'resolved';
+    const packageName = PackageNameSchema.parse(name);
+    const registry = unwrap(this.deps.registryCore.getOrCreateRegistry(previous.registry));
+    const release = this.releases.release(workspace, name, previous, registry.id, 'Plugins/' + name);
+    const meta = unwrap(await this.planner.fetchAssetMeta(previous, packageName));
+    const cached = await this.verifiedCachedArchive(release, {
+      packageName,
+      version: previous.version,
+      archivePath: release.archivePath,
+      registryEntry: meta.registryEntry,
+      registryType: meta.registryType,
+    });
+    if (cached) return 'previous';
+    throw new Error(
+      `Registry "${previous.registry}" changed the source for ${name}@${previous.version}.\nuapkg could not verify a cached copy of the original archive.\nTo use the registry's current archive, retry this command with --force. uapkg will verify it before updating uapkg.lock.`,
+    );
+  }
+
+  private async verifiedCachedArchive(release: VerifiedRelease, claims: ClaimsVerificationInput): Promise<boolean> {
+    const exists = await stat(release.archivePath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return undefined;
+    });
+    if (!exists?.isFile()) return false;
+    const integrity = await this.verifier.verify(claims.packageName, release.archivePath, release.integrity);
+    return integrity.ok && (await this.claimsVerifier.verify(claims)).ok;
+  }
+
+  getInstalledFiles(workspace: string, release: VerifiedRelease): Promise<OwnedFiles> {
+    return this.releases.ownedFiles(workspace, release.packageName, release.installedPath);
+  }
+
+  /** Capture changes in place. The receipt describes the saved patch, leaving unselected working files unowned or dirty. */
+  async recordCapturedPatch(
+    workspace: string,
+    release: VerifiedRelease,
+    next: LockDependency,
+    files: OwnedFiles,
+    action: 'update' | 'remove' = 'update',
+  ) {
+    const retained = await this.releases.retained(workspace, release);
+    if (retained?.activationId !== release.activationId)
+      throw new Error(
+        `${release.packageName} changed while uapkg was ${action === 'remove' ? 'removing' : 'saving'} the patch.\nReview the edits with "uapkg patch status ${release.packageName}", then retry "uapkg patch ${action} ${release.packageName}".`,
+      );
+    await this.releases.record(workspace, { ...release, patch: next.patch }, files);
+  }
+
+  /** Revert only the files affected by the installed patch. Commit the receipt with the project edits. */
+  async removeInstalledPatch(
+    workspace: string,
+    name: string,
+    lock: Lockfile,
+    manifest: NonNullable<InstallerOptions['manifest']>,
+    options: { dryRun: boolean; force: boolean; onDiscardEdit?: (path: string) => void },
+    commit: (record: () => Promise<void>) => Promise<void>,
+  ): Promise<boolean> {
+    const path = await workspaceInstallPath(workspace, pluginInstallPath(name, lock, manifest));
+    const exists = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (!exists) {
+      if (!options.dryRun) await commit(async () => {});
+      return false;
+    }
+    const revert = async () => {
+      const installedName = await readPluginPackageName(path);
+      if (installedName && installedName !== name)
+        throw new Error(
+          `"${path}" contains a different plugin named "${installedName}". Use the installed folder for ${name} before removing its patch.`,
+        );
+      const release = await this.getVerifiedRelease(lock, workspace, name, manifest);
+      const owned = await this.getInstalledFiles(workspace, release);
+      await this.withVerifiedSnapshot(release, (upstream) =>
+        changePluginTree(
+          path,
+          owned,
+          upstream,
+          async (files) =>
+            commit(() =>
+              this.recordCapturedPatch(
+                workspace,
+                release,
+                { ...lockedPlugin(lock, name), patch: undefined },
+                files,
+                'remove',
+              ),
+            ),
+          { dryRun: options.dryRun, discardConflictingEdits: options.force, onDiscardEdit: options.onDiscardEdit },
+        ),
+      );
+      return true;
+    };
+    try {
+      return options.dryRun ? await revert() : await withManagedPluginEntry(workspace, name, revert);
+    } catch (error) {
+      if (!(error instanceof PluginTreeConflict)) throw error;
+      const files = error.paths.map((item) => '  ' + item).join('\n');
+      if (!error.canDiscard)
+        throw new Error(
+          `Removing the patch for ${name} would replace a directory, link or special file at:\n${files}\nUse ordinary plugin files at these paths, then retry.`,
+          { cause: error },
+        );
+      const retry = options.dryRun
+        ? `Run "uapkg patch remove ${name} --force --dry-run" to preview removing the patch and discarding those edits.`
+        : `Run "uapkg patch remove ${name} --force" to discard those edits and remove the patch.`;
+      throw new Error(`Removing the patch for ${name} would discard installed edits in:\n${files}\n${retry}`, {
+        cause: error,
+      });
+    }
+  }
+
+  /** Prepare the managed replacement privately, while the game still has its working link. */
+  async withLockedPluginSnapshot<T>(
+    workspace: string,
+    lock: Lockfile,
+    name: string,
+    use: (root: string, release: VerifiedRelease) => Promise<T>,
+    installPath?: string,
+    allowVerifiedCache = false,
+  ): Promise<T> {
+    const packageName = PackageNameSchema.parse(name);
+    const entry = lockedPlugin(lock, packageName);
+    const registry = entry.git ? undefined : unwrap(this.deps.registryCore.getOrCreateRegistry(entry.registry));
+    const release = this.releases.release(
+      workspace,
+      name,
+      entry,
+      registry?.id,
+      installPath ?? entry.git?.path ?? 'Plugins/' + name,
+    );
+    if (!entry.git) {
+      const meta = unwrap(await this.planner.fetchAssetMeta(entry, packageName));
+      const input = {
+        packageName,
+        version: entry.version,
+        archivePath: release.archivePath,
+        registryEntry: meta.registryEntry,
+        registryType: meta.registryType,
+      };
+      const changed =
+        meta.registryEntry.releaseFiles.package.integrity.hash !== entry.integrity ||
+        meta.registryEntry.gitTree !== entry.gitTree;
+      if (changed) {
+        if (!allowVerifiedCache || !(await this.verifiedCachedArchive(release, input)))
+          throw new Error(
+            `Registry "${entry.registry}" changed the source for ${name}@${entry.version}. Retry with --force to verify and use its current archive.`,
+          );
+      } else {
+        const cached = await stat(release.archivePath).catch((err: NodeJS.ErrnoException) => {
+          if (err.code !== 'ENOENT') throw err;
+          return undefined;
+        });
+        if (!cached || !(await this.verifyRegistryArchive(input, entry.integrity, cached.size)).ok) {
+          const downloaded = unwrap(
+            await this.downloader.download(name, meta.downloadUrl, {
+              retries: this.readNumber('network.retries', 2),
+              timeoutMs: this.readNumber('network.timeout', 300) * 1000,
+            }),
+          );
+          try {
+            unwrap(
+              await this.verifyRegistryArchive(
+                { ...input, archivePath: downloaded.tempPath },
+                entry.integrity,
+                (await stat(downloaded.tempPath)).size,
+              ),
+            );
+            await this.releases.keepArchive(release, downloaded.tempPath);
+          } finally {
+            await this.safeUnlink(downloaded.tempPath);
+          }
+        }
+      }
+    }
+    return this.releases.withSnapshot(release, async (root) => {
+      await this.patchStagedPlugin(workspace, root, release, entry);
+      return use(root, release);
+    });
+  }
+
+  private async verifyRegistryArchive(
+    input: ClaimsVerificationInput,
+    integrity: LockDependency['integrity'],
+    bytes: number,
+  ): Promise<Result<void>> {
+    const expected = input.registryEntry.releaseFiles.package.integrity.size;
+    if (bytes !== expected) {
+      const bag = new DiagnosticBag();
+      bag.addError(
+        'INSTALL_SIZE_MISMATCH',
+        `Artifact for "${input.packageName}" is ${bytes} bytes but the registry declares ${expected}.`,
+        { packageName: input.packageName, expected, actual: bytes },
+      );
+      return bag.toFailure();
+    }
+    const verified = await this.verifier.verify(input.packageName, input.archivePath, integrity);
+    return verified.ok ? this.claimsVerifier.verify(input) : verified;
+  }
+
+  private async patchStagedPlugin(workspace: string, root: string, release: VerifiedRelease, entry: LockDependency) {
+    const locked = entry.patch;
+    if (!locked) return;
+    const saved = await readProjectPatch(workspace, locked.path);
+    const binaries = Object.entries(saved.binaryDigests);
+    if (
+      saved.digest !== locked.digest ||
+      saved.base.registryId !== locked.registryId ||
+      binaries.length !== Object.keys(locked.binaryDigests).length ||
+      binaries.some(([file, hash]) => !Object.hasOwn(locked.binaryDigests, file) || locked.binaryDigests[file] !== hash)
+    )
+      throw new Error(
+        `Patch "${locked.path}" changed while preparing ${release.packageName}. Run "uapkg install" to verify the current file and update uapkg.lock.`,
+      );
+    await applyPluginPatch(root, saved.text, patchBase(release.packageName, entry, release.registryId));
   }
 
   getStatusStream(): AsyncIterable<DownloadStatusSnapshot> {
@@ -140,7 +436,7 @@ export class Installer {
   ): Promise<Result<InstallReport>> {
     const bag = new DiagnosticBag();
     // 1. Inspect disk
-    const diskResult = await this.inspector.inspect(options.manifestRoot, lockfile);
+    const diskResult = await this.inspector.inspect(options.manifestRoot, lockfile, options.manifest, options.force);
     if (!diskResult.ok) return diskResult as Result<never>;
 
     const releases = new Map<string, VerifiedRelease>();
@@ -150,6 +446,7 @@ export class Installer {
       if (registry && !registry.ok) return registry;
       const release = this.releases.release(options.manifestRoot, name, locked, registry?.value.id, state.path);
       releases.set(name, release);
+      if (state.checkout) continue;
       // A matching name/version in a mutable installation directory does not establish provenance.
       if (locked.git || (state.installedVersion === locked.version && state.installedName === name)) {
         const retained = await this.releases.retained(options.manifestRoot, release);
@@ -171,7 +468,7 @@ export class Installer {
         )
           throw new Error('Duplicate or overlapping plugin installation path: ' + state.path);
         destinations.add(destination);
-        const descriptor = lockfile.packages[name].git?.descriptor;
+        const descriptor = state.checkout?.descriptor ?? lockfile.packages[name].git?.descriptor;
         if (descriptor) this.registerDescriptor(runtime, name, descriptor);
       }
     } catch (error) {
@@ -190,6 +487,18 @@ export class Installer {
     const planResult = await this.planner.plan(lockfile, previousLockfile, diskResult.value, orphaned);
     if (!planResult.ok) return planResult as Result<never>;
     const plan = planResult.value;
+    // Receipts can retain a former custom destination absent from both the manifest and lockfile.
+    const pluginDirectories = plan.actions.map((action) => action.path);
+    try {
+      for (const { patch } of Object.values(lockfile.packages)) {
+        if (patch) assertPatchOutsidePluginDirectories(options.manifestRoot, patch.path, pluginDirectories);
+      }
+    } catch (error) {
+      bag.addError('PROJECT_PATCH_INVALID', error instanceof Error ? error.message : String(error), {
+        workspace: options.manifestRoot,
+      });
+      return bag.toFailure();
+    }
 
     // Seed totals into SlotTable
     runtime.slots.setTotals({
@@ -211,6 +520,13 @@ export class Installer {
 
     if (options.dryRun) {
       return ok(this.emptyReport(plan));
+    }
+
+    try {
+      // A normal install can reuse every existing receipt without writing another one.
+      await projectStateDirectory(options.manifestRoot, 'backfill');
+    } catch (error) {
+      return this.unexpectedFailure('project state', error);
     }
 
     // 4. Execute under concurrency limit with verification-gated waves.
@@ -239,6 +555,7 @@ export class Installer {
     const seeds = new Set(options.rootDependencies ?? Object.keys(lockfile.packages));
 
     const verified = new Set<string>();
+    const preservedPaths: string[] = [];
 
     const pending = new Map<string, InstallAction>();
     for (const action of allowedActions) {
@@ -256,8 +573,39 @@ export class Installer {
         eligible.map((action) =>
           limit(async () => {
             pending.delete(action.packageName);
+            const checkout = diskResult.value.get(action.packageName)?.checkout;
+            if (checkout) {
+              try {
+                const reference = await this.getLinkReference(
+                  options.manifestRoot,
+                  lockfile,
+                  action.packageName,
+                  options.manifest,
+                );
+                const linked = await new LocalPluginLinks().link(
+                  {
+                    workspace: options.manifestRoot,
+                    lockfile,
+                    name: action.packageName,
+                    installPath: action.path,
+                    manifest: options.manifest,
+                    force: options.force,
+                    expectedDescriptor: reference.descriptor,
+                    upstream: reference.upstream,
+                  },
+                  checkout.local,
+                );
+                preservedPaths.push(...linked.preservedPaths);
+                verified.add(action.packageName);
+                outcomes.set(action.packageName, 'unchanged');
+              } catch (error) {
+                outcomes.set(action.packageName, 'failed');
+                failureDiagnostics.push(...this.unexpectedFailure(action.packageName, error).diagnostics);
+              }
+              return;
+            }
             if (action.type === 'unchanged') {
-              if ([...releases.values()].some((item) => item.git) && !action.git) {
+              if (runtime.descriptors.size > 0 && !action.git) {
                 try {
                   await this.releases.withSnapshot(releases.get(action.packageName)!, (root) =>
                     this.checkDescriptor(runtime, action.packageName, root),
@@ -272,13 +620,16 @@ export class Installer {
               outcomes.set(action.packageName, 'unchanged');
               return;
             }
-            const result = await this.executeDownloadAction(
-              options.manifestRoot,
-              action,
-              net,
-              runtime,
-              releases.get(action.packageName)!,
-              seeds.has(action.packageName) ? 'direct' : 'transitive',
+            const result = await this.withManagedEntry(options.manifestRoot, action.packageName, () =>
+              this.executeDownloadAction(
+                options.manifestRoot,
+                action,
+                net,
+                runtime,
+                releases.get(action.packageName)!,
+                lockfile.packages[action.packageName],
+                seeds.has(action.packageName) ? 'direct' : 'transitive',
+              ),
             );
             if (result.ok) {
               verified.add(action.packageName);
@@ -317,7 +668,9 @@ export class Installer {
         );
         continue;
       }
-      const result = await this.executeRemove(options.manifestRoot, action, runtime);
+      const result = await this.withManagedEntry(options.manifestRoot, action.packageName, () =>
+        this.executeRemove(options.manifestRoot, action, runtime),
+      );
       outcomes.set(action.packageName, result.ok ? 'removed' : 'failed');
       if (!result.ok) {
         failureDiagnostics.push(...result.diagnostics);
@@ -325,12 +678,52 @@ export class Installer {
       }
     }
     const report = this.buildReport(plan, outcomes, edges, verified, releases);
-    return ok(report, [...failureDiagnostics, ...bag.all()]);
+    const linkedPlugins = [];
+    for (const [name, state] of diskResult.value) {
+      if (state.checkout && verified.has(name)) {
+        linkedPlugins.push({
+          packageName: name,
+          descriptor: state.checkout.descriptor,
+          installedPath: state.checkout.installedPath,
+          registryId: releases.get(name)!.registryId,
+        });
+      }
+    }
+    return ok(
+      linkedPlugins.length
+        ? {
+            ...report,
+            linkedPlugins,
+            ...(preservedPaths.length ? { preservedPaths: preservedPaths.sort() } : {}),
+            verifiedReleases: report.verifiedReleases.filter(
+              (release) => !diskResult.value.get(release.packageName as InstallAction['packageName'])?.checkout,
+            ),
+          }
+        : report,
+      [...failureDiagnostics, ...bag.all()],
+    );
   }
 
   // -------------------------------------------------------------------
   // Internals
   // -------------------------------------------------------------------
+
+  private async withManagedEntry<T>(
+    workspace: string,
+    name: string,
+    use: () => Promise<Result<T>>,
+  ): Promise<Result<T>> {
+    try {
+      return await withManagedPluginEntry(workspace, name, use);
+    } catch (error) {
+      if (error instanceof ActivePluginLinkError) {
+        const bag = new DiagnosticBag();
+        bag.addError('PLUGIN_LINK_ACTIVE', error.message, { packageName: name });
+        return bag.toFailure();
+      }
+      return this.unexpectedFailure(name, error);
+    }
+  }
 
   private isEligible(
     name: string,
@@ -468,6 +861,7 @@ export class Installer {
     net: { readonly retries: number; readonly timeoutMs: number },
     runtime: ExecutionRuntime,
     release: VerifiedRelease,
+    locked: LockDependency,
     dependencyType: 'direct' | 'transitive',
   ): Promise<Result<void>> {
     const { slots, stream } = runtime;
@@ -493,6 +887,7 @@ export class Installer {
     try {
       if (action.git) {
         await this.releases.withSnapshot(release, async (root) => {
+          await this.patchStagedPlugin(manifestRoot, root, release, locked);
           await this.checkDescriptor(runtime, action.packageName, root);
           const target = await workspaceInstallPath(manifestRoot, action.path);
           const old = await this.releases.ownedFiles(manifestRoot, action.packageName, action.path);
@@ -540,30 +935,17 @@ export class Installer {
       slots.update(slotId, { state: 'verifying' });
       stream.publish();
 
-      if (dl.value.bytesDownloaded !== action.sizeBytes) {
-        failSlot();
-        const bag = new DiagnosticBag();
-        bag.addError(
-          'INSTALL_SIZE_MISMATCH',
-          `Artifact for "${action.packageName}" is ${dl.value.bytesDownloaded} bytes but the registry declares ${action.sizeBytes}.`,
-          { packageName: action.packageName, expected: action.sizeBytes, actual: dl.value.bytesDownloaded },
-        );
-        return bag.toFailure();
-      }
-
-      const verify = await this.verifier.verify(action.packageName, dl.value.tempPath, action.integrity);
-      if (!verify.ok) {
-        failSlot();
-        return verify as Result<never>;
-      }
-
-      const claims = await this.claimsVerifier.verify({
-        packageName: action.packageName,
-        version: action.targetVersion,
-        archivePath: dl.value.tempPath,
-        registryEntry: action.registryEntry,
-        registryType: action.registryType,
-      });
+      const claims = await this.verifyRegistryArchive(
+        {
+          packageName: action.packageName,
+          version: action.targetVersion,
+          archivePath: dl.value.tempPath,
+          registryEntry: action.registryEntry,
+          registryType: action.registryType,
+        },
+        action.integrity,
+        dl.value.bytesDownloaded,
+      );
       if (!claims.ok) {
         failSlot();
         return claims as Result<never>;
@@ -587,7 +969,10 @@ export class Installer {
         manifestRoot,
         action.path,
         owned,
-        (root) => this.checkDescriptor(runtime, action.packageName, root),
+        async (root) => {
+          await this.patchStagedPlugin(manifestRoot, root, release, locked);
+          await this.checkDescriptor(runtime, action.packageName, root);
+        },
         (files) => this.releases.record(manifestRoot, release, files),
       );
       if (!ex.ok) {

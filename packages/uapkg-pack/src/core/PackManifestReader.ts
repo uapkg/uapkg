@@ -8,17 +8,32 @@ import {
   type Result,
 } from '@uapkg/diagnostics';
 import semver from 'semver';
-import { IntegrationEntrySchema, LifecycleSchema, PluginOverridesSchema } from '@uapkg/package-manifest-schema';
+import {
+  IntegrationEntrySchema,
+  LifecycleSchema,
+  LOCAL_CHECKOUT_SCOPE_ERROR,
+  PluginOverridesSchema,
+} from '@uapkg/package-manifest-schema';
 import { z } from 'zod';
 import type { PackManifest } from '#pack/contracts/PackTypes.ts';
+
+const packDependencies = z.record(
+  z.string(),
+  z
+    .unknown()
+    .refine(
+      (value) => !(value && typeof value === 'object' && Object.hasOwn(value, 'local')),
+      LOCAL_CHECKOUT_SCOPE_ERROR,
+    ),
+);
 
 const packManifestSchema = z.object({
   ...PluginOverridesSchema.shape,
   integration: IntegrationEntrySchema.optional(),
   lifecycle: LifecycleSchema.optional(),
-  dependencies: z.record(z.string(), z.unknown()).optional(),
-  devDependencies: z.record(z.string(), z.unknown()).optional(),
-  peerDependencies: z.record(z.string(), z.unknown()).optional(),
+  dependencies: packDependencies.optional(),
+  devDependencies: packDependencies.optional(),
+  peerDependencies: packDependencies.optional(),
   name: z.string().min(1),
   version: z
     .string()

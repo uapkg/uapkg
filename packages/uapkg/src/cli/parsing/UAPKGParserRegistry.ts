@@ -7,6 +7,7 @@ import { InitCommandModule } from '#cli/cli/parsing/modules/InitCommandModule.ts
 import { InstallCommandModule } from '#cli/cli/parsing/modules/InstallCommandModule.ts';
 import { LifecycleCommandModule } from '#cli/cli/parsing/modules/LifecycleCommandModule.ts';
 import { ListCommandModule } from '#cli/cli/parsing/modules/ListCommandModule.ts';
+import { LocalPluginCommandModule } from '#cli/cli/parsing/modules/LocalPluginCommandModule.ts';
 import { LoginCommandModule } from '#cli/cli/parsing/modules/LoginCommandModule.ts';
 import { LogoutCommandModule } from '#cli/cli/parsing/modules/LogoutCommandModule.ts';
 import { OutdatedCommandModule } from '#cli/cli/parsing/modules/OutdatedCommandModule.ts';
@@ -26,6 +27,7 @@ export class UAPKGParserRegistry {
     private readonly modules: UAPKGCommandModule[] = [
       new InitCommandModule(),
       new AddCommandModule(),
+      new LocalPluginCommandModule(),
       new InstallCommandModule(),
       new UpdateCommandModule(),
       new RemoveCommandModule(),

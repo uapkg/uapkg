@@ -1,5 +1,5 @@
 import type { AssetHash, InstallPath, PackageName, PackageVersion, RegistryName } from '@uapkg/common-schema';
-import type { LockDependency } from '@uapkg/package-manifest-schema';
+import type { LockDependency, Manifest } from '@uapkg/package-manifest-schema';
 import type { RegistryVersion } from '@uapkg/registry-schema';
 
 /**
@@ -87,6 +87,7 @@ export interface VerifiedRelease {
   /** Unique to this physical activation; grants remain bound to registry and release identity. */
   readonly activationId: string;
   readonly git?: LockDependency['git'];
+  readonly patch?: LockDependency['patch'];
   readonly packageName: string;
   readonly registry: string;
   readonly registryId: string;
@@ -102,6 +103,14 @@ export interface VerifiedRelease {
  * one failed branch never rolls back or blocks unrelated verified branches.
  */
 export interface InstallReport {
+  /** Project-relative paths of entries preserved when activating local links. */
+  readonly preservedPaths?: readonly string[];
+  readonly linkedPlugins?: readonly {
+    packageName: PackageName;
+    descriptor: string;
+    installedPath: string;
+    registryId: string;
+  }[];
   readonly verifiedReleases: readonly VerifiedRelease[];
   readonly plan: InstallPlan;
   readonly outcomes: readonly PackageInstallOutcome[];
@@ -122,6 +131,7 @@ export interface InstallReport {
  * the installer reads `network.maxConcurrentDownloads` from config.
  */
 export interface InstallerOptions {
+  readonly manifest?: Manifest;
   /** Absolute path to the directory containing `uapkg.json`. */
   readonly manifestRoot: string;
   /** If true, safety policies emit `SAFETY_OVERRIDDEN_BY_FORCE` instead of failing. */

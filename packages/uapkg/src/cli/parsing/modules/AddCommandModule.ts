@@ -30,11 +30,6 @@ export class AddCommandModule implements UAPKGCommandModule {
             default: false,
             describe: 'Skip executable lifecycle hooks and integrations',
           })
-          .option('force', {
-            type: 'boolean',
-            default: false,
-            describe: 'Override safety policy for local drift/branch divergence',
-          })
           .option('pin', {
             type: 'boolean',
             default: false,
@@ -66,7 +61,7 @@ export class AddCommandModule implements UAPKGCommandModule {
             subdirectory: argv.subdirectory,
             name: argv.name,
             ignoreScripts: argv['ignore-scripts'],
-            force: argv.force,
+            force: argv.force === true,
             pin: argv.pin,
             dev: argv.dev,
             registry: typeof argv.registry === 'string' ? argv.registry : undefined,

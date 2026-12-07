@@ -27,6 +27,20 @@ it('rejects overrides in an extracted submission independently of the declared m
         },
       ]);
     }
+    for (const patchedDependencies of [{}, null]) {
+      await writeFile(file, JSON.stringify({ name, version, kind: 'plugin', patchedDependencies }));
+      expect(await tools.validateOfficialRegistryPolicy(request)).toMatchObject({
+        ok: false,
+        diagnostics: [
+          {
+            data: {
+              detail:
+                "patchedDependencies: Move patchedDependencies to the project's uapkg.json. Store the .patch files in that project.",
+            },
+          },
+        ],
+      });
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

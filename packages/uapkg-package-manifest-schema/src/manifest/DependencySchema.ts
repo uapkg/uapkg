@@ -11,6 +11,9 @@ import {
 } from '@uapkg/common-schema';
 import { z } from 'zod';
 
+export const LOCAL_CHECKOUT_SCOPE_ERROR =
+  "Remove local from this dependency and keep its version or Git source. To use a plugin folder, set overrides.<package>.local in the project's uapkg.json.";
+
 /**
  * A dependency intent entry in `uapkg.json`.
  *
@@ -29,6 +32,7 @@ export const DependencyLongSchema = z
     version: VersionRangeSchema,
     registry: RegistryNameSchema.optional(),
     path: InstallPathSchema.optional(),
+    local: z.never({ error: LOCAL_CHECKOUT_SCOPE_ERROR }).optional(),
   })
   .refine((value) => !Object.hasOwn(value, 'git'), 'Git declarations cannot be combined with registry version fields.');
 
@@ -46,7 +50,10 @@ export const GitDependencySchema = z
   .strict()
   .refine((value) => !(value.branch && value.commit), 'Specify a branch or commit, not both.');
 
-export const DependencyDeclarationSchema = z.union([DependencyShortSchema, GitDependencySchema, DependencyLongSchema]);
+export const DependencyDeclarationSchema = z.union([DependencyShortSchema, GitDependencySchema, DependencyLongSchema], {
+  error: ({ input }) =>
+    input && typeof input === 'object' && Object.hasOwn(input, 'local') ? LOCAL_CHECKOUT_SCOPE_ERROR : undefined,
+});
 
 export type DependencyDeclaration = z.infer<typeof DependencyDeclarationSchema>;
 

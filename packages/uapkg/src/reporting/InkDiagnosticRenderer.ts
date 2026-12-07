@@ -22,15 +22,22 @@ import type { TextSink } from '#cli/reporting/TextSink.ts';
  * delegates to a fallback text sink so diagnostics are never lost.
  */
 export class InkDiagnosticRenderer implements DiagnosticRenderer {
+  private headingShown = false;
+
   public constructor(
     private readonly registry: DiagnosticInkRegistry = createInkRegistry(defaultInkComponents),
     private readonly fallback?: TextSink,
+    private readonly errorHeading?: string,
   ) {}
 
   public render(diagnostics: readonly Diagnostic[], stream: 'stdout' | 'stderr'): void {
     if (diagnostics.length === 0) return;
     const target = stream === 'stderr' ? process.stderr : process.stdout;
     try {
+      if (stream === 'stderr' && this.errorHeading && !this.headingShown) {
+        target.write(this.errorHeading + '\n');
+        this.headingShown = true;
+      }
       const element = createElement(DiagnosticsListView, {
         diagnostics,
         registry: this.registry,

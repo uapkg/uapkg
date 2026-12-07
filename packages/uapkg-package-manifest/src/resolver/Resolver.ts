@@ -8,7 +8,7 @@ import {
   type Diagnostic,
   type Result,
 } from '@uapkg/diagnostics';
-import type { Dependency, Manifest } from '@uapkg/package-manifest-schema';
+import { resolverOverrides, type Dependency, type Manifest } from '@uapkg/package-manifest-schema';
 import { releaseAgeRemainingSeconds, SemverSelectionPolicy, type RegistryCore } from '@uapkg/registry-core';
 import semver from 'semver';
 import type {
@@ -32,7 +32,8 @@ export class Resolver {
 
   constructor(private readonly registryCore: RegistryCore) {}
 
-  async resolve(manifest: Manifest, options: ResolverOptions = {}): Promise<Result<ResolvedGraph>> {
+  async resolve(manifest: Manifest, supplied: ResolverOptions = {}): Promise<Result<ResolvedGraph>> {
+    const options = { ...supplied, overrides: resolverOverrides(supplied.overrides) };
     const minimumReleaseAge = options.minimumReleaseAge ?? DEFAULT_PACKAGE_MINIMUM_RELEASE_AGE;
     const minimumAgeMs = parseReleaseAgeMilliseconds(minimumReleaseAge);
     const nowMs = options.nowMs ?? Date.now();

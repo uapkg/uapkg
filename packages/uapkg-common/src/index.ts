@@ -3,6 +3,7 @@
 // ---------------------------------------------------------------------------
 
 // Human formatting
+export { formatCliPathArgument } from '#common/format/formatCliPathArgument.ts';
 export { prettyBytes, prettyBytesProgress } from '#common/format/prettyBytes.ts';
 export {
   computeRegistryIdentifier,
@@ -23,6 +24,7 @@ export { normalizeUrl } from '#common/normalize/normalizeUrl.ts';
 // Paths
 export { normalizePath, toForwardSlash } from '#common/paths/forwardSlash.ts';
 // Runtime profile
+export { useForce, withForce } from '#common/runtime/CommandForce.ts';
 export {
   INTERNAL_BUILD_MODE_ENV,
   INTERNAL_PROFILE_HOME_ENV,

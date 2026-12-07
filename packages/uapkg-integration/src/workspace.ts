@@ -75,10 +75,10 @@ export class Workspace {
   private readonly installedRoots: string[];
   private readonly original = new Map<string, string | null>();
   private readonly updated = new Map<string, string | null>();
-  constructor(root: string, installedRoots: readonly string[] = []) {
+  constructor(root: string, installedRoots: readonly string[] = [], preview = false) {
     this.root = fs.realpathSync(root);
     this.installedRoots = installedRoots.map((dir) => path.resolve(this.root, dir));
-    this.recover();
+    this.recover(preview);
   }
   installed(relative: string): boolean {
     const full = path.resolve(this.root, relative);
@@ -100,12 +100,17 @@ export class Workspace {
     this.get(file);
     this.updated.set(file, after);
   }
-  commit(): string[] {
+  changes(checkWritable = false): Change[] {
     const changes: Change[] = [];
     for (const [file, after] of this.updated) {
       const before = this.original.get(file)!;
       if (before !== after) changes.push({ file, before, after });
     }
+    if (checkWritable) this.check(changes, false);
+    return changes;
+  }
+  commit(): string[] {
+    const changes = this.changes();
     if (!changes.length) return [];
     // Publish the complete journal with a no-overwrite atomic link before the first edit.
     const target = this.path(journalFile);
@@ -135,10 +140,12 @@ export class Workspace {
     fs.unlinkSync(target);
     return changes.map((change) => change.file);
   }
-  private recover(): void {
+  private recover(preview: boolean): void {
     const target = this.path(journalFile);
     const raw = read(target);
     if (raw === null) return;
+    if (preview)
+      throw new Error('A project integration change is unfinished. Run the command without --dry-run to finish it.');
     const parsed = journal.parse(JSON.parse(raw));
     if (parsed.pid && live(parsed.pid))
       throw new Error('Another integration transaction is in progress. Retry when it finishes.');

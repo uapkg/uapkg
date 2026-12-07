@@ -33,6 +33,11 @@ export { type ClaimsVerificationInput, ClaimsVerifier } from '#installer/core/Cl
 export { type DiskStateEntry, DiskStateInspector } from '#installer/core/DiskStateInspector.ts';
 export { Installer, type InstallerConstructorOptions } from '#installer/core/Installer.ts';
 export { InstallPlanner } from '#installer/core/InstallPlanner.ts';
+export { LocalPluginLinks, preservedPluginName, type PluginSwitchEffect } from '#installer/core/LocalPluginLinks.ts';
+export { observePluginLink, type ObservedPluginLink } from '#installer/core/ObservedPluginLink.ts';
+export { checkoutDescriptor, lockedPlugin, pluginInstallPath } from '#installer/core/LocalPluginCheckout.ts';
+export { packageFiles } from '#installer/core/ManagedPluginTree.ts';
+export { installedWithPatch, patchRemovalInstallPath } from '#installer/core/VerifiedReleaseStore.ts';
 export { IntegrityVerifier } from '#installer/core/IntegrityVerifier.ts';
 export {
   type DownloadOptions,
@@ -42,6 +47,13 @@ export {
 } from '#installer/core/PackageDownloader.ts';
 export { PackageExtractor } from '#installer/core/PackageExtractor.ts';
 export { PackageRemover } from '#installer/core/PackageRemover.ts';
+export { applyPluginPatch } from '#installer/patch/ApplyPluginPatch.ts';
+export {
+  capturePluginPatch,
+  describeGeneratedFiles,
+  type PatchSelection,
+  type PluginPatchChange,
+} from '#installer/patch/CapturePluginPatch.ts';
 
 // Safety
 export { NoMarkerPolicy } from '#installer/safety/NoMarkerPolicy.ts';

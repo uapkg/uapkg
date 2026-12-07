@@ -25,7 +25,9 @@ import {
   type InstallPath,
 } from '@uapkg/common-schema';
 import { acquireGitSource, gitSnapshotIntegrity } from '@uapkg/package-manifest';
-import { packageFiles, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
+import { isOwnedFiles, packageFiles, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
+import { projectStateDirectory, stateDirectoryExists } from '#installer/core/ProjectStateDirectory.ts';
+import { workspaceInstallEntry } from '#installer/core/WorkspaceInstallPath.ts';
 import type { LockDependency } from '@uapkg/package-manifest-schema';
 import { extract } from 'tar';
 import type { VerifiedRelease } from '#installer/contracts/InstallerTypes.ts';
@@ -36,14 +38,16 @@ async function digest(file: string): Promise<string> {
   return 'sha256:' + hash.digest('hex');
 }
 
-function receiptPath(workspace: string, packageName: string): string {
+export function installedReceiptPath(workspace: string, packageName: string): string {
   const key = createHash('sha256').update(packageName).digest('hex');
   return join(workspace, '.uapkg', 'state', 'installed', key + '.json');
 }
 
-async function physicalLocation(workspace: string, target: string): Promise<string> {
+async function physicalLocation(workspace: string, target: string, expectedIdentity?: string): Promise<string> {
   const info = await lstat(target, { bigint: true });
   if (!info.isDirectory()) throw new Error('Installed package path is no longer a regular directory: ' + target);
+  if (expectedIdentity && [info.dev, info.ino, info.birthtimeNs].join(':') !== expectedIdentity)
+    throw new Error(`The plugin folder at "${target}" changed during the switch. Retry the command.`);
   const location = await realpath(target);
   const inside = relative(await realpath(workspace), location);
   if (!inside || inside === '..' || inside.startsWith('..' + sep) || isAbsolute(inside)) {
@@ -58,12 +62,66 @@ export interface InstalledLocation {
   path: InstallPath;
 }
 
+function relativeInstallPath(workspace: string, name: string, destination: unknown): InstallPath {
+  if (typeof destination !== 'string' || !isAbsolute(destination))
+    throw new Error('Invalid receipt destination for ' + name);
+  return InstallPathSchema.parse(relative(resolve(workspace), destination).split(sep).join('/'));
+}
+
+/** A path edit in the manifest does not move an existing installation. Never follow the receipt outside the project. */
+export async function patchRemovalInstallPath(
+  workspace: string,
+  name: string,
+  configured: InstallPath,
+): Promise<InstallPath> {
+  const receipt = installedReceiptPath(workspace, name);
+  await projectStateDirectory(workspace, 'read');
+  if (!(await stateDirectoryExists(dirname(receipt), false))) return configured;
+  try {
+    if (!(await lstat(receipt)).isFile()) throw new Error('Expected a regular installation receipt for ' + name);
+    const saved = JSON.parse(await readFile(receipt, 'utf8'));
+    if (saved.packageName !== name) throw new Error('Invalid installed receipt for ' + name);
+    const recorded = relativeInstallPath(workspace, name, saved.installedPath);
+    if (recorded !== configured) await lstat(await workspaceInstallEntry(workspace, recorded));
+    return recorded;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return configured;
+  }
+}
+
+/** A listing needs only the recorded activation, never the archive or a fresh Git snapshot. */
+export async function installedWithPatch(
+  workspace: string,
+  name: string,
+  installPath: InstallPath,
+  entry: LockDependency,
+) {
+  const path = installedReceiptPath(workspace, name);
+  try {
+    await projectStateDirectory(workspace, 'read');
+    if (!(await stateDirectoryExists(dirname(path), false)) || !(await lstat(path)).isFile()) return false;
+    const saved = JSON.parse(await readFile(path, 'utf8'));
+    const target = resolve(workspace, installPath);
+    return (
+      !!entry.patch &&
+      saved?.packageName === name &&
+      saved.installedPath === target &&
+      saved.integrity === entry.integrity &&
+      saved.patch?.digest === entry.patch.digest &&
+      saved.physicalLocation === (await physicalLocation(workspace, target))
+    );
+  } catch {
+    return false;
+  }
+}
+
 export class VerifiedReleaseStore {
   /** Receipts survive the lockfile changing before a failed or deferred removal can finish. */
   async orphaned(workspace: string, lockedNames: readonly string[]): Promise<Map<PackageName, InstalledLocation>> {
     const installed = new Map<PackageName, InstalledLocation>();
     const dir = join(workspace, '.uapkg', 'state', 'installed');
-    const current = new Set(lockedNames.map((name) => basename(receiptPath(workspace, name))));
+    const current = new Set(lockedNames.map((name) => basename(installedReceiptPath(workspace, name))));
     let files;
     try {
       files = await readdir(dir, { withFileTypes: true });
@@ -77,26 +135,29 @@ export class VerifiedReleaseStore {
       const saved = JSON.parse(await readFile(join(dir, file.name), 'utf8'));
       const name = PackageNameSchema.parse(saved.packageName);
       const version = PackageVersionSchema.parse(saved.version);
-      if (basename(receiptPath(workspace, name)) !== file.name)
+      if (basename(installedReceiptPath(workspace, name)) !== file.name)
         throw new Error('Invalid installed receipt for ' + name);
-      if (typeof saved.installedPath !== 'string' || !isAbsolute(saved.installedPath))
-        throw new Error('Invalid receipt destination for ' + name);
-      const path = InstallPathSchema.parse(relative(resolve(workspace), saved.installedPath).split(sep).join('/'));
+      const path = relativeInstallPath(workspace, name, saved.installedPath);
       installed.set(name, { version, path });
     }
     return installed;
   }
 
-  async canRemove(workspace: string, name: PackageName, installPath: string): Promise<boolean> {
+  async canRemove(
+    workspace: string,
+    name: PackageName,
+    installPath: string,
+    expectedIdentity?: string,
+  ): Promise<boolean> {
     const target = resolve(workspace, installPath);
     let location: string;
     try {
-      location = await physicalLocation(workspace, target);
+      location = await physicalLocation(workspace, target, expectedIdentity);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
       throw error;
     }
-    const receipt = JSON.parse(await readFile(receiptPath(workspace, name), 'utf8'));
+    const receipt = JSON.parse(await readFile(installedReceiptPath(workspace, name), 'utf8'));
     if (receipt.packageName !== name || receipt.installedPath !== target || receipt.physicalLocation !== location) {
       throw new Error(
         'The directory at ' +
@@ -123,6 +184,7 @@ export class VerifiedReleaseStore {
     return {
       activationId: randomUUID(),
       ...(item.git ? { git: item.git } : {}),
+      ...(item.patch ? { patch: item.patch } : {}),
       packageName: name,
       registry: item.registry,
       registryId,
@@ -141,12 +203,13 @@ export class VerifiedReleaseStore {
 
   async retained(workspace: string, release: VerifiedRelease): Promise<VerifiedRelease | undefined> {
     try {
-      const saved = JSON.parse(await readFile(receiptPath(workspace, release.packageName), 'utf8'));
+      const saved = JSON.parse(await readFile(installedReceiptPath(workspace, release.packageName), 'utf8'));
       if (
         saved.registryId === release.registryId &&
         saved.registry === release.registry &&
         saved.version === release.version &&
         saved.integrity === release.integrity &&
+        saved.patch?.digest === release.patch?.digest &&
         saved.packageName === release.packageName &&
         saved.installedPath === release.installedPath &&
         saved.physicalLocation === (await physicalLocation(workspace, release.installedPath)) &&
@@ -173,11 +236,39 @@ export class VerifiedReleaseStore {
     }
   }
 
+  /** Compare a loose plain plugin copy with the file hashes saved for this Git installation. */
+  async recordedPlainFiles(
+    workspace: string,
+    name: string,
+    installPath: string,
+    source: NonNullable<LockDependency['git']>,
+  ): Promise<OwnedFiles | undefined> {
+    if (!source.plain) return;
+    const path = installedReceiptPath(workspace, name);
+    try {
+      await projectStateDirectory(workspace, 'read');
+      if (!(await stateDirectoryExists(dirname(path), false)) || !(await lstat(path)).isFile()) return;
+      const saved = JSON.parse(await readFile(path, 'utf8'));
+      if (
+        saved?.packageName === name &&
+        saved.installedPath === resolve(workspace, installPath) &&
+        saved.git?.plain === true &&
+        saved.git.url === source.url &&
+        saved.git.commit === source.commit &&
+        saved.git.subdirectory === source.subdirectory &&
+        isOwnedFiles(saved.files)
+      )
+        return saved.files;
+    } catch (error) {
+      if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+
   async ownedFiles(workspace: string, name: string, installPath: string): Promise<OwnedFiles> {
     const target = resolve(workspace, installPath);
     let saved;
     try {
-      saved = JSON.parse(await readFile(receiptPath(workspace, name), 'utf8'));
+      saved = JSON.parse(await readFile(installedReceiptPath(workspace, name), 'utf8'));
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
       // An unowned Unreal plugin may contain another developer's work.
@@ -231,9 +322,10 @@ export class VerifiedReleaseStore {
   }
 
   async record(workspace: string, release: VerifiedRelease, files: OwnedFiles): Promise<void> {
-    const path = receiptPath(workspace, release.packageName);
+    await projectStateDirectory(workspace, 'write');
+    const path = installedReceiptPath(workspace, release.packageName);
     const tmp = path + '.' + randomUUID();
-    await mkdir(dirname(path), { recursive: true });
+    await stateDirectoryExists(dirname(path), true);
     try {
       const physical = await physicalLocation(workspace, release.installedPath);
       await writeFile(tmp, JSON.stringify({ ...release, files, physicalLocation: physical }), { mode: 0o600 });
@@ -244,7 +336,9 @@ export class VerifiedReleaseStore {
   }
 
   async forget(workspace: string, name: string): Promise<void> {
-    await rm(receiptPath(workspace, name), { force: true });
+    const path = installedReceiptPath(workspace, name);
+    await projectStateDirectory(workspace, 'backfill');
+    if (await stateDirectoryExists(dirname(path), false)) await rm(path, { force: true });
   }
 
   /** Copy first, then validate and extract those exact bytes into a fresh private directory. */

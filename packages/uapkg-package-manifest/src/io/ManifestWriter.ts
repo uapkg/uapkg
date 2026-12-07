@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createManifestWriteErrorDiagnostic, DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
-import { type Manifest, toDependencyRecordDeclaration } from '@uapkg/package-manifest-schema';
+import { type Manifest, serializeProjectOverride, toDependencyRecordDeclaration } from '@uapkg/package-manifest-schema';
 
 const MANIFEST_FILENAME = 'uapkg.json';
 
@@ -40,7 +40,11 @@ export class ManifestWriter {
     };
 
     if (manifest.kind === 'project') {
-      next.overrides = toDependencyRecordDeclaration(manifest.overrides);
+      next.overrides =
+        manifest.overrides &&
+        Object.fromEntries(
+          Object.entries(manifest.overrides).map(([name, override]) => [name, serializeProjectOverride(override)]),
+        );
     }
 
     return next;

@@ -92,7 +92,8 @@ export class AddCommand implements Command {
     if (!registry.ok) return this.fail(registry.diagnostics);
     const declared = findDeclaredDependency(original, name);
     const overrides = original.kind === 'project' ? original.overrides : undefined;
-    const override = overrides && Object.hasOwn(overrides, name) ? overrides[name] : undefined;
+    const declaredOverride = overrides && Object.hasOwn(overrides, name) ? overrides[name] : undefined;
+    const override = declaredOverride?.localOnly ? undefined : declaredOverride;
     const locked =
       lockResult.value && Object.hasOwn(lockResult.value.packages, name)
         ? lockResult.value.packages[spec.name]

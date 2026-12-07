@@ -16,11 +16,6 @@ export class InstallCommandModule implements UAPKGCommandModule {
             default: false,
             describe: 'Skip executable lifecycle hooks and integrations',
           })
-          .option('force', {
-            type: 'boolean',
-            default: false,
-            describe: 'Override safety policies (e.g. target dir exists without uapkg.json)',
-          })
           .option('frozen', {
             type: 'boolean',
             default: false,
@@ -46,7 +41,7 @@ export class InstallCommandModule implements UAPKGCommandModule {
           this.factory.createInstall({
             cwd: process.cwd(),
             ignoreScripts: argv['ignore-scripts'],
-            force: argv.force,
+            force: argv.force === true,
             frozen: argv.frozen,
             dryRun: argv['dry-run'],
             ignoreReleaseAge: argv['ignore-release-age'],

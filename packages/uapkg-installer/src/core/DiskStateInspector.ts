@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { safeJsonParse } from '@uapkg/common';
 import type { InstallPath, PackageName, PackageVersion } from '@uapkg/common-schema';
 import { DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
-import { type Lockfile, ManifestSchema } from '@uapkg/package-manifest-schema';
+import { type Lockfile, type Manifest, ManifestSchema } from '@uapkg/package-manifest-schema';
+import { LocalPluginLinks } from '#installer/core/LocalPluginLinks.ts';
+import { pluginInstallPath } from '#installer/core/LocalPluginCheckout.ts';
 
 /**
  * What we found at a given install path on disk.
@@ -15,6 +17,7 @@ export interface DiskStateEntry {
   readonly hasManifest: boolean;
   readonly installedName?: PackageName;
   readonly installedVersion?: PackageVersion;
+  readonly checkout?: { local: string; descriptor: string; installedPath: string };
 }
 
 /**
@@ -26,12 +29,34 @@ export interface DiskStateEntry {
  * know about paths we already own.
  */
 export class DiskStateInspector {
-  async inspect(manifestRoot: string, lockfile: Lockfile): Promise<Result<Map<PackageName, DiskStateEntry>>> {
+  async inspect(
+    manifestRoot: string,
+    lockfile: Lockfile,
+    manifest?: Manifest,
+    force = false,
+  ): Promise<Result<Map<PackageName, DiskStateEntry>>> {
     const result = new Map<PackageName, DiskStateEntry>();
 
     for (const [pkgName, entry] of Object.entries(lockfile.packages)) {
-      const relPath = entry.git?.path ?? (`Plugins/${pkgName}` as InstallPath);
+      const relPath = pluginInstallPath(pkgName, lockfile, manifest);
       try {
+        const local =
+          manifest?.kind === 'project' && manifest.overrides && Object.hasOwn(manifest.overrides, pkgName)
+            ? manifest.overrides[pkgName]?.local
+            : undefined;
+        if (local) {
+          const target = { workspace: manifestRoot, name: pkgName, lockfile, installPath: relPath, manifest, force };
+          const found = await new LocalPluginLinks().inspect(target, local);
+          result.set(pkgName as PackageName, {
+            path: relPath,
+            exists: true,
+            hasManifest: false,
+            installedName: pkgName as PackageName,
+            installedVersion: entry.version,
+            checkout: { local, descriptor: found.descriptor, installedPath: found.destination },
+          });
+          continue;
+        }
         const absPath = await workspaceInstallPath(manifestRoot, relPath);
         result.set(pkgName as PackageName, await this.inspectOne(absPath, relPath));
       } catch (err) {

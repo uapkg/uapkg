@@ -24,6 +24,74 @@ afterEach(async () => {
 });
 
 describe('managed file and directory transitions', () => {
+  it('can discard only overlapping edits during patch removal while preserving other changes', async () => {
+    const { target, source } = await fixture();
+    await put(target, 'a.cpp', 'patched');
+    await put(target, 'b.cpp', 'upstream b');
+    await put(target, 'only-in-patch.cpp', 'added');
+    await put(source, 'a.cpp', 'upstream a');
+    await put(source, 'b.cpp', 'upstream b');
+    await put(source, 'deleted-by-patch.cpp', 'deleted upstream file');
+    const inventory = await packageFiles(target);
+    await put(target, 'a.cpp', 'local overlap');
+    await put(target, 'b.cpp', 'local independent');
+    await put(target, 'only-in-patch.cpp', 'edited addition');
+    await put(target, 'deleted-by-patch.cpp', 'local replacement');
+    await put(target, 'Intermediate/extra', 'generated');
+    const dirty = await packageFiles(target);
+    await expect(changePluginTree(target, inventory, source, undefined, { dryRun: true })).rejects.toMatchObject({
+      paths: ['a.cpp', 'deleted-by-patch.cpp', 'only-in-patch.cpp'],
+      canDiscard: true,
+    });
+    const force = { discardConflictingEdits: true };
+    const discardedEdits: string[] = [];
+    await changePluginTree(target, inventory, source, undefined, {
+      ...force,
+      dryRun: true,
+      onDiscardEdit: (path) => discardedEdits.push(path),
+    });
+    expect(discardedEdits.sort()).toEqual(['a.cpp', 'deleted-by-patch.cpp', 'only-in-patch.cpp']);
+    expect(await packageFiles(target)).toEqual(dirty);
+    await expect(
+      changePluginTree(
+        target,
+        inventory,
+        source,
+        async () => {
+          throw new Error('commit failed');
+        },
+        force,
+      ),
+    ).rejects.toThrow('commit failed');
+    expect(await packageFiles(target)).toEqual(dirty);
+    await changePluginTree(target, inventory, source, undefined, force);
+    expect(await readFile(join(target, 'a.cpp'), 'utf8')).toBe('upstream a');
+    expect(await readFile(join(target, 'b.cpp'), 'utf8')).toBe('local independent');
+    expect(await readFile(join(target, 'deleted-by-patch.cpp'), 'utf8')).toBe('deleted upstream file');
+    await expect(readFile(join(target, 'only-in-patch.cpp'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(join(target, 'Intermediate/extra'), 'utf8')).toBe('generated');
+  });
+
+  it('reuses already reverted files and keeps a directory that replaced a patched file, even with force', async () => {
+    const { target, source } = await fixture();
+    await put(target, 'already.cpp', 'patched');
+    await put(target, 'changed.cpp', 'patched');
+    const inventory = await packageFiles(target);
+    await put(source, 'already.cpp', 'release');
+    await put(source, 'changed.cpp', 'release');
+    await put(target, 'already.cpp', 'release');
+    await rm(join(target, 'changed.cpp'));
+    await put(target, 'changed.cpp/other.txt', 'unrelated');
+    await expect(
+      changePluginTree(target, inventory, source, undefined, { discardConflictingEdits: true }),
+    ).rejects.toMatchObject({ paths: ['changed.cpp'], canDiscard: false });
+    expect(await readFile(join(target, 'changed.cpp/other.txt'), 'utf8')).toBe('unrelated');
+    await rm(join(target, 'changed.cpp'), { recursive: true });
+    await put(target, 'changed.cpp', 'patched');
+    await changePluginTree(target, inventory, source, undefined, { discardConflictingEdits: false });
+    expect(await packageFiles(target)).toEqual(await packageFiles(source));
+  });
+
   it('updates an owned file to a directory and back, preserving unrelated files', async () => {
     const { target, source } = await fixture();
     await put(target, 'Data', 'old file');

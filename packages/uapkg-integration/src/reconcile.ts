@@ -6,10 +6,19 @@ import { writeDescriptor } from '#integration/descriptorText.ts';
 import { reconcilePlugins } from '#integration/plugins.ts';
 import { ownershipFile, Workspace } from '#integration/workspace.ts';
 
+function readIntegrationJson<T>(file: string, parse: () => T): T {
+  try {
+    return parse();
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new Error(`Fix the JSON in "${file}" and retry.\n${error.message}`);
+    throw error;
+  }
+}
+
 function currentOwnership(ws: Workspace): Ownership {
   const raw = ws.get(ownershipFile);
   if (raw === null) return { version: 1, plugins: [], blocks: [] };
-  const ledger = ownership.parse(JSON.parse(raw));
+  const ledger = readIntegrationJson(ownershipFile, () => ownership.parse(JSON.parse(raw)));
   const keys = new Set<string>();
   for (const ref of ledger.plugins) {
     if (!/^[^/\\:]+\.u(?:plugin|project)$/i.test(ref.file))
@@ -50,12 +59,18 @@ function descriptorFile(ws: Workspace, kind: IntegrationInput['workspaceKind']):
   return roots[0].name;
 }
 
-export function prepareIntegration(input: IntegrationInput) {
-  const ws = new Workspace(input.workspaceRoot, input.installedRoots);
+export function prepareIntegration(input: IntegrationInput, preview = false) {
+  const ws = new Workspace(input.workspaceRoot, input.installedRoots, preview);
   const prior = currentOwnership(ws);
   const next: Ownership = { version: 1, plugins: [], blocks: [] };
   const retained = new Set(input.retainOwners);
-  const retain = (owner: string) => !input.complete || retained.has(owner);
+  const retain = (owner: string) =>
+    !(
+      input.replaceDirectDependency &&
+      owner.startsWith('dependency/') &&
+      owner.split('/').slice(2).join('/') === input.replaceDirectDependency
+    ) &&
+    (!input.complete || retained.has(owner));
   let descriptor: Descriptor | undefined;
   const plugins = new Map<string, Set<string>>();
   function addPlugin(name: string, owner: string): void {
@@ -95,23 +110,30 @@ export function prepareIntegration(input: IntegrationInput) {
       if (old.some((o) => o.owners.some(retain))) next.plugins.push(...old);
       continue;
     }
-    const doc = readDescriptor(original);
+    const doc = readIntegrationJson(file, () => readDescriptor(original));
     const result = reconcilePlugins(file, doc, old, file === active ? plugins : new Map(), retain);
     next.plugins.push(...result.remaining);
     if (result.changed) ws.set(file, writeDescriptor(original, doc));
     if (file === active) descriptor = doc;
   }
   const needsSource = hasSource || prior.blocks.length > 0;
+  function finish(editSource?: typeof applySourceIntegration) {
+    if (needsSource) {
+      if (!editSource) throw new Error('The C# source editor is required to reconcile these integration blocks.');
+      next.blocks.push(...editSource(ws, descriptor, host, prior.blocks, retain));
+    }
+    if (next.plugins.length || next.blocks.length) ws.set(ownershipFile, JSON.stringify(next, null, 2) + '\n');
+    else if (ws.get(ownershipFile) !== null) ws.set(ownershipFile, null);
+  }
   return {
     needsSource,
-    commit(editSource?: typeof applySourceIntegration): { changedFiles: string[] } {
-      if (needsSource) {
-        if (!editSource) throw new Error('The C# source editor is required to reconcile these integration blocks.');
-        next.blocks.push(...editSource(ws, descriptor, host, prior.blocks, retain));
-      }
-      if (next.plugins.length || next.blocks.length) ws.set(ownershipFile, JSON.stringify(next, null, 2) + '\n');
-      else if (ws.get(ownershipFile) !== null) ws.set(ownershipFile, null);
+    commit(editSource?: typeof applySourceIntegration) {
+      finish(editSource);
       return { changedFiles: ws.commit() };
+    },
+    changes(editSource?: typeof applySourceIntegration) {
+      finish(editSource);
+      return ws.changes(true);
     },
   };
 }

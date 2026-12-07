@@ -1,3 +1,4 @@
+import { useForce } from '@uapkg/common';
 import type { Diagnostic } from '@uapkg/diagnostics';
 import type { ManifestInstallOptions } from '@uapkg/package-manifest';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
@@ -28,11 +29,12 @@ export class InstallCommand implements Command {
 
   public async execute(): Promise<number> {
     const pm = this.root.packageManifest;
+    const force = this.options.force || useForce();
     const commandDiagnostics: Diagnostic[] = [...(this.options.diagnostics ?? [])];
     const overrideCommand =
       this.options.resolution?.overrideCommand ??
       releaseAgeOverrideCommand(this.commandName, [
-        ...(this.options.force ? ['--force'] : []),
+        ...(force ? ['--force'] : []),
         ...(this.options.frozen ? ['--frozen'] : []),
         ...(this.options.dryRun ? ['--dry-run'] : []),
         ...(this.options.outputFormat === 'json' ? ['--json'] : []),
@@ -65,8 +67,9 @@ export class InstallCommand implements Command {
     ];
 
     const execution = this.root.installer.execute(lockfile, previousLockfile, {
+      manifest,
       manifestRoot: this.root.cwd,
-      force: this.options.force,
+      force,
       dryRun: this.options.dryRun,
       rootDependencies,
     });
@@ -74,6 +77,9 @@ export class InstallCommand implements Command {
 
     if (!executeResult.ok) return this.fail([...commandDiagnostics, ...executeResult.diagnostics]);
     const report = executeResult.value;
+    const suspendedPatches = (report.linkedPlugins ?? [])
+      .map((plugin) => plugin.packageName)
+      .filter((name) => lockfile.packages[name]?.patch);
     const plan = report.plan;
     const hasBranchFailures = report.failed.length > 0 || report.skipped.length > 0;
 
@@ -118,6 +124,8 @@ export class InstallCommand implements Command {
         data: {
           plan: plan.summary,
           installed: report.installed,
+          ...(report.preservedPaths?.length ? { preservedPaths: report.preservedPaths } : {}),
+          ...(suspendedPatches.length ? { suspendedPatches } : {}),
           ...(revisions.length ? { revisions } : {}),
           failed: report.failed,
           skipped: report.skipped,
@@ -133,6 +141,9 @@ export class InstallCommand implements Command {
     }
 
     this.root.diagnostics.reportAll([...commandDiagnostics, ...executeResult.diagnostics, ...postDiagnostics]);
+    for (const name of suspendedPatches)
+      process.stdout.write(`Using the linked plugin folder for ${name}. Its saved patch is suspended.\n`);
+    for (const path of report.preservedPaths ?? []) process.stdout.write(`Kept files at "${path}".\n`);
     progress.renderSummary(
       plan.summary,
       this.options.dryRun || hasBranchFailures || report.incompleteClosure.length > 0,

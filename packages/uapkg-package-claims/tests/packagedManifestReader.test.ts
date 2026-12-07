@@ -89,6 +89,22 @@ describe('readPackagedManifest', () => {
 });
 
 describe('readPackageClaimsFromArchive', () => {
+  it('rejects game-only patch and checkout declarations before normalizing raw archive claims', async () => {
+    const base = { name: 'my-plugin', version: '1.0.0' };
+    for (const declarations of [
+      { patchedDependencies: {} },
+      { patchedDependencies: null },
+      { dependencies: { child: { local: '../Local', version: '1.0.0' } } },
+    ]) {
+      const archive = await makeArchive({ 'uapkg.json': JSON.stringify({ ...base, ...declarations }) });
+      expect(await readPackageClaimsFromArchive(archive)).toMatchObject({
+        ok: false,
+        diagnostics: [{ code: 'CLAIMS_MANIFEST_INVALID' }],
+      });
+    }
+    const example = await makeArchive({ 'uapkg.json': JSON.stringify(base), 'Docs/example.patch': 'example' });
+    expect((await readPackageClaimsFromArchive(example)).ok).toBe(true);
+  });
   it('rejects overrides in a prebuilt artifact even if its manifest omits kind', async () => {
     const archive = await makeArchive({
       'uapkg.json': JSON.stringify({ name: 'my-plugin', version: '1.0.0', overrides: {} }),

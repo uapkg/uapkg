@@ -56,6 +56,129 @@ Commit `uapkg.json` and `uapkg.lock` so teammates install the same commit. Run
 `uapkg update mesh` to advance a branch. The plugin is installed as ordinary files. Updates
 preserve generated files and stop if they would overwrite a local edit.
 
+### Test a plugin from a sibling folder
+
+From the project folder, run `uapkg link mesh-tools ../MeshTools`. The package must already
+be in the project's dependency graph. The command records the folder in `uapkg.json`
+and links the installed plugin directory to it. Edits through either directory are immediately
+visible in the other. Each project can choose its own plugin folder.
+
+To switch folders, run `uapkg link mesh-tools ../OtherMeshTools`. The project now
+uses that folder and both folders keep their edits. If you edit the `local` path in
+`uapkg.json` directly, run `uapkg install` to apply it.
+
+If the link disappears, run `uapkg link mesh-tools` to reconnect the folder already
+recorded in the project manifest, or `uapkg unlink mesh-tools` to return to the
+project dependency. A healthy link reports that it is already linked. If the
+source folder moved, pass its new location.
+Use `uapkg list` to see which folder the project uses and whether its saved patch
+is suspended. `uapkg patch status mesh-tools` checks where the installed link points
+and shows how to proceed if the folder is missing or was replaced.
+Unlink also handles a link that points to a different folder. It leaves the contents
+of both plugin folders intact. Repeating unlink succeeds when the plugin is already unlinked.
+
+To see what a switch would do, add `--dry-run` to the link or unlink command.
+For example, `uapkg link mesh-tools ../MeshTools --force --dry-run` lists the
+installed edits it would discard or the location where it would keep a different plugin.
+`uapkg unlink mesh-tools --dry-run` shows which dependency it would install
+and which saved patch it would apply. Run the same command without `--dry-run`
+to make the switch.
+
+If linking would replace an installed plugin with edits, run `uapkg patch update mesh-tools`
+to save them, then retry the link. The diagnostic lists affected files and any selection flags
+they need. New build and editor files are grouped separately. Empty directories
+alone allow the switch to proceed. If generated files remain after saving your edits,
+retry with `--force` to discard them. Unlink still
+applies the project's saved patch.
+
+If you replace the install folder yourself, `link --force` and `unlink --force` can
+also discard a copy of the expected plugin. uapkg checks the package name in its plugin
+manifest and the filename of its single top-level `.uplugin` descriptor. For a plain Git
+copy without a manifest, the files must exactly match the recorded installation, including
+any saved patch. uapkg keeps a different plugin or an unrecognized folder under
+`.uapkg/state/preserved/` and prints its location. When the folder has a valid
+plugin manifest, the message includes its package name. A folder containing `.git` or
+`.uapkg` stays in place and the switch stops.
+
+```json
+{
+  "kind": "project",
+  "name": "orbit",
+  "version": "1.0.0",
+  "dependencies": { "mesh-tools": "^1.4.0" },
+  "overrides": { "mesh-tools": { "local": "../MeshTools" } },
+  "patchedDependencies": { "mesh-tools@1.4.2": "patches/mesh-tools@1.4.2.patch" }
+}
+```
+
+The folder argument is relative to your current directory. The saved path is relative
+to the project manifest. Linking suspends this package's saved patch and preserves its
+registry version or Git commit in `uapkg.lock`. `uapkg unlink mesh-tools` resolves the
+current `uapkg.json`, verifies and applies its declared patch, and updates the lockfile
+when the operation succeeds. The local plugin folder keeps its edits. A
+frozen install lists every local override that must be unlinked, with its folder
+and unlink command.
+
+For a personal link, run `uapkg unlink mesh-tools` before staging `uapkg.json`.
+Committing `overrides.mesh-tools.local` makes every developer's install look for the
+plugin folder at that same project-relative path.
+
+uapkg creates `.uapkg/state/.gitignore` to keep installation receipts, local checkout
+paths and link recovery data out of Git. Run `uapkg install` to add the rule to existing
+state. If Git already tracks those files, `git rm -r --cached -- .uapkg/state` stages
+their removal from Git and keeps them on disk. Files such as `.uapkg/config.json` and
+`.uapkg/integration.ts` can still be shared.
+
+If Git shows the linked plugin as untracked, add its repository-relative
+path to your clone's `.git/info/exclude`, for example `/Plugins/mesh-tools` when the
+project is at the repository root. If Git already tracks that directory, unlink before
+staging its files.
+
+### Save and reproduce a plugin patch
+
+Edit the installed plugin in the project's `Plugins` directory and test it in Unreal. Run
+`uapkg patch status mesh-tools` to see which files differ from the expected installation.
+`uapkg patch update mesh-tools --dry-run` previews a capture. Run
+`uapkg patch update mesh-tools` to save it. The output counts selected and skipped
+changes and shows how to include skipped assets that require an explicit selection.
+Updating regenerates the patch against the
+original registry artifact or Git commit, including previously saved changes.
+
+Use `--include <path>` and `--exclude <path>` to select plugin-relative files.
+New generated build output is excluded by default. Review binary assets separately and
+use `--include-binary-changes` to capture their exact bytes. Commit the patch file,
+project manifest and lockfile together. A clean `uapkg install --frozen` verifies the source
+and patch digests and recreates the patched plugin. When moving to another version or
+Git commit, remove or port the old patch explicitly.
+
+Use `uapkg patch update mesh-tools --binary --dry-run` to see how much each
+selected binary file contributes and the size of the complete patch, including
+changes saved earlier. On the first save, the preview also shows which Git
+attributes file needs a line-ending rule. If the default patch filename is in
+use, uapkg picks the first free suffix (`-2.patch`, `-3.patch`, and so on),
+shows the chosen path in the preview, and records it in `uapkg.json` when you save.
+
+Use `uapkg patch show mesh-tools` to review the saved text diff and the names of
+changed binary files. It works from a fresh project checkout and while a local
+plugin is linked. `uapkg patch status mesh-tools` shows edits since the last save.
+
+`uapkg patch remove mesh-tools --dry-run` previews removal. Run
+`uapkg patch remove mesh-tools` to remove the project's patch and update the
+lockfile. In an installed plugin, removal returns affected files to their
+upstream contents and keeps unrelated edits. If an unsaved edit would be lost,
+the command lists its path. Use `--force --dry-run` to review the files whose
+unsaved edits would be discarded, then `--force` to proceed. A linked sibling
+keeps its contents and the next unlink installs the original plugin.
+
+When saving a patch in a Git project, uapkg checks the attributes for that patch path.
+If the patch needs a line-ending rule, uapkg adds one for that file and prints the
+`.gitattributes` path to commit with the patch. This keeps the bytes verified by
+`uapkg.lock` consistent across machines.
+
+Only project manifests can activate dependency patches. If two plugins require the same
+transitive dependency, both use the project's patched copy. Plugin authors can supply a
+patch as an ordinary file and test it in a sample project.
+
 ## Prerequisites
 
 - [Git](https://git-scm.com/)

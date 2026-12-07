@@ -53,6 +53,17 @@ export class InstallPlanner {
       const defaultPath = `Plugins/${name}` as unknown as InstallPath;
       const path = state?.path ?? defaultPath;
 
+      if (state?.checkout) {
+        actions.push({
+          type: 'unchanged',
+          packageName: name,
+          path,
+          targetVersion: locked.version,
+          registry: locked.registry,
+        });
+        continue;
+      }
+
       if (locked.git) {
         actions.push({
           type:
@@ -164,7 +175,7 @@ export class InstallPlanner {
     return { added, updated, removed, unchanged, totalBytes };
   }
 
-  private async fetchAssetMeta(
+  async fetchAssetMeta(
     locked: LockEntry,
     name: PackageName,
   ): Promise<

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { PackageName } from '@uapkg/common-schema';
 import type { LockDependency, Lockfile } from '@uapkg/package-manifest-schema';
 
@@ -81,6 +82,7 @@ export class LockfileDiffer {
     if (a.registry !== b.registry) return false;
     if (a.integrity !== b.integrity) return false;
     if (a.gitTree !== b.gitTree) return false;
+    if (!isDeepStrictEqual(a.patch, b.patch)) return false;
     if (JSON.stringify(a.git) !== JSON.stringify(b.git)) return false;
     return this.isSameChildMap(a.dependencies, b.dependencies);
   }

@@ -2,6 +2,7 @@ import {
   type Dependency,
   type Manifest,
   type ProjectManifest,
+  ProjectOverrideSchema,
   normalizeDependencyDeclaration,
 } from '@uapkg/package-manifest-schema';
 
@@ -50,11 +51,7 @@ export class DependencyMutator {
     } as Manifest;
 
     if (options.pin && next.kind === 'project') {
-      const project = next as ProjectManifest;
-      return {
-        ...project,
-        overrides: { ...project.overrides, [name]: declaration },
-      } as Manifest;
+      return this.setPin(next, name, declaration);
     }
 
     return next;
@@ -108,7 +105,8 @@ export class DependencyMutator {
     const project = manifest as ProjectManifest;
     if (dep === null) {
       if (!project.overrides || !Object.hasOwn(project.overrides, name)) return manifest;
-      const { [name]: _removed, ...rest } = project.overrides;
+      const { [name]: removed, ...rest } = project.overrides;
+      if (removed.local) rest[name] = ProjectOverrideSchema.parse({ local: removed.local });
       return {
         ...project,
         overrides: Object.keys(rest).length === 0 ? undefined : rest,
@@ -118,7 +116,13 @@ export class DependencyMutator {
     const declaration = normalizeDependencyDeclaration(dep);
     return {
       ...project,
-      overrides: { ...project.overrides, [name]: declaration },
+      overrides: {
+        ...project.overrides,
+        [name]: {
+          ...declaration,
+          ...(project.overrides?.[name]?.local ? { local: project.overrides[name].local } : {}),
+        },
+      },
     } as Manifest;
   }
 }

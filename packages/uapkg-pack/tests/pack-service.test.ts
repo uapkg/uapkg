@@ -20,6 +20,43 @@ function writeBasicPluginFixture(root: string) {
 }
 
 describe('PackService', () => {
+  it('includes inert patch examples while rejecting project declarations from plugins', async () => {
+    const root = createTempDir();
+    try {
+      writeBasicPluginFixture(root);
+      fs.writeFileSync(path.join(root, 'example.patch'), 'Documented example');
+      const pack = () => new PackService().pack({ cwd: root, dryRun: true });
+      const plain = await pack();
+      expect(plain.ok && plain.value.files).toContain('example.patch');
+      for (const fields of [
+        { patchedDependencies: {} },
+        { patchedDependencies: null },
+        { dependencies: { mesh: { version: '*', local: '../Mesh' } } },
+      ]) {
+        fs.writeFileSync(path.join(root, 'uapkg.json'), JSON.stringify({ name: 'pkg', version: '1.0.0', ...fields }));
+        const result = await pack();
+        expect(result).toMatchObject({
+          ok: false,
+          diagnostics: [
+            {
+              code: 'MANIFEST_INVALID',
+              data: {
+                issues: [
+                  expect.stringContaining(
+                    'dependencies' in fields
+                      ? 'overrides.<package>.local'
+                      : "Move patchedDependencies to the project's uapkg.json",
+                  ),
+                ],
+              },
+            },
+          ],
+        });
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
   it.each(['before', 'after'] as const)('rejects plugin overrides %s prepack', async (stage) => {
     const root = createTempDir();
     try {

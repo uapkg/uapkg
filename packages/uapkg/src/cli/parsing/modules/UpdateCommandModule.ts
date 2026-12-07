@@ -17,11 +17,6 @@ export class UpdateCommandModule implements UAPKGCommandModule {
             default: false,
             describe: 'Skip executable lifecycle hooks and integrations',
           })
-          .option('force', {
-            type: 'boolean',
-            default: false,
-            describe: 'Override safety policies for local drift/branch divergence',
-          })
           .option('dry-run', {
             type: 'boolean',
             default: false,
@@ -46,7 +41,7 @@ export class UpdateCommandModule implements UAPKGCommandModule {
             cwd: process.cwd(),
             ignoreScripts: argv['ignore-scripts'],
             specs,
-            force: argv.force,
+            force: argv.force === true,
             dryRun: argv['dry-run'],
             recursive: argv.recursive,
             ignoreReleaseAge: argv['ignore-release-age'],

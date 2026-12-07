@@ -22,7 +22,7 @@ export interface RetryTarget {
 
 export interface WorkspaceLifecycleOptions {
   workspaceRoot: string;
-  report: Pick<InstallReport, 'verifiedReleases' | 'failed' | 'skipped' | 'incompleteClosure'>;
+  report: Pick<InstallReport, 'verifiedReleases' | 'failed' | 'skipped' | 'incompleteClosure' | 'linkedPlugins'>;
   manifest: Manifest;
   refresh: boolean;
   ignoreScripts: boolean;
@@ -76,7 +76,10 @@ export async function runWorkspaceLifecycle(input: WorkspaceLifecycleOptions): P
   const diagnostics: Diagnostic[] = [];
   const blocked = new Set<string>(report.incompleteClosure);
   let complete = !retry && !report.failed.length && !report.skipped.length && !blocked.size;
-  const directPlugins: { owner: string; pluginName: string }[] = [];
+  const linked = report.linkedPlugins ?? [];
+  const directPlugins = linked
+    .filter((link) => Object.hasOwn(manifest.dependencies ?? {}, link.packageName))
+    .map((link) => ({ owner: 'dependency/' + link.registryId + '/' + link.packageName, pluginName: link.descriptor }));
   const integrations: { owner: string; definition: IntegrationDefinition }[] = [];
   const retainOwners = new Set<string>();
   const ready: DiscoveredRelease[] = [];
@@ -205,7 +208,7 @@ export async function runWorkspaceLifecycle(input: WorkspaceLifecycleOptions): P
       workspaceRoot,
       workspaceKind: manifest.kind,
       directPlugins,
-      installedRoots: report.verifiedReleases.map((release) => release.installedPath),
+      installedRoots: [...report.verifiedReleases, ...linked].map((release) => release.installedPath),
       integrations,
       complete,
       retainOwners: [...retainOwners],

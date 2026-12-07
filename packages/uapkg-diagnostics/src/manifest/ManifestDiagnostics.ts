@@ -127,7 +127,6 @@ export function createLockfileInvalidDiagnostic(
     level: 'error',
     code: 'LOCKFILE_INVALID',
     message: `Lockfile validation failed for "${filePath}".`,
-    hint: 'Delete uapkg.lock and re-run install to regenerate.',
     data: { filePath, issues },
   };
 }
@@ -209,7 +208,7 @@ export function createManifestWriteErrorDiagnostic(filePath: string, reason: str
   return {
     level: 'error',
     code: 'MANIFEST_WRITE_ERROR',
-    message: `Failed to write "${filePath}": ${reason}.`,
+    message: `Failed to write "${filePath}": ${reason}${/[.!?]$/.test(reason) ? '' : '.'}`,
     hint: 'Ensure the directory exists and you have write permissions.',
     data: { filePath, reason },
   };

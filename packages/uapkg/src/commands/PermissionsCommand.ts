@@ -55,7 +55,7 @@ export class PermissionsCommand {
         if (!Object.hasOwn(lock.value.packages, name) || lock.value.packages[name]?.registry !== registry) {
           throw new Error(`No locked release of ${name} from registry ${registry} in this workspace.`);
         }
-        const release = await this.root.installer.getVerifiedRelease(lock.value, this.root.cwd, name);
+        const release = await this.root.installer.getVerifiedRelease(lock.value, this.root.cwd, name, manifest);
         if (options.action === 'approve') {
           if (release.git?.plain) throw new Error('A plain Unreal plugin has no uapkg lifecycle entries to approve.');
           await this.root.installer.withVerifiedSnapshot(release, async (source) => {

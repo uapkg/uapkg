@@ -1,7 +1,7 @@
 import type { PackageName, PackageVersion, RegistryName } from '@uapkg/common-schema';
 import { DEFAULT_REGISTRY_ALIAS } from '@uapkg/common-schema';
 import { DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
-import type { Lockfile, Manifest } from '@uapkg/package-manifest-schema';
+import { resolverOverrides, type Lockfile, type Manifest } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import { SemverSelectionPolicy } from '@uapkg/registry-core';
 
@@ -43,7 +43,7 @@ export class OutdatedChecker {
     const rows: OutdatedEntry[] = [];
 
     const declared = { ...manifest.dependencies, ...manifest.devDependencies };
-    const overrides = manifest.kind === 'project' ? (manifest.overrides ?? {}) : {};
+    const overrides = manifest.kind === 'project' ? (resolverOverrides(manifest.overrides) ?? {}) : {};
     const pkgs = lockfile.packages as Record<
       string,
       { version: PackageVersion; registry: RegistryName; git?: unknown }

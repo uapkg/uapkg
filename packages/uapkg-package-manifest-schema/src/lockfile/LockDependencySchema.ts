@@ -10,6 +10,7 @@ import {
   RegistryNameSchema,
 } from '@uapkg/common-schema';
 import { z } from 'zod';
+import { LockedPatchSchema } from '#package-manifest-schema/manifest/ProjectPatch.ts';
 
 /**
  * A locked (resolved) dependency entry in `uapkg.lock`.
@@ -19,6 +20,7 @@ export const LockDependencySchema = z.object({
   registry: RegistryNameSchema,
   integrity: AssetHashSchema,
   gitTree: GitTreeSchema.optional(),
+  patch: LockedPatchSchema.optional(),
   git: z
     .object({
       url: GitUrlSchema,

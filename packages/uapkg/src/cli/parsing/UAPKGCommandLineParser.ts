@@ -16,6 +16,10 @@ export class UAPKGCommandLineParser {
           .scriptName('uapkg')
           .usage('$0 <command> [args]')
           .version(UAPKG_BUILD_METADATA.displayVersion)
+          .option('force', {
+            type: 'boolean',
+            describe: 'Allow the current command to proceed through supported conflicts',
+          })
           .option('debug-info', {
             type: 'boolean',
             describe: 'Print diagnostic information without running a command',
@@ -31,12 +35,12 @@ export class UAPKGCommandLineParser {
       )
       .wrap(Math.min(120, yargs().terminalWidth()));
 
-    await parser.parse();
+    const flags = await parser.parseAsync();
 
     if (!parsed) {
       throw new Error('[uapkg] Failed to resolve command line input');
     }
 
-    return parsed;
+    return flags.force === true ? { ...parsed, force: true } : parsed;
   }
 }

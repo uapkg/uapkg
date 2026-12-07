@@ -37,4 +37,6 @@ export interface IntegrationInput {
   readonly integrations: readonly { owner: string; definition: IntegrationDefinition }[];
   readonly complete: boolean;
   readonly retainOwners?: readonly string[];
+  /** Replace only this dependency's direct Unreal descriptor ownership during a link operation. */
+  readonly replaceDirectDependency?: string;
 }

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { ConfigInstance } from '@uapkg/config';
 import type { DiagnosticBag } from '@uapkg/diagnostics';
 import type { Lockfile, Manifest } from '@uapkg/package-manifest-schema';
@@ -5,17 +6,19 @@ import type { RegistryCore } from '@uapkg/registry-core';
 import type { ResolverOptions } from '#package-manifest/contracts/ManifestTypes.ts';
 import { LockfileSync } from '#package-manifest/resolver/LockfileSync.ts';
 import { Resolver } from '#package-manifest/resolver/Resolver.ts';
+import { resolveProjectPatchLock } from '#package-manifest/patch/ProjectPatchLock.ts';
 import { LockfileDiffer } from '#package-manifest/core/LockfileDiffer.ts';
 import { type LockfileSyncIssue, sortLockfileSyncIssues } from '#package-manifest/core/LockfileSyncIssue.ts';
 
 /** Validate the locked graph and its registry metadata without selecting any upgrades. */
 export class LockfileSyncValidator {
   public constructor(
-    registryCore: RegistryCore,
+    private readonly registryCore: RegistryCore,
     private readonly resolver: Resolver = new Resolver(registryCore),
     private readonly lockSync = new LockfileSync(),
     private readonly differ = new LockfileDiffer(),
     private readonly config?: InstanceType<typeof ConfigInstance>,
+    private readonly workspace = process.cwd(),
   ) {}
 
   public async collectIssues(
@@ -56,7 +59,14 @@ export class LockfileSyncValidator {
       return sortLockfileSyncIssues(issues);
     }
 
-    const diff = this.differ.diff(lockfile, this.lockSync.buildLockfile(graph.value));
+    const upstream = this.lockSync.buildLockfile(graph.value);
+    const patched = await resolveProjectPatchLock(this.workspace, manifest, upstream, lockfile, this.registryCore);
+    if (!patched.ok) {
+      for (const issue of patched.diagnostics)
+        issues.push({ severity: 'error', code: issue.code, message: issue.message });
+      return sortLockfileSyncIssues(issues);
+    }
+    const diff = this.differ.diff(lockfile, patched.value);
     for (const { name } of diff.removed) {
       issues.push({
         severity: 'error',
@@ -82,6 +92,9 @@ export class LockfileSyncValidator {
       } else if (previous?.gitTree !== current?.gitTree) {
         field = 'Git tree';
         code = 'LOCKFILE_GITTREE_MISMATCH';
+      } else if (!isDeepStrictEqual(previous?.patch, current?.patch)) {
+        field = 'project patch';
+        code = 'LOCKFILE_PATCH_MISMATCH';
       }
       issues.push({
         severity: 'error',

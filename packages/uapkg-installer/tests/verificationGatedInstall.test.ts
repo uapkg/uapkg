@@ -5,8 +5,10 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PackageNameSchema } from '@uapkg/common-schema';
 import { ok } from '@uapkg/diagnostics';
-import type { Lockfile } from '@uapkg/package-manifest-schema';
+import { patchBase, patchHash, serializePluginPatch } from '@uapkg/package-manifest';
+import { LockfileSchema, ProjectManifestSchema, type Lockfile } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import { PackageRegistryManifestSchema } from '@uapkg/registry-schema';
 import { c as createTar } from 'tar';
@@ -231,6 +233,47 @@ function fixtureKey(name: string, version: string): string {
 }
 
 describe('verification-gated partial installation', () => {
+  it('uses a verified cached release after same-version registry drift, or verifies the new bytes when forced', async () => {
+    const name = PackageNameSchema.parse('mesh');
+    const version = '1.0.0';
+    const identity = { name, version, kind: 'plugin' };
+    const original = await makeArtifact(name, version, { ...identity, revision: 'original' });
+    const fixtures = new Map([[fixtureKey(name, version), { artifact: original }]]);
+    const old = buildLockfile({ mesh: { version, sha256: original.sha256 } });
+    const workspace = await makeTempDir('uapkg-immutable-source-');
+    const installer = new Installer({
+      registryCore: buildRegistryCore(fixtures, 'testshortid'),
+      config: buildConfig(),
+    });
+    expect((await installer.execute(old, null, { manifestRoot: workspace, rootDependencies: [name] })).ok).toBe(true);
+    const receipt = await installer.getVerifiedRelease(old, workspace, name);
+    const changed = await makeArtifact(name, version, { ...identity, revision: 'changed' });
+    fixtures.set(fixtureKey(name, version), { artifact: changed });
+    const latest = buildLockfile({ mesh: { version, sha256: changed.sha256 } });
+    const revision = (lock: Lockfile) =>
+      installer.withLockedPluginSnapshot(
+        workspace,
+        lock,
+        name,
+        async (root) => JSON.parse(await readFile(join(root, 'uapkg.json'), 'utf8')).revision,
+        undefined,
+        true,
+      );
+    expect(await installer.choosePluginRegistrySource(workspace, name, old.packages[name], false)).toBe('previous');
+    expect(await revision(old)).toBe('original');
+    await writeFile(receipt.archivePath, 'unverified bytes');
+    await expect(installer.choosePluginRegistrySource(workspace, name, old.packages[name], false)).rejects.toThrow(
+      '--force',
+    );
+    expect(await installer.choosePluginRegistrySource(workspace, name, old.packages[name], true)).toBe('resolved');
+    const route = new URL(changed.url).pathname;
+    const valid = artifacts.get(route)!;
+    artifacts.set(route, Buffer.alloc(valid.length));
+    await expect(revision(latest)).rejects.toThrow();
+    artifacts.set(route, valid);
+    expect(await revision(latest)).toBe('changed');
+    expect(JSON.parse(await readFile(join(workspace, 'Plugins/mesh/uapkg.json'), 'utf8')).revision).toBe('original');
+  });
   it('observes verified public downloads and receipted activations without counting retries or other registries', async () => {
     await writeRegistryMeta('testshortid', 'public');
     const version = '1.0.0';
@@ -352,6 +395,65 @@ describe('verification-gated partial installation', () => {
     expect(again).toMatchObject({ ok: true, value: { plan: { summary: { removed: 0 } } } });
   });
 
+  it('protects a game patch inside the custom directory of a plugin removed from both manifest and lock', async () => {
+    const version = '1.0.0';
+    const customPath = 'ThirdParty/Legacy';
+    const workspace = await makeTempDir('uapkg-patch-orphan-');
+    const legacy = await makeArtifact('legacy', version, { name: 'legacy', kind: 'plugin', version });
+    const mesh = await makeArtifact('mesh', version, { name: 'mesh', kind: 'plugin', version });
+    const installer = new Installer({
+      registryCore: buildRegistryCore(
+        new Map([
+          [fixtureKey('legacy', version), { artifact: legacy }],
+          [fixtureKey('mesh', version), { artifact: mesh }],
+        ]),
+        'testshortid',
+      ),
+      config: buildConfig(),
+    });
+    const initial = buildLockfile({ legacy: { version, sha256: legacy.sha256 } });
+    const manifest = ProjectManifestSchema.parse({
+      name: 'game',
+      kind: 'project',
+      version,
+      dependencies: { legacy: { version, path: customPath } },
+    });
+    expect(await installer.execute(initial, null, { manifestRoot: workspace, manifest })).toMatchObject({
+      ok: true,
+      value: { failed: [] },
+    });
+
+    const upstream = buildLockfile({ mesh: { version, sha256: mesh.sha256 } });
+    const meshEntry = upstream.packages[PackageNameSchema.parse('mesh')];
+    const registryId = createHash('sha256').update('testshortid').digest('hex');
+    const patch = serializePluginPatch(patchBase('mesh', meshEntry, registryId), [
+      {
+        path: 'added.txt',
+        binary: false,
+        before: null,
+        after: patchHash('included\n'),
+        body: '--- /dev/null\n+++ b/added.txt\n@@ -0,0 +1 @@\n+included\n',
+      },
+    ]);
+    const path = customPath + '/mesh.patch';
+    await writeFile(join(workspace, path), patch);
+    const locked = LockfileSchema.parse({
+      lockfileVersion: 3,
+      packages: {
+        mesh: { ...meshEntry, patch: { path, digest: patchHash(patch), binaryDigests: {}, registryId } },
+      },
+    });
+    const result = await installer.execute(locked, locked, { manifestRoot: workspace });
+    expect(result).toMatchObject({
+      ok: false,
+      diagnostics: [
+        expect.objectContaining({ code: 'PROJECT_PATCH_INVALID', message: expect.stringContaining(customPath) }),
+      ],
+    });
+    expect(await readFile(join(workspace, path), 'utf8')).toBe(patch);
+    expect(existsSync(join(workspace, 'Plugins/mesh'))).toBe(false);
+  });
+
   it('retains the receipt after a failed removal and refuses to delete another directory at the same installed path', async () => {
     const name = 'mesh';
     const version = '1.0.0';
@@ -395,6 +497,11 @@ describe('verification-gated partial installation', () => {
     const installed = await installer.execute(lockfile, null, options);
     expect(installed.ok).toBe(true);
     if (!installed.ok) return;
+    const stateIgnore = join(workspace, '.uapkg/state/.gitignore');
+    expect(await readFile(stateIgnore, 'utf8')).toBe('*\n');
+    await rm(stateIgnore); // A receipt from an older client has no nested ignore rule.
+    expect((await installer.execute(lockfile, lockfile, { ...options, dryRun: true })).ok).toBe(true);
+    expect(existsSync(stateIgnore)).toBe(false);
     const original = await installer.getVerifiedRelease(lockfile, workspace, name);
     expect(original.activationId).toBe(installed.value.verifiedReleases[0].activationId);
     await writeFile(join(original.installedPath, 'payload.txt'), 'locally edited');
@@ -403,6 +510,7 @@ describe('verification-gated partial installation', () => {
     expect(retried.ok).toBe(true);
     if (!retried.ok) return;
     expect(retried.value.outcomes).toEqual([{ packageName: name, status: 'unchanged' }]);
+    expect(await readFile(stateIgnore, 'utf8')).toBe('*\n');
     expect(retried.value.verifiedReleases).toEqual([original]);
     let temporaryPath = '';
     const contents = await installer.withVerifiedSnapshot(original, async (root) => {
@@ -415,10 +523,10 @@ describe('verification-gated partial installation', () => {
       registryCore: buildRegistryCore(fixtures, 'other-registry'),
       config: buildConfig(),
     });
-    await expect(redirected.getVerifiedRelease(lockfile, workspace, name)).rejects.toThrow('Run uapkg install');
+    await expect(redirected.getVerifiedRelease(lockfile, workspace, name)).rejects.toThrow('Run "uapkg install"');
     await writeFile(original.archivePath, 'replacement');
     await expect(installer.withVerifiedSnapshot(original, async () => true)).rejects.toThrow('archive changed');
-    await expect(installer.getVerifiedRelease(lockfile, workspace, name)).rejects.toThrow('Run uapkg install');
+    await expect(installer.getVerifiedRelease(lockfile, workspace, name)).rejects.toThrow('Run "uapkg install"');
   });
 
   it('starts a distinct lifecycle activation when the same verified release is removed and installed again', async () => {
@@ -436,7 +544,7 @@ describe('verification-gated partial installation', () => {
     expect((await installer.execute(lock, null, options)).ok).toBe(true);
     const before = await installer.getVerifiedRelease(lock, options.manifestRoot, name);
     expect((await installer.execute(empty, lock, { ...options, rootDependencies: [] })).ok).toBe(true);
-    await expect(installer.getVerifiedRelease(lock, options.manifestRoot, name)).rejects.toThrow('Run uapkg install');
+    await expect(installer.getVerifiedRelease(lock, options.manifestRoot, name)).rejects.toThrow('Run "uapkg install"');
     expect((await installer.execute(lock, empty, options)).ok).toBe(true);
     const after = await installer.getVerifiedRelease(lock, options.manifestRoot, name);
     expect(after.activationId).not.toBe(before.activationId);

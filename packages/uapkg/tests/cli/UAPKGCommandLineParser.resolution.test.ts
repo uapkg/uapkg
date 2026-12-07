@@ -1,8 +1,34 @@
 import { describe, expect, it } from 'vite-plus/test';
+import { useForce, withForce } from '@uapkg/common';
 import { UAPKGCommandLineFactory } from '../../src/cli/UAPKGCommandLine.ts';
 import { UAPKGCommandLineParser } from '../../src/cli/parsing/UAPKGCommandLineParser.ts';
 
 describe('package resolution command options', () => {
+  it('recognizes the global force flag before and after a nested command', async () => {
+    const parse = (...args: string[]) => new UAPKGCommandLineParser().parse(['node', 'uapkg', ...args]);
+    for (const args of [
+      ['--force', 'patch', 'update', 'mesh'],
+      ['patch', 'update', 'mesh', '--force'],
+    ]) {
+      await expect(parse(...args)).resolves.toMatchObject({ command: 'patch', force: true });
+    }
+    expect((await parse('unlink', 'mesh', '--force=false')).force).toBeFalsy();
+    expect((await parse('unlink', 'mesh', '--', '--force')).force).toBeFalsy();
+  });
+
+  it('isolates the force flag across concurrent invocations and nested operations', async () => {
+    const run = (enabled: boolean) =>
+      withForce(enabled, async () => {
+        await Promise.resolve();
+        const nested = withForce(!enabled, useForce);
+        return [nested, useForce()];
+      });
+    expect(await Promise.all([run(true), run(false)])).toEqual([
+      [false, true],
+      [true, false],
+    ]);
+    expect(useForce()).toBe(false);
+  });
   it.each([
     ['permissions', 'approve'],
     ['permissions', 'revoke'],

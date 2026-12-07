@@ -4,6 +4,9 @@ import {
   LockfileSchema,
   ManifestSchema,
   PluginOverridesSchema,
+  ProjectOverrideSchema,
+  serializeProjectOverride,
+  splitPatchSelector,
   normalizeDependencyDeclaration,
   toDependencyDeclaration,
 } from '../src/index.ts';
@@ -27,6 +30,61 @@ describe('dependency overrides', () => {
         ]);
       }
     }
+  });
+
+  it('keeps checkout paths and patches in the game only', () => {
+    const local = '../Mesh';
+    const selector = '@studio/mesh@' + 'd'.repeat(64);
+    expect(splitPatchSelector(selector)).toEqual({ name: '@studio/mesh', revision: 'd'.repeat(64) });
+    for (const override of [
+      { local },
+      { version: '*', local },
+      { version: '^2.0.0', registry: 'private', local },
+      { git: 'https://example.test/mesh.git', local },
+    ]) {
+      const project = {
+        ...metadata,
+        kind: 'project',
+        overrides: { mesh: override },
+        patchedDependencies: { [selector]: 'patches/mesh.patch' },
+      };
+      expect(ManifestSchema.safeParse(project).success).toBe(true);
+      expect(serializeProjectOverride(ProjectOverrideSchema.parse(override))).toEqual(override);
+      for (const kind of ['project', 'plugin'])
+        expect(ManifestSchema.safeParse({ ...metadata, kind, dependencies: { mesh: override } }).success).toBe(false);
+    }
+    for (const value of [{}, null, { 'mesh@1.0.0': 'fix.patch' }]) {
+      expect(ManifestSchema.safeParse({ ...metadata, kind: 'plugin', patchedDependencies: value }).success).toBe(false);
+    }
+    expect(ProjectOverrideSchema.safeParse({ local: 'D:/Plugins/Mesh' }).success).toBe(false);
+  });
+
+  it('reports how to correct local dependency fields, patch selectors and game-relative paths', () => {
+    for (const dependency of [
+      { local: '../Mesh' },
+      { version: '*', local: '../Mesh' },
+      { git: 'https://example.test/mesh.git', local: '../Mesh' },
+    ]) {
+      const result = ManifestSchema.safeParse({ ...metadata, kind: 'plugin', dependencies: { mesh: dependency } });
+      expect(result.error?.issues[0]?.message).toContain("overrides.<package>.local in the project's uapkg.json");
+    }
+    const project = { ...metadata, kind: 'project' };
+    const selector = ManifestSchema.safeParse({ ...project, patchedDependencies: { 'mesh@^1': 'patches/mesh.patch' } });
+    expect(selector.error?.issues).toMatchObject([
+      { path: ['patchedDependencies', 'mesh@^1'], message: expect.stringContaining('mesh@1.4.2') },
+    ]);
+    expect(selector.error?.issues[0]?.message).toContain('full Git commit from uapkg.lock');
+    const path = ManifestSchema.safeParse({ ...project, patchedDependencies: { 'mesh@1.4.2': '../mesh.patch' } });
+    expect(path.error?.issues).toMatchObject([
+      {
+        path: ['patchedDependencies', 'mesh@1.4.2'],
+        message: 'Put the patch inside the project and use its path from uapkg.json, such as "patches/mesh.patch".',
+      },
+    ]);
+    const checkout = ManifestSchema.safeParse({ ...project, overrides: { mesh: { local: 'D:/Work/Mesh' } } });
+    expect(checkout.error?.issues[0]?.message).toContain(
+      'path from uapkg.json to the plugin folder, such as "../Mesh"',
+    );
   });
 });
 
@@ -100,6 +158,26 @@ describe('LockfileSchema version dispatch', () => {
 
   it.each([0, 2, 3, 99])('fails closed for unsupported version %s', (version) => {
     expect(LockfileSchema.safeParse({ lockfileVersion: version, packages: {} }).success).toBe(false);
+  });
+
+  it('identifies the lockfile format and registry ID required for the actual patch', () => {
+    const patch = { path: 'patches/mesh.patch', digest: entry.integrity, binaryDigests: {} };
+    const issues = (lockfileVersion: number, item: unknown) =>
+      LockfileSchema.safeParse({ lockfileVersion, packages: { mesh: item } }).error?.issues.map(
+        (issue) => issue.message,
+      );
+    expect(issues(1, { ...entry, patch })).toEqual([
+      'This file contains dependency patches. Set lockfileVersion to 3.',
+      'This registry patch is missing registryId. Use the registry ID recorded in the .patch file.',
+    ]);
+    expect(issues(3, entry)).toEqual(['This file has no dependency patches. Set lockfileVersion to 1.']);
+    expect(
+      issues(3, {
+        ...entry,
+        git: { url: 'https://example.test/mesh.git', commit: 'c'.repeat(40) },
+        patch: { ...patch, registryId: 'd'.repeat(64) },
+      }),
+    ).toEqual(['Remove registryId from this Git patch. uapkg uses the Git source recorded for this package.']);
   });
 
   it('keeps strict Git field and reference validation in version 1', () => {

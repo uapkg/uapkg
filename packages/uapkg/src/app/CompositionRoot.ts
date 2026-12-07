@@ -7,12 +7,14 @@ import { AccountManager } from '#cli/control-plane/AccountManager.ts';
 import { RegistryTrustResolver } from '#cli/control-plane/RegistryTrustResolver.ts';
 import { WorkspaceLifecycle } from '#cli/lifecycle/WorkspaceLifecycle.ts';
 import { DiagnosticReporter } from '#cli/reporting/DiagnosticReporter.ts';
+import { InkDiagnosticRenderer } from '#cli/reporting/InkDiagnosticRenderer.ts';
 import { JsonReporter } from '#cli/reporting/JsonReporter.ts';
 
 export interface CompositionRootOptions {
   readonly cwd: string;
   readonly invocation?: readonly string[];
   readonly session?: Recorder;
+  readonly errorHeading?: string;
 }
 
 /**
@@ -112,7 +114,9 @@ export class CompositionRoot {
 
   public get diagnostics(): DiagnosticReporter {
     if (!this._diagnostics) {
-      this._diagnostics = new DiagnosticReporter();
+      this._diagnostics = new DiagnosticReporter(
+        new InkDiagnosticRenderer(undefined, undefined, this.options.errorHeading),
+      );
     }
     return this._diagnostics;
   }

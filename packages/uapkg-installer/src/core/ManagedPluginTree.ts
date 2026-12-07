@@ -11,6 +11,8 @@ async function hash(file: string): Promise<string> {
   return digest.digest('hex');
 }
 
+export { hash as hashPluginFile };
+
 function missing(err: unknown): boolean {
   return (err as NodeJS.ErrnoException).code === 'ENOENT';
 }
@@ -23,17 +25,37 @@ async function stat(path: string) {
   }
 }
 
-function validateKey(path: string): void {
-  if (path.split('/').some((s) => !s || s === '.' || s === '..' || s.toLowerCase() === '.git' || /[\\:\0]/.test(s)))
-    throw new Error('Unsafe path in package file inventory: ' + path);
+function safeInventoryKey(path: string): boolean {
+  return path.split('/').every((s) => s && s !== '.' && s !== '..' && s.toLowerCase() !== '.git' && !/[\\:\0]/.test(s));
 }
 
-async function scan(root: string, snapshot: boolean): Promise<Map<string, 'file' | 'directory' | 'other'>> {
+function validateKey(path: string): void {
+  if (!safeInventoryKey(path)) throw new Error('Unsafe path in package file inventory: ' + path);
+}
+
+export function isOwnedFiles(value: unknown): value is OwnedFiles {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.entries(value).every(
+      ([path, digest]) => safeInventoryKey(path) && typeof digest === 'string' && /^[0-9a-f]{64}$/.test(digest),
+    )
+  );
+}
+
+async function scan(
+  root: string,
+  snapshot: boolean,
+  protectState = false,
+): Promise<Map<string, 'file' | 'directory' | 'other'>> {
   const paths = new Map<string, 'file' | 'directory' | 'other'>();
   async function visit(dir: string, prefix: string) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const key = prefix + entry.name;
-      if (entry.name.toLowerCase() === '.git') throw new Error('Protected Git checkout: ' + join(root, key));
+      if (entry.name.toLowerCase() === '.git') throw new Error('Protected Git repository: ' + join(root, key));
+      if (protectState && entry.name.toLowerCase() === '.uapkg')
+        throw new Error('Protected project data at ' + join(root, key));
       if (snapshot) validateKey(key);
       const kind = entry.isDirectory() && !entry.isSymbolicLink() ? 'directory' : entry.isFile() ? 'file' : 'other';
       if (snapshot && kind === 'other') throw new Error('Unsupported package file: ' + key);
@@ -54,17 +76,61 @@ export async function packageFiles(source: string): Promise<OwnedFiles> {
   return files;
 }
 
+/** A directory switch must account for every file, including unrelated files ordinarily left in place by updates. */
+export async function changedPluginEntries(target: string, owned: OwnedFiles, mode: 'managed' | 'exact' = 'managed') {
+  const disk = await scan(target, false, true);
+  const conflicts = new Set<string>();
+  // With no manifest or original directory identity, even extra empty folders distinguish a replacement.
+  const expectedFolders = new Set<string>();
+  if (mode === 'exact') {
+    for (const path of Object.keys(owned)) {
+      for (let slash = path.indexOf('/'); slash !== -1; slash = path.indexOf('/', slash + 1)) {
+        expectedFolders.add(path.slice(0, slash));
+      }
+    }
+  }
+  for (const [key, kind] of disk) {
+    if (kind === 'directory') {
+      if (mode === 'exact' && !expectedFolders.has(key)) conflicts.add(key);
+    } else if (kind !== 'file' || !Object.hasOwn(owned, key)) conflicts.add(key);
+  }
+  for (const [key, expected] of Object.entries(owned)) {
+    validateKey(key);
+    if (disk.get(key) !== 'file' || (await hash(join(target, key))) !== expected) conflicts.add(key);
+  }
+  return [...conflicts].sort().map((path) => ({ path, kind: disk.get(path) }));
+}
+
+export async function assertCleanPluginTree(target: string, owned: OwnedFiles): Promise<void> {
+  const conflicts = await changedPluginEntries(target, owned);
+  if (conflicts.length)
+    throw new Error(`Files changed in "${target}": ${conflicts.map((entry) => entry.path).join(', ')}.`);
+}
+
+export class PluginTreeConflict extends Error {
+  constructor(
+    target: string,
+    readonly paths: string[],
+    readonly canDiscard: boolean,
+  ) {
+    super('Local files would be overwritten or removed at ' + target + ': ' + paths.join(', '));
+  }
+}
+
 /** Change only owned files. Unrelated files and directories stay in place, including build output. */
 export async function changePluginTree(
   target: string,
   before: OwnedFiles,
   source?: string,
   commit?: (files: OwnedFiles) => Promise<void>,
+  options?: { dryRun?: boolean; discardConflictingEdits?: boolean; onDiscardEdit?: (path: string) => void },
 ): Promise<OwnedFiles> {
   const after = source ? await packageFiles(source) : (Object.create(null) as OwnedFiles);
   const disk = await scan(target, false);
   const conflicts: string[] = [];
   const changed: string[] = [];
+  const observed = new Map<string, string>();
+  let canDiscard = true;
   const replaceDirectories = new Set<string>();
   for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
     validateKey(key);
@@ -98,23 +164,36 @@ export async function changePluginTree(
           ([owned, kind]) => kind === 'file' && owned.startsWith(path + '/') && Object.hasOwn(before, owned),
         );
       });
-      if (blockedParent || !convertible) conflicts.push(key);
-      else {
+      if (blockedParent || !convertible) {
+        conflicts.push(key);
+        canDiscard = false;
+      } else {
         changed.push(key);
         for (const [path, entryKind] of subtree) if (entryKind === 'directory') replaceDirectories.add(path);
       }
       continue;
     }
-    if (
-      blockedParent ||
-      (kind && (kind !== 'file' || !oldHash || (await hash(join(target, key))) !== oldHash)) ||
-      (!kind && oldHash && newHash)
-    )
+    if (blockedParent || (kind && kind !== 'file')) {
       conflicts.push(key);
-    else if (kind || newHash) changed.push(key);
+      canDiscard = false;
+      continue;
+    }
+    const current = kind === 'file' ? await hash(join(target, key)) : undefined;
+    // Removing a patch may encounter a file already reverted to its upstream contents.
+    if (options && current === newHash) continue;
+    if (!kind && !newHash) continue;
+    if (current !== oldHash) {
+      if (!options?.discardConflictingEdits) {
+        conflicts.push(key);
+        continue;
+      }
+      options.onDiscardEdit?.(key);
+    }
+    changed.push(key);
+    if (current !== undefined) observed.set(key, current);
   }
-  if (conflicts.length)
-    throw new Error('Local files would be overwritten or removed at ' + target + ': ' + conflicts.sort().join(', '));
+  if (conflicts.length) throw new PluginTreeConflict(target, conflicts.sort(), canDiscard);
+  if (options?.dryRun) return after;
   await mkdir(dirname(target), { recursive: true });
   const backup = await mkdtemp(join(dirname(target), '.uapkg-update-'));
   const moved: string[] = [],
@@ -142,7 +221,7 @@ export async function changePluginTree(
         await mkdir(dirname(saved), { recursive: true });
         await rename(path, saved);
         moved.push(key);
-        if ((await hash(saved)) !== before[key]) throw new Error('Local file changed during update: ' + path);
+        if ((await hash(saved)) !== observed.get(key)) throw new Error('Local file changed during update: ' + path);
       }
     }
     // rmdir fails closed if a local entry appeared after the initial scan.

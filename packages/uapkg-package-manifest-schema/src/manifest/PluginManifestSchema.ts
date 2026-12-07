@@ -4,6 +4,11 @@ import { BaseManifestSchema } from '#package-manifest-schema/manifest/BaseManife
 /** Project-wide dependency overrides cannot be supplied by a plugin artifact. */
 export const PluginOverridesSchema = z.object({
   overrides: z.never({ error: 'Overrides are not allowed in plugin manifests' }).optional(),
+  patchedDependencies: z
+    .never({
+      error: "Move patchedDependencies to the project's uapkg.json. Store the .patch files in that project.",
+    })
+    .optional(),
 });
 
 /**

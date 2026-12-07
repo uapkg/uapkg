@@ -1,0 +1,78 @@
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it } from 'vite-plus/test';
+import { patchHash, serializePluginPatch } from '@uapkg/package-manifest';
+import { fixtureCli } from './fixtures/patchedPluginWorkflow.ts';
+
+let directory: string;
+let project: string;
+beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'uapkg-command-errors-'));
+  project = join(directory, 'project');
+  await mkdir(project);
+  await writeFile(join(project, 'uapkg.json'), JSON.stringify({ kind: 'project', name: 'orbit', version: '1.0.0' }));
+});
+afterEach(async () => {
+  await rm(directory, { recursive: true, force: true });
+});
+
+it.each([
+  { args: ['link', 'mesh', '../checkout'], heading: 'uapkg link mesh', code: 'PLUGIN_LINK_FAILED' },
+  { args: ['patch', 'status', 'mesh'], heading: 'uapkg patch status mesh', code: 'PLUGIN_PATCH_FAILED' },
+  { args: ['patch', 'update', 'mesh'], heading: 'uapkg patch update mesh', code: 'PLUGIN_PATCH_FAILED' },
+  { args: ['install', '--frozen'], heading: 'uapkg install', code: 'LOCKFILE_MISSING' },
+])('identifies $heading once when the project has no lockfile or installed plugin', async ({ args, heading, code }) => {
+  const text = await fixtureCli(project, args, 1);
+  expect(text.trimStart().startsWith(heading + '\n')).toBe(true);
+  expect(text.split('\n').filter((line) => line === heading)).toHaveLength(1);
+  const result = JSON.parse(await fixtureCli(project, [...args, '--json'], 1));
+  expect(result).toMatchObject({ status: 'error', command: args[0], diagnostics: [{ code }] });
+  if (args[0] === 'patch') expect(result.diagnostics[0].data).toMatchObject({ action: args[1], packageName: 'mesh' });
+});
+
+it('reports an already unlinked plugin successfully even without a lockfile', async () => {
+  expect((await fixtureCli(project, ['unlink', 'mesh'])).trim()).toBe('mesh is already unlinked.');
+  const result = JSON.parse(await fixtureCli(project, ['unlink', 'mesh', '--json']));
+  expect(result).toMatchObject({ status: 'ok', command: 'unlink', diagnostics: [], data: { packageName: 'mesh' } });
+});
+
+it('reviews a saved patch in a fresh project checkout, without creating install or lock state', async () => {
+  const name = '@team/mesh';
+  const manifest = {
+    kind: 'project',
+    name: 'orbit',
+    version: '1.0.0',
+    patchedDependencies: { [name + '@1.4.2']: 'mesh.patch' },
+  };
+  await writeFile(join(project, 'uapkg.json'), JSON.stringify(manifest));
+  const patch = serializePluginPatch(
+    { name, version: '1.4.2', integrity: patchHash('release'), registryId: 'a'.repeat(64) },
+    [{ path: 'Content/Mesh.uasset', before: patchHash('old asset'), after: null, binary: true, body: '' }],
+  );
+  await writeFile(join(project, 'mesh.patch'), patch);
+  const files = await readdir(project);
+  const args = ['patch', 'show', name];
+  expect(await fixtureCli(project, args)).toContain('deleted Content/Mesh.uasset (binary)');
+  expect(JSON.parse(await fixtureCli(project, [...args, '--json'])).data.patches).toEqual([
+    {
+      selector: '@team/mesh@1.4.2',
+      path: 'mesh.patch',
+      files: [{ path: 'Content/Mesh.uasset', change: 'deleted', binary: true }],
+    },
+  ]);
+  expect(await readdir(project)).toEqual(files);
+  await writeFile(join(project, 'mesh.patch'), patch.replace('"name":"@team/mesh"', '"name":"other"'));
+  expect(await fixtureCli(project, args, 1)).toContain('other@1.4.2');
+});
+
+it('keeps the patch action and package when project discovery or locking fails', async () => {
+  const args = ['patch', 'status', 'mesh'];
+  const data = { packageName: 'mesh', action: 'status' };
+  const outside = JSON.parse(await fixtureCli(directory, [...args, '--json'], 1));
+  expect(outside).toMatchObject({ command: 'patch', diagnostics: [{ code: 'PROJECT_MANIFEST_REQUIRED', data }] });
+  expect(await fixtureCli(directory, args, 1)).toContain('uapkg patch status mesh\n');
+  await writeFile(join(project, '.uapkg'), '');
+  const locked = JSON.parse(await fixtureCli(project, [...args, '--json'], 1));
+  expect(locked).toMatchObject({ command: 'patch', diagnostics: [{ code: 'WORKSPACE_COMMAND_FAILED', data }] });
+});

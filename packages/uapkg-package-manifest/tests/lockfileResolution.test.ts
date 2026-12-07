@@ -6,6 +6,8 @@ import { LockfileSchema, ManifestSchema } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { PackageManifest } from '../src/core/PackageManifest.ts';
+import { patchBase, patchHash, serializePluginPatch } from '../src/patch/PluginPatch.ts';
+import { resolveProjectPatchLock } from '../src/patch/ProjectPatchLock.ts';
 
 const now = 1_800_000_000;
 const hash = `sha256:${'b'.repeat(64)}`;
@@ -31,6 +33,7 @@ describe('lockfile resolution through PackageManifest', () => {
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), 'uapkg-lock-resolution-'));
     const registry = {
+      id: 'c'.repeat(64),
       getPackageManifest: async () =>
         ok({
           name: 'mesh',
@@ -47,6 +50,238 @@ describe('lockfile resolution through PackageManifest', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await rm(directory, { recursive: true, force: true });
+  });
+
+  it('locks a patch against its verified base and refuses frozen patch drift before writing metadata', async () => {
+    const path = 'mesh.patch';
+    const key = 'mesh@1.0.1';
+    const canonicalEntry = Object.values(LockfileSchema.parse(lock).packages)[0];
+    const base = patchBase('mesh', canonicalEntry, 'c'.repeat(64));
+    const patch = serializePluginPatch(base, [
+      { path: 'Content/blob.bin', before: null, after: patchHash('abc'), binary: true, body: 'YWJj\n' },
+    ]);
+    await writeFile(join(directory, path), patch);
+    await writeFile(
+      join(directory, 'uapkg.json'),
+      JSON.stringify({ ...project, patchedDependencies: { [key]: path } }),
+    );
+
+    expect((await pm.install({ frozen: true })).ok).toBe(false);
+    const installation = await pm.installWithReport({ deferGitWrites: true, nowMs: now * 1000 });
+    expect(installation.ok, JSON.stringify(installation.diagnostics)).toBe(true);
+    if (!installation.ok) return;
+    expect(installation.value.lockfile).toMatchObject({
+      lockfileVersion: 3,
+      packages: {
+        mesh: {
+          ...canonicalEntry,
+          patch: {
+            path,
+            digest: patchHash(patch),
+            binaryDigests: { 'Content/blob.bin': patchHash('abc') },
+            registryId: base.registryId,
+          },
+        },
+      },
+    });
+    expect(await readFile(join(directory, 'uapkg.lock'), 'utf8')).toBe(JSON.stringify(lock));
+    expect((await installation.value.commitFiles?.())?.ok).toBe(true);
+    expect((await pm.install({ frozen: true })).ok).toBe(true);
+    const locked = await readFile(join(directory, 'uapkg.lock'), 'utf8');
+    await writeFile(join(directory, path), serializePluginPatch(base, []));
+    expect((await pm.install({ frozen: true })).ok).toBe(false);
+    expect(await readFile(join(directory, 'uapkg.lock'), 'utf8')).toBe(locked);
+    expect(await pm.install()).toMatchObject({
+      ok: true,
+      value: {
+        packages: { mesh: { patch: { digest: patchHash(serializePluginPatch(base, [])), binaryDigests: {} } } },
+      },
+    });
+    expect((await pm.install({ frozen: true })).ok).toBe(true);
+    await writeFile(join(directory, path), patch);
+    const upgrade = () => pm.install({ updateTargets: [], ignoreReleaseAge: true });
+    const unlinked = await upgrade();
+    expect(unlinked).toMatchObject({
+      ok: false,
+      diagnostics: [
+        {
+          code: 'PROJECT_PATCH_INVALID',
+          message: expect.stringContaining(
+            'To keep using this patch, select mesh@1.0.1 in uapkg.json. To use mesh@1.0.2, run "uapkg patch remove mesh" and retry.',
+          ),
+        },
+      ],
+    });
+    expect(unlinked.diagnostics[0].message).not.toContain('uapkg unlink');
+    await writeFile(
+      join(directory, 'uapkg.json'),
+      JSON.stringify({ ...project, patchedDependencies: { [key]: path }, overrides: { mesh: { local: '../Mesh' } } }),
+    );
+    expect((await upgrade()).diagnostics[0].message).toBe(unlinked.diagnostics[0].message);
+    await writeFile(
+      join(directory, 'uapkg.json'),
+      JSON.stringify({ ...project, dependencies: {}, patchedDependencies: { [key]: path } }),
+    );
+    expect(await pm.install()).toMatchObject({
+      ok: false,
+      diagnostics: [
+        {
+          code: 'PROJECT_PATCH_INVALID',
+          message: expect.stringContaining('Add it to uapkg.json or run "uapkg patch remove mesh"'),
+        },
+      ],
+    });
+    await writeFile(join(directory, 'uapkg.json'), JSON.stringify(project));
+    expect((await pm.install({ frozen: true })).ok).toBe(false);
+    const removed = await pm.install();
+    expect(removed.ok && removed.value).toEqual(lock);
+  });
+
+  it('ignores a local-only override during canonical resolution and rejects frozen local checkouts', async () => {
+    const linked = { ...project, overrides: { mesh: { local: '../Mesh' } } };
+    await writeFile(join(directory, 'uapkg.json'), JSON.stringify(linked));
+    expect((await pm.install({ nowMs: now * 1000 })).ok).toBe(true);
+    expect(await readFile(join(directory, 'uapkg.lock'), 'utf8')).toBe(JSON.stringify(lock));
+    const frozen = await pm.install({ frozen: true });
+    expect(frozen).toMatchObject({
+      ok: false,
+      diagnostics: [
+        {
+          code: 'LOCAL_OVERRIDE_FROZEN',
+          message: expect.stringContaining('Frozen installs use the sources in uapkg.lock.'),
+        },
+      ],
+    });
+    await writeFile(
+      join(directory, 'uapkg.json'),
+      JSON.stringify({ ...project, overrides: { absent: { local: '../Absent' } } }),
+    );
+    expect(await pm.install()).toMatchObject({
+      ok: false,
+      diagnostics: [
+        {
+          code: 'LOCAL_OVERRIDE_NOT_LOCKED',
+          message: expect.stringContaining('Add the dependency to uapkg.json or remove overrides.absent.'),
+        },
+      ],
+    });
+  });
+
+  it('reports every project-local override and its unlink command on the first frozen install', async () => {
+    const overrides = { mesh: { local: '../Mesh' }, '@studio/tools': { local: '../Studio Tools' }, other: '2.0.0' };
+    await writeFile(join(directory, 'uapkg.json'), JSON.stringify({ ...project, overrides }));
+    const frozen = await pm.install({ frozen: true });
+    expect(frozen.ok).toBe(false);
+    expect(frozen.diagnostics).toHaveLength(1);
+    expect(frozen.diagnostics[0]).toMatchObject({
+      code: 'LOCAL_OVERRIDE_FROZEN',
+      data: {
+        links: [
+          { name: 'mesh', folder: '../Mesh' },
+          { name: '@studio/tools', folder: '../Studio Tools' },
+        ],
+      },
+    });
+    expect(frozen.diagnostics[0].message).toContain('mesh → ../Mesh    uapkg unlink mesh');
+    expect(frozen.diagnostics[0].message).toContain('@studio/tools → ../Studio Tools    uapkg unlink @studio/tools');
+    expect(frozen.diagnostics[0].message).not.toContain('other');
+    expect(await readFile(join(directory, 'uapkg.lock'), 'utf8')).toBe(JSON.stringify(lock));
+  });
+
+  it('requires game-owned patch locations outside default and custom plugin installs', async () => {
+    const selector = 'mesh@1.0.1';
+    for (const path of ['Plugins/mesh/release.patch', 'Custom/ThirdParty/release.patch']) {
+      await writeFile(
+        join(directory, 'uapkg.json'),
+        JSON.stringify({
+          ...project,
+          dependencies: { mesh: { version: '^1.0.0', path: 'Custom/ThirdParty' } },
+          patchedDependencies: { [selector]: path },
+        }),
+      );
+      const result = await pm.install();
+      expect(result).toMatchObject({
+        ok: false,
+        diagnostics: [
+          { code: 'PROJECT_PATCH_INVALID', message: expect.stringContaining('outside the plugin directory') },
+        ],
+      });
+    }
+  });
+
+  it('keeps an unrelated patch pin during a one-plugin operation and rechecks that patch on ordinary install', async () => {
+    const upstream = LockfileSchema.parse({ ...lock, packages: { ...lock.packages, tool: lock.packages.mesh } });
+    const registryId = 'c'.repeat(64);
+    const previous = LockfileSchema.parse({
+      lockfileVersion: 3,
+      packages: {
+        ...upstream.packages,
+        mesh: {
+          ...lock.packages.mesh,
+          patch: { path: 'mesh.patch', digest: patchHash('earlier patch'), registryId, binaryDigests: {} },
+        },
+      },
+    });
+    const manifest = ManifestSchema.parse({
+      ...project,
+      dependencies: { ...project.dependencies, tool: '1.0.1' },
+      patchedDependencies: { 'mesh@1.0.1': 'mesh.patch' },
+    });
+    const registry = { getOrCreateRegistry: () => ok({ id: registryId }) } as unknown as RegistryCore;
+    await writeFile(join(directory, 'mesh.patch'), 'unfinished patch edit');
+    const targeted = await resolveProjectPatchLock(directory, manifest, upstream, previous, registry, 'refresh', {
+      name: 'tool',
+      allowAbsent: false,
+    });
+    expect(targeted).toMatchObject({ ok: true, value: previous });
+    expect((await resolveProjectPatchLock(directory, manifest, upstream, previous, registry, 'refresh')).ok).toBe(
+      false,
+    );
+  });
+
+  it('binds patches to registry identity or the exact Git URL, subdirectory, commit and content', async () => {
+    const commit = 'd'.repeat(64);
+    const name = '@studio/mesh';
+    const path = 'mesh.patch';
+    const upstream = LockfileSchema.parse({
+      lockfileVersion: 1,
+      packages: {
+        [name]: {
+          ...lock.packages.mesh,
+          git: {
+            url: 'https://example.test/mesh.git',
+            subdirectory: 'Plugins/Mesh',
+            commit,
+          },
+        },
+      },
+    });
+    const game = ManifestSchema.parse({ ...project, patchedDependencies: { [name + '@' + commit]: path } });
+    const gitBase = patchBase(name, Object.values(upstream.packages)[0]);
+    const unavailable = {
+      getOrCreateRegistry: () => {
+        throw new Error('Git lookup should use its locked source');
+      },
+    } as unknown as RegistryCore;
+    const resolve = () => resolveProjectPatchLock(directory, game, upstream, null, unavailable);
+    await writeFile(join(directory, path), serializePluginPatch(gitBase, []));
+    expect((await resolve()).ok).toBe(true);
+    if (!gitBase.git) throw new Error('Expected a Git base');
+    for (const other of [
+      { ...gitBase, integrity: patchHash('different') },
+      { ...gitBase, git: { ...gitBase.git, commit: 'e'.repeat(64) } },
+      { ...gitBase, git: { ...gitBase.git, subdirectory: 'Plugins/Other' } },
+      { ...gitBase, git: { ...gitBase.git, url: 'https://example.test/other.git' } },
+    ]) {
+      await writeFile(join(directory, path), serializePluginPatch(other, []));
+      expect((await resolve()).ok).toBe(false);
+    }
+    const registryUpstream = LockfileSchema.parse(lock);
+    const registryGame = ManifestSchema.parse({ ...project, patchedDependencies: { 'mesh@1.0.1': path } });
+    const registryBase = patchBase('mesh', Object.values(registryUpstream.packages)[0], 'b'.repeat(64));
+    await writeFile(join(directory, path), serializePluginPatch(registryBase, []));
+    const switched = { getOrCreateRegistry: () => ok({ id: 'c'.repeat(64) }) } as unknown as RegistryCore;
+    expect((await resolveProjectPatchLock(directory, registryGame, registryUpstream, null, switched)).ok).toBe(false);
   });
 
   it('keeps the bytes of a valid lock across frozen, regular, and deferred update operations', async () => {

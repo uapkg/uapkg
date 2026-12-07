@@ -11,3 +11,11 @@ export async function reconcileWorkspaceIntegration(input: IntegrationInput): Pr
     plan.needsSource ? (await import('#integration/applySourceIntegration.ts')).applySourceIntegration : undefined,
   );
 }
+
+/** Plan host edits for a caller that commits a game manifest and its descriptor in one transaction. */
+export async function planWorkspaceIntegration(input: IntegrationInput, preview = false) {
+  const plan = prepareIntegration(input, preview);
+  return plan.changes(
+    plan.needsSource ? (await import('#integration/applySourceIntegration.ts')).applySourceIntegration : undefined,
+  );
+}

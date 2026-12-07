@@ -1,4 +1,8 @@
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { DiagnosticBag } from '@uapkg/diagnostics';
+import { withForce } from '@uapkg/common';
+import { PackageNameSchema } from '@uapkg/common-schema';
 import type { Recorder } from '@uapkg/session';
 import { FileRegistryGrantLock } from '#cli/control-plane/RegistryGrantLock.ts';
 import { PermissionsCommand } from '#cli/commands/PermissionsCommand.ts';
@@ -7,6 +11,8 @@ import { AddCommand } from '#cli/commands/AddCommand.ts';
 import { ConfigCommand } from '#cli/commands/ConfigCommand.ts';
 import { InitCommand } from '#cli/commands/InitCommand.ts';
 import { InstallCommand } from '#cli/commands/InstallCommand.ts';
+import { LocalPluginCommand } from '#cli/commands/LocalPluginCommand.ts';
+import { PatchCommand } from '#cli/commands/PatchCommand.ts';
 import { ListCommand } from '#cli/commands/ListCommand.ts';
 import { LoginCommand } from '#cli/commands/LoginCommand.ts';
 import { LogoutCommand } from '#cli/commands/LogoutCommand.ts';
@@ -25,6 +31,53 @@ import { InkPromptService } from '#cli/prompts/InkPromptService.tsx';
 import { ProjectContextDetector } from '#cli/prompts/ProjectContextDetector.ts';
 import { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 
+function workspaceCommandContext(line: UAPKGCommandLine) {
+  if (line.command !== 'link' && line.command !== 'unlink' && line.command !== 'patch' && line.command !== 'install')
+    return;
+  const action = line.command === 'patch' ? line.action : undefined;
+  const name = 'packageName' in line ? PackageNameSchema.safeParse(line.packageName) : undefined;
+  const packageName = name?.success ? name.data : undefined;
+  return {
+    command: line.command,
+    heading: ['uapkg', line.command, action, packageName].filter(Boolean).join(' '),
+    json: line.command === 'patch' ? line.json : line.outputFormat === 'json',
+    data: { ...(packageName ? { packageName } : {}), ...(action ? { action } : {}) },
+  };
+}
+
+function reportWorkspaceFailure(
+  root: CompositionRoot,
+  context: NonNullable<ReturnType<typeof workspaceCommandContext>>,
+  code: string,
+  error: unknown,
+): number {
+  const diagnostics = new DiagnosticBag();
+  diagnostics.addError(code, error instanceof Error ? error.message : String(error), {
+    cwd: root.cwd,
+    ...context.data,
+  });
+  if (context.json) root.json.emitError(context.command, diagnostics.all());
+  else root.diagnostics.reportAll(diagnostics.all());
+  return 1;
+}
+
+async function gameProjectRoot(start: string): Promise<string> {
+  for (let dir = resolve(start); ; dir = dirname(dir)) {
+    const path = join(dir, 'uapkg.json');
+    try {
+      const manifest = JSON.parse(await readFile(path, 'utf8'));
+      if (manifest.kind === 'project') return dir;
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new Error(`Fix the JSON in "${path}" and retry.\n${error.message}`);
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    if (dirname(dir) === dir)
+      throw new Error(
+        `No project manifest found in "${start}" or its parent folders.\nRun this command from a project whose uapkg.json contains "kind": "project".`,
+      );
+  }
+}
+
 /**
  * Dispatcher: maps the parsed command-line shape to a concrete command
  * implementation, wiring dependencies via {@link CompositionRoot}.
@@ -36,23 +89,61 @@ import { CompositionRoot } from '#cli/app/CompositionRoot.ts';
  */
 export class UAPKGApplication {
   async run(commandLine: UAPKGCommandLine, invocation?: readonly string[], session?: Recorder): Promise<number> {
-    const root = new CompositionRoot({ cwd: commandLine.cwd, invocation, session });
+    return withForce(commandLine.force === true, () => this.runCommand(commandLine, invocation, session));
+  }
 
-    const changingWorkspace = ['add', 'install', 'update', 'remove', 'pack', 'lifecycle-retry', 'permissions'].includes(
-      commandLine.command,
-    );
-    if (
-      changingWorkspace &&
-      !('dryRun' in commandLine && commandLine.dryRun) &&
-      !(commandLine.command === 'permissions' && commandLine.action === 'list')
-    ) {
-      const lock = new FileRegistryGrantLock(join(root.cwd, '.uapkg', 'locks'));
-      return lock.withLock('workspace', 'install', () => this.dispatch(commandLine, root));
+  private async runCommand(
+    commandLine: UAPKGCommandLine,
+    invocation?: readonly string[],
+    session?: Recorder,
+  ): Promise<number> {
+    const context = workspaceCommandContext(commandLine);
+    const gameCommand = context && context.command !== 'install';
+    const rootOptions = { invocation, session, errorHeading: context?.heading };
+    let cwd = commandLine.cwd;
+    if (gameCommand) {
+      try {
+        cwd = await gameProjectRoot(cwd);
+      } catch (error) {
+        return reportWorkspaceFailure(
+          new CompositionRoot({ cwd, ...rootOptions }),
+          context,
+          'PROJECT_MANIFEST_REQUIRED',
+          error,
+        );
+      }
     }
-    return this.dispatch(commandLine, root);
+    const root = new CompositionRoot({ cwd, ...rootOptions });
+
+    const changingWorkspace =
+      (gameCommand && !(commandLine.command === 'patch' && commandLine.action === 'show')) ||
+      ['add', 'install', 'update', 'remove', 'pack', 'lifecycle-retry', 'permissions'].includes(commandLine.command);
+    try {
+      if (
+        changingWorkspace &&
+        !('dryRun' in commandLine && commandLine.dryRun) &&
+        !(commandLine.command === 'permissions' && commandLine.action === 'list')
+      ) {
+        const lock = new FileRegistryGrantLock(join(root.cwd, '.uapkg', 'locks'));
+        return await lock.withLock('workspace', 'install', () => this.dispatch(commandLine, root));
+      }
+      return await this.dispatch(commandLine, root);
+    } catch (error) {
+      if (!context) throw error;
+      return reportWorkspaceFailure(root, context, 'WORKSPACE_COMMAND_FAILED', error);
+    }
   }
   private async dispatch(commandLine: UAPKGCommandLine, root: CompositionRoot): Promise<number> {
     switch (commandLine.command) {
+      case 'link':
+        return new LocalPluginCommand(root, {
+          ...commandLine,
+          checkout: commandLine.checkout === undefined ? undefined : resolve(commandLine.cwd, commandLine.checkout),
+        }).execute();
+      case 'unlink':
+        return new LocalPluginCommand(root, commandLine).execute();
+      case 'patch':
+        return new PatchCommand(root, commandLine).execute();
       case 'permissions':
       case 'lifecycle-retry':
         return new PermissionsCommand(root, commandLine).execute();

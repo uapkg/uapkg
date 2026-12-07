@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { DEFAULT_PACKAGE_MINIMUM_RELEASE_AGE } from '@uapkg/common';
-import { type PackageName, VersionRangeSchema } from '@uapkg/common-schema';
+import { type PackageName, PackageNameSchema, VersionRangeSchema } from '@uapkg/common-schema';
 import type { ConfigInstance } from '@uapkg/config';
 import {
   createDependencyNotFoundDiagnostic,
@@ -11,7 +11,7 @@ import {
   ok,
   type Result,
 } from '@uapkg/diagnostics';
-import type { Dependency, Lockfile, Manifest } from '@uapkg/package-manifest-schema';
+import type { Dependency, LockDependency, Lockfile, Manifest, ProjectManifest } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import type {
   ManifestInstallOptions,
@@ -26,6 +26,7 @@ import { ManifestReader } from '#package-manifest/io/ManifestReader.ts';
 import { ManifestWriter } from '#package-manifest/io/ManifestWriter.ts';
 import { ManifestInstallWriter } from '#package-manifest/io/ManifestInstallWriter.ts';
 import { LockfileSync } from '#package-manifest/resolver/LockfileSync.ts';
+import { resolveProjectPatchLock } from '#package-manifest/patch/ProjectPatchLock.ts';
 import { Resolver } from '#package-manifest/resolver/Resolver.ts';
 import { type AddDependencyOptions, DependencyMutator } from '#package-manifest/core/DependencyMutator.ts';
 import { type LockfileDiff, LockfileDiffer } from '#package-manifest/core/LockfileDiffer.ts';
@@ -42,6 +43,15 @@ export interface PackageManifestOptions {
   readonly configInstance?: InstanceType<typeof ConfigInstance>;
 }
 
+interface PluginResolution {
+  readonly name: PackageName;
+  readonly allowAbsent: boolean;
+  readonly chooseRegistrySource?: (
+    previous: LockDependency,
+    resolved: LockDependency,
+  ) => Promise<'previous' | 'resolved'>;
+}
+
 /**
  * High-level facade for working with `uapkg.json` and `uapkg.lock`.
  *
@@ -53,6 +63,7 @@ export interface PackageManifestOptions {
 export class PackageManifest {
   private readonly manifestRoot: string;
   private readonly config?: InstanceType<typeof ConfigInstance>;
+  private readonly registryCore: RegistryCore;
   private readonly reader = new ManifestReader();
   private readonly writer = new ManifestWriter();
   private readonly lockReader = new LockfileReader();
@@ -69,6 +80,7 @@ export class PackageManifest {
 
   constructor(options: PackageManifestOptions) {
     this.manifestRoot = options.manifestRoot;
+    this.registryCore = options.registryCore;
     this.config = options.configInstance;
     this.resolver = new Resolver(options.registryCore);
     this.outdated = new OutdatedChecker(options.registryCore);
@@ -78,6 +90,7 @@ export class PackageManifest {
       this.lockSync,
       this.differ,
       options.configInstance,
+      this.manifestRoot,
     );
   }
 
@@ -156,6 +169,28 @@ export class PackageManifest {
 
   /** Select package versions using the requested manifest and the existing lockfile before saving any changes. */
   async installWithReport(options: ManifestInstallOptions = {}): Promise<Result<ManifestInstallReport>> {
+    return this.planInstall(options);
+  }
+
+  /** Resolve once without writing files. The caller commits these bytes with the plugin activation. */
+  async preparePluginOperation(
+    manifest: ProjectManifest,
+    previousLockfile: Lockfile | null,
+    name: PackageName,
+    chooseRegistrySource?: PluginResolution['chooseRegistrySource'],
+    allowAbsent = false,
+  ): Promise<Result<Lockfile>> {
+    const plan = await this.planInstall(
+      { originalManifest: manifest, previousLockfile },
+      { name, chooseRegistrySource, allowAbsent },
+    );
+    return plan.ok ? ok(plan.value.lockfile, plan.diagnostics) : plan;
+  }
+
+  private async planInstall(
+    options: ManifestInstallOptions,
+    operation?: PluginResolution,
+  ): Promise<Result<ManifestInstallReport>> {
     const bag = new DiagnosticBag();
     bag.mergeArray(this.config?.getDiagnostics() ?? []);
     const snapshot = options.stagedManifest ?? options.originalManifest;
@@ -166,6 +201,24 @@ export class PackageManifest {
     const policy = this.resolutionOptions(manifest, options);
 
     if (options.frozen) {
+      const links = Object.entries(manifest.kind === 'project' ? (manifest.overrides ?? {}) : {}).flatMap(
+        ([name, override]) => (override.local ? [{ name, folder: override.local }] : []),
+      );
+      if (links.length) {
+        bag.addError(
+          'LOCAL_OVERRIDE_FROZEN',
+          [
+            'Frozen installs use the sources in uapkg.lock. Unlink the local folders and retry.',
+            ...links.map(({ name, folder }) =>
+              PackageNameSchema.safeParse(name).success
+                ? `  ${name} → ${folder}    uapkg unlink ${name}`
+                : `  ${JSON.stringify(name)} → ${folder}    Remove this invalid package name from overrides in uapkg.json.`,
+            ),
+          ].join('\n'),
+          { ...(links.length === 1 && { packageName: links[0]!.name }), links },
+        );
+        return bag.toFailure();
+      }
       const locked = await this.readLockfile();
       bag.mergeArray(locked.diagnostics);
       if (!locked.ok) return bag.toFailure();
@@ -189,7 +242,44 @@ export class PackageManifest {
     bag.mergeArray(graph.diagnostics);
     if (!graph.ok) return bag.toFailure();
 
-    const lockfile = this.lockSync.buildLockfile(graph.value, previous.value);
+    const upstream = this.lockSync.buildLockfile(graph.value, previous.value);
+    const selected = operation && upstream.packages[operation.name];
+    const old = operation && previous.value?.packages[operation.name];
+    let acceptedRegistryChange = false;
+    if (
+      operation?.chooseRegistrySource &&
+      selected &&
+      old &&
+      !selected.git &&
+      !old.git &&
+      old.registry === selected.registry &&
+      old.version === selected.version &&
+      (old.integrity !== selected.integrity || old.gitTree !== selected.gitTree)
+    ) {
+      try {
+        const source = await operation.chooseRegistrySource(old, selected);
+        if (source === 'previous') {
+          upstream.packages[operation.name] = { ...selected, integrity: old.integrity, gitTree: old.gitTree };
+        } else acceptedRegistryChange = true;
+      } catch (error) {
+        bag.addError('PLUGIN_REGISTRY_SOURCE_CHANGED', error instanceof Error ? error.message : String(error), {
+          packageName: operation.name,
+        });
+        return bag.toFailure();
+      }
+    }
+    const patched = await resolveProjectPatchLock(
+      this.manifestRoot,
+      manifest,
+      upstream,
+      previous.value,
+      this.registryCore,
+      'refresh',
+      operation,
+    );
+    bag.mergeArray(patched.diagnostics);
+    if (!patched.ok) return bag.toFailure();
+    const lockfile = patched.value;
     const diff = this.differ.diff(previous.value, lockfile);
     // Updating a dependency can change a package's lockfile entry even when the package itself stays at the same version.
     // For the same package version from the same registry, the archive hash and Git tree must still match.
@@ -197,6 +287,7 @@ export class PackageManifest {
       if (
         !before ||
         !after ||
+        (acceptedRegistryChange && name === operation?.name) ||
         before.git ||
         after.git ||
         before.registry !== after.registry ||
@@ -232,16 +323,17 @@ export class PackageManifest {
     const writeManifest = options.stagedManifest !== undefined || options.bareAdd !== undefined;
     const writeLock = !previous.value || diff.added.length > 0 || diff.updated.length > 0 || diff.removed.length > 0;
     let commitFiles: ManifestInstallReport['commitFiles'];
-    if (writeManifest || writeLock) {
+    if (!operation && (writeManifest || writeLock)) {
       const files = [
         ...(writeManifest ? [{ name: 'uapkg.json' as const, contents: this.writer.serialize(manifest) }] : []),
         ...(writeLock ? [{ name: 'uapkg.lock' as const, contents: this.lockWriter.serialize(lockfile) }] : []),
       ];
       if (
         options.deferGitWrites &&
-        [...Object.values(lockfile.packages), ...Object.values(previous.value?.packages ?? {})].some(
-          (entry) => entry.git !== undefined,
-        )
+        ([...Object.values(lockfile.packages), ...Object.values(previous.value?.packages ?? {})].some(
+          (entry) => entry.git !== undefined || entry.patch !== undefined,
+        ) ||
+          (manifest.kind === 'project' && Object.values(manifest.overrides ?? {}).some((override) => override.local)))
       ) {
         commitFiles = () => this.installWriter.write(this.manifestRoot, files);
       } else {
@@ -335,14 +427,21 @@ export class PackageManifest {
     }
 
     // This report only lists available versions, so it can include releases still in their cooldown period.
-    const resolveResult = await this.resolve({ ignoreReleaseAge: true });
+    const manifest = await this.readManifest();
+    if (!manifest.ok) return manifest;
+    const resolveResult = await this.resolver.resolve(
+      manifest.value,
+      this.resolutionOptions(manifest.value, { ignoreReleaseAge: true }),
+    );
     if (!resolveResult.ok) {
       bag.mergeArray(resolveResult.diagnostics);
       return bag.toFailure();
     }
 
-    const lockfile = this.lockSync.buildLockfile(resolveResult.value);
-    return bag.toResult(lockfile);
+    const upstream = this.lockSync.buildLockfile(resolveResult.value);
+    const patched = await resolveProjectPatchLock(this.manifestRoot, manifest.value, upstream, null, this.registryCore);
+    bag.mergeArray(patched.diagnostics);
+    return patched.ok ? bag.toResult(patched.value) : bag.toFailure();
   }
 
   async validateLockfileSync(lockfile: Lockfile): Promise<Result<void>> {
@@ -359,6 +458,10 @@ export class PackageManifest {
     const bag = new DiagnosticBag();
     const issues = await this.lockfileSyncValidator.collectIssues(manifest, lockfile, bag, options);
     if (issues.length === 0) return bag.toResult(undefined);
+    if (issues.some((issue) => issue.code === 'PROJECT_PATCH_INVALID' || issue.code === 'LOCKFILE_PATCH_MISMATCH')) {
+      for (const issue of issues) bag.addError(issue.code, issue.message, { packageName: issue.packageName });
+      return bag.toFailure();
+    }
 
     let logPath = join(this.manifestRoot, '.uapkg', 'logs', 'lockfile-sync.log');
     const logResult = await this.lockfileSyncIssueWriter.write(this.manifestRoot, issues);

@@ -11,6 +11,7 @@ import { AddCommand } from '../../src/commands/AddCommand.ts';
 import { InstallCommand } from '../../src/commands/InstallCommand.ts';
 import { UpdateCommand } from '../../src/commands/UpdateCommand.ts';
 import { RemoveCommand } from '../../src/commands/RemoveCommand.ts';
+import { fixtureCli, patchedPluginRoundTrip, replacementPluginSwitches } from './fixtures/patchedPluginWorkflow.ts';
 
 describe('Git install and local project state', () => {
   let root: string, repo: string, project: string, url: string, server: ChildProcess;
@@ -41,6 +42,9 @@ describe('Git install and local project state', () => {
     git(repo, 'config', 'user.name', 'Test');
     await writeFile(join(repo, 'Plugins', 'Mesh', 'FancyMesh.uplugin'), '{}');
     await writeFile(join(repo, 'Plugins', 'Mesh', 'asset.txt'), 'old');
+    const packaged = join(repo, 'Plugins', 'PackagedMesh');
+    await cp(join(repo, 'Plugins', 'Mesh'), packaged, { recursive: true });
+    await writeFile(join(packaged, 'uapkg.json'), JSON.stringify({ kind: 'plugin', name: 'mesh', version: '1.0.0' }));
     git(repo, 'add', '.');
     git(repo, 'commit', '-m', 'first');
     const port = await new Promise<number>((resolve, reject) => {
@@ -81,6 +85,35 @@ describe('Git install and local project state', () => {
     vi.restoreAllMocks();
     if (root) await rm(root, { recursive: true, force: true });
   });
+  async function createGitProject(name: string, subdirectory: string) {
+    const game = join(root, name);
+    const checkout = join(root, name + '-sibling');
+    await mkdir(game);
+    await cp(join(repo, subdirectory), checkout, { recursive: true });
+    await writeFile(join(game, 'Game.uproject'), '{}');
+    await writeFile(
+      join(game, 'uapkg.json'),
+      JSON.stringify({
+        name: 'game',
+        version: '1.0.0',
+        kind: 'project',
+        dependencies: { mesh: { git: url, commit: git(repo, 'rev-parse', 'HEAD'), subdirectory } },
+      }),
+    );
+    return { game, checkout };
+  }
+  it('restores a patched plain Git plugin after switching between plugin folders', async () => {
+    const { game, checkout } = await createGitProject('patched-game', 'Plugins/Mesh');
+    await patchedPluginRoundTrip(game, checkout);
+  }, 120000);
+  it('discards matching Git plugin copies and keeps different plugins on forced link and unlink', async () => {
+    const { game, checkout } = await createGitProject('manifest-game', 'Plugins/PackagedMesh');
+    await fixtureCli(game, ['install']);
+    await writeFile(join(game, 'Plugins/mesh/asset.txt'), 'patched Git asset\n');
+    await fixtureCli(game, ['patch', 'update', 'mesh']);
+    await writeFile(join(checkout, 'asset.txt'), 'sibling edits\n');
+    await replacementPluginSwitches(game, checkout);
+  }, 120000);
   it('reproduces the locked plugin, blocks destructive changes and preserves build products', async () => {
     const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     const first = git(repo, 'rev-parse', 'HEAD');
@@ -126,7 +159,7 @@ describe('Git install and local project state', () => {
     expect(await readFile(join(installed, 'asset.txt'), 'utf8')).toBe('new');
     const remove = () => new RemoveCommand(host(project), { ...options, packageName: 'mesh' });
     await mkdir(join(installed, '.git'));
-    expect(await run(remove(), 1)).toContain('Git checkout');
+    expect(await run(remove(), 1)).toContain('Protected Git repository');
     await rm(join(installed, '.git'), { recursive: true });
     await run(remove());
     await expect(readFile(join(installed, 'FancyMesh.uplugin'))).rejects.toThrow();

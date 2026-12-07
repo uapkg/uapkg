@@ -1,5 +1,8 @@
 import type { Capability } from '@uapkg/package-manifest-schema';
 export type UAPKGCommandName =
+  | 'link'
+  | 'unlink'
+  | 'patch'
   | 'permissions'
   | 'lifecycle-retry'
   | 'init'
@@ -207,7 +210,29 @@ export interface RequestsCommandLine extends BaseCommandLine {
   outputFormat: UAPKGOutputFormat;
 }
 
-export type UAPKGCommandLine =
+export type UAPKGCommandLine = ParsedCommand & { readonly force?: boolean };
+
+type ParsedCommand =
+  | {
+      command: 'link';
+      cwd: string;
+      packageName: string;
+      checkout?: string;
+      dryRun?: boolean;
+      outputFormat?: UAPKGOutputFormat;
+    }
+  | { command: 'unlink'; cwd: string; packageName: string; dryRun?: boolean; outputFormat?: UAPKGOutputFormat }
+  | {
+      command: 'patch';
+      cwd: string;
+      action: 'status' | 'update' | 'show' | 'remove';
+      packageName: string;
+      include?: string[];
+      exclude?: string[];
+      binary?: boolean;
+      dryRun?: boolean;
+      json?: boolean;
+    }
   | PermissionCommandLine
   | InitCommandLine
   | AddCommandLine

@@ -9,6 +9,17 @@ function outside(root: string, target: string): boolean {
 
 /** Resolve a package destination against the workspace, including existing linked parent directories. */
 export async function workspaceInstallPath(workspace: string, installPath: InstallPath): Promise<string> {
+  const target = await workspaceInstallEntry(workspace, installPath);
+  try {
+    if ((await lstat(target)).isSymbolicLink()) throw new Error('Install path is a symbolic link: ' + target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  return target;
+}
+
+/** Validate all parents without following the final directory entry. Callers must verify that entry's ownership. */
+export async function workspaceInstallEntry(workspace: string, installPath: InstallPath): Promise<string> {
   const root = resolve(workspace);
   const target = resolve(root, installPath);
   if (target === root || outside(root, target)) throw new Error('Install path is outside the workspace: ' + target);
@@ -22,7 +33,9 @@ export async function workspaceInstallPath(workspace: string, installPath: Insta
     try {
       if ((await lstat(ancestor)).isSymbolicLink()) throw new Error('Install parent is a symbolic link: ' + ancestor);
       await lstat(join(ancestor, '.git'));
-      throw new Error('Protected Git checkout: ' + ancestor);
+      throw new Error(
+        `The install path is inside another Git repository at "${ancestor}". Choose a separate plugin install path in uapkg.json.`,
+      );
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
@@ -38,11 +51,6 @@ export async function workspaceInstallPath(workspace: string, installPath: Insta
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === root) throw error;
       parent = dirname(parent);
     }
-  }
-  try {
-    if ((await lstat(target)).isSymbolicLink()) throw new Error('Install path is a symbolic link: ' + target);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
   return target;
 }
