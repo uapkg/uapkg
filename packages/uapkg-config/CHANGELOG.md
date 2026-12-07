@@ -1,5 +1,14 @@
 # @uapkg/config
 
+## 1.9.3
+
+### Patch Changes
+
+- Updated dependencies [[`d744b7b`](https://github.com/uapkg/uapkg/commit/d744b7b2041b8f0a3c610e6f8128fb14f17f4f9a)]:
+  - @uapkg/common@1.9.3
+  - @uapkg/common-schema@1.9.3
+  - @uapkg/diagnostics@1.9.3
+
 ## 1.9.2
 
 ### Patch Changes
