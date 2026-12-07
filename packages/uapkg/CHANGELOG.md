@@ -1,5 +1,36 @@
 # uapkg
 
+## 1.9.4
+
+### Patch Changes
+
+- [`2b7a46a`](https://github.com/uapkg/uapkg/commit/2b7a46a94d5b59489bb50dada7868f8ef085ee5e) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - Review unsaved text edits with `uapkg patch status <package> --diff`. Patch include and exclude filters accept plugin-relative files, directories, and glob patterns with either path separator.
+
+  Link commands and their previews report when Git tracks files under the plugin install path and explain when to unlink before staging changes.
+
+- [`1bc5954`](https://github.com/uapkg/uapkg/commit/1bc595434a6360a8f21a5c27fb5d18cc501e68da) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - Preview the effects of forcing a blocked plugin switch or patch operation on the first dry run. Link a plugin by its folder when its manifest supplies the package name. Use file, folder, or glob filters with `patch remove` to remove individual entries from a saved patch.
+
+- Updated dependencies [[`2b7a46a`](https://github.com/uapkg/uapkg/commit/2b7a46a94d5b59489bb50dada7868f8ef085ee5e), [`1bc5954`](https://github.com/uapkg/uapkg/commit/1bc595434a6360a8f21a5c27fb5d18cc501e68da)]:
+  - @uapkg/installer@1.9.4
+  - @uapkg/package-manifest@1.9.4
+  - @uapkg/diagnostics@1.9.4
+  - @uapkg/diagnostics-format@1.9.4
+  - @uapkg/client@1.9.4
+  - @uapkg/common@1.9.4
+  - @uapkg/common-schema@1.9.4
+  - @uapkg/config@1.9.4
+  - @uapkg/engine-discovery@1.9.4
+  - @uapkg/integration@1.9.4
+  - @uapkg/lifecycle@1.9.4
+  - @uapkg/log@1.9.4
+  - @uapkg/node-version-manager@1.9.4
+  - @uapkg/pack@1.9.4
+  - @uapkg/package-claims@1.9.4
+  - @uapkg/package-manifest-schema@1.9.4
+  - @uapkg/registry-core@1.9.4
+  - @uapkg/registry-schema@1.9.4
+  - @uapkg/session@1.9.4
+
 ## 1.9.3
 
 ### Patch Changes

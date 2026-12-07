@@ -1,6 +1,6 @@
 {
   "name": "@uapkg/node-version-manager",
-  "version": "1.9.3",
+  "version": "1.9.4",
   "type": "module",
   "sideEffects": false,
   "engines": {

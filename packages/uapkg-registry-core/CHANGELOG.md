@@ -1,5 +1,16 @@
 # @uapkg/registry-core
 
+## 1.9.4
+
+### Patch Changes
+
+- Updated dependencies [[`1bc5954`](https://github.com/uapkg/uapkg/commit/1bc595434a6360a8f21a5c27fb5d18cc501e68da)]:
+  - @uapkg/diagnostics@1.9.4
+  - @uapkg/common@1.9.4
+  - @uapkg/common-schema@1.9.4
+  - @uapkg/config@1.9.4
+  - @uapkg/registry-schema@1.9.4
+
 ## 1.9.3
 
 ### Patch Changes

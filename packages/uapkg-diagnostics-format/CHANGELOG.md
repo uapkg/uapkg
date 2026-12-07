@@ -1,5 +1,14 @@
 # @uapkg/diagnostics-format
 
+## 1.9.4
+
+### Patch Changes
+
+- [`1bc5954`](https://github.com/uapkg/uapkg/commit/1bc595434a6360a8f21a5c27fb5d18cc501e68da) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - Preview the effects of forcing a blocked plugin switch or patch operation on the first dry run. Link a plugin by its folder when its manifest supplies the package name. Use file, folder, or glob filters with `patch remove` to remove individual entries from a saved patch.
+
+- Updated dependencies [[`1bc5954`](https://github.com/uapkg/uapkg/commit/1bc595434a6360a8f21a5c27fb5d18cc501e68da)]:
+  - @uapkg/diagnostics@1.9.4
+
 ## 1.9.3
 
 ### Patch Changes
