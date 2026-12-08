@@ -1,5 +1,15 @@
 # @uapkg/pack
 
+## 1.9.5
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @uapkg/diagnostics@1.9.5
+  - @uapkg/lifecycle@1.9.5
+  - @uapkg/log@1.9.5
+  - @uapkg/package-manifest-schema@1.9.5
+
 ## 1.9.4
 
 ### Patch Changes

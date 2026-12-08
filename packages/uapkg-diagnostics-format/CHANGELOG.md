@@ -1,5 +1,12 @@
 # @uapkg/diagnostics-format
 
+## 1.9.5
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @uapkg/diagnostics@1.9.5
+
 ## 1.9.4
 
 ### Patch Changes

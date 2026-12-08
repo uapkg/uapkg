@@ -1,5 +1,15 @@
 # @uapkg/package-claims
 
+## 1.9.5
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @uapkg/common-schema@1.9.5
+  - @uapkg/diagnostics@1.9.5
+  - @uapkg/package-manifest-schema@1.9.5
+  - @uapkg/registry-schema@1.9.5
+
 ## 1.9.4
 
 ### Patch Changes

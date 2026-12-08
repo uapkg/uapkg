@@ -1,5 +1,32 @@
 # uapkg
 
+## 1.9.5
+
+### Patch Changes
+
+- [`d910a1c`](https://github.com/uapkg/uapkg/commit/d910a1c44f454f7a766e3aa693853455fab0f3e7) Thanks [@MaximDevoir](https://github.com/MaximDevoir)! - Build the standalone CLI with Node.js 26.14.0 so Linux single-executable builds can load both the machine-ID and credential-store addons.
+  Require the single executable to pass qualification on every supported platform before publishing a native CLI release.
+- Updated dependencies []:
+  - @uapkg/client@1.9.5
+  - @uapkg/common@1.9.5
+  - @uapkg/common-schema@1.9.5
+  - @uapkg/config@1.9.5
+  - @uapkg/diagnostics@1.9.5
+  - @uapkg/diagnostics-format@1.9.5
+  - @uapkg/engine-discovery@1.9.5
+  - @uapkg/installer@1.9.5
+  - @uapkg/integration@1.9.5
+  - @uapkg/lifecycle@1.9.5
+  - @uapkg/log@1.9.5
+  - @uapkg/node-version-manager@1.9.5
+  - @uapkg/pack@1.9.5
+  - @uapkg/package-claims@1.9.5
+  - @uapkg/package-manifest@1.9.5
+  - @uapkg/package-manifest-schema@1.9.5
+  - @uapkg/registry-core@1.9.5
+  - @uapkg/registry-schema@1.9.5
+  - @uapkg/session@1.9.5
+
 ## 1.9.4
 
 ### Patch Changes
