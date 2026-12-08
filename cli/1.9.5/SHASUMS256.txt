@@ -1,0 +1,7 @@
+79e6c647ec064ec7e387673df1c37dcf2638da1e8d71e5c37706aecbbe74cbc1  uapkg-cli-1.9.5-darwin-arm64.tar.gz
+d75ea3db365d34ff10192e93432e3f2894f957fdc0b40fb48bb2d0e96fd0d658  uapkg-cli-1.9.5-darwin-x64.tar.gz
+037d9f14b475cf1cc008a47002dd6eb43888c1a9eeb693a99b22e798594123a5  uapkg-cli-1.9.5-linux-arm64.tar.gz
+1421ec9e981470b1e99c9ff9afd0b909e25800e5c0f9d8206f05291dbfd6b823  uapkg-cli-1.9.5-linux-x64-musl.tar.gz
+e1edca52703a41ac4f495f6bd4226e107663c9831f0e814910796f75ab63a5bc  uapkg-cli-1.9.5-linux-x64.tar.gz
+e7b07bc469f50d206fe8d523d63f19e16ce9476fc926371f3eddb3caf59d38ce  uapkg-cli-1.9.5-win-arm64.tar.gz
+5e5da4412e0fe78e363055a840abd4a345951fea9b69d07e5697758059d29347  uapkg-cli-1.9.5-win-x64.tar.gz
