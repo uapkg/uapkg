@@ -136,11 +136,36 @@ describe('verification of packaged SBOMs', () => {
   it('checks the archived native engine descriptor against the requested format and target', async () => {
     const file = await archive({
       [NOTICE_FILENAME]: JSON.stringify(document()),
-      'engine.json': JSON.stringify({ kind: 'sea', platform: 'linux-x64', version: '1.7.5' }),
+      'engine.json': JSON.stringify({
+        kind: 'sea',
+        platform: 'linux-x64',
+        version: '1.7.5',
+        executable: 'engine',
+        args: [],
+      }),
+      engine: 'packaged executable',
     });
     await expect(verifyArchiveNotices(file, 'sea', '1.7.5', 'linux-x64')).resolves.toBeUndefined();
     await expect(verifyArchiveNotices(file, 'node', '1.7.5', 'linux-x64')).rejects.toThrow('node engine');
     await expect(verifyArchiveNotices(file, 'sea', '1.7.5', 'win-x64')).rejects.toThrow('win-x64');
+  });
+
+  it('rejects a SEA archive that also ships loose node_modules', async () => {
+    const file = await archive({
+      [NOTICE_FILENAME]: JSON.stringify(document()),
+      'engine.json': JSON.stringify({
+        kind: 'sea',
+        platform: 'win-x64',
+        version: '1.7.5',
+        executable: 'engine.exe',
+        args: [],
+      }),
+      'engine.exe': 'packaged executable',
+      'node_modules/example/index.js': 'export default true;',
+    });
+    await expect(verifyArchiveNotices(file, 'sea', '1.7.5', 'win-x64')).rejects.toThrow(
+      'node_modules/example/index.js',
+    );
   });
 
   it('rejects a second launcher archive member before executing the binary', async () => {

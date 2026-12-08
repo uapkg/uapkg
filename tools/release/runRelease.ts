@@ -52,8 +52,9 @@ export async function runRelease(args: string[]): Promise<void> {
   if (command === 'prepare-npm') {
     process.stdout.write(`${await prepareNpmPackage()}\n`);
   } else if (command === 'build-native') {
-    const format = values.get('--format') ?? 'node';
-    if (format !== 'node' && format !== 'sea') throw new Error('Engine format must be node or sea.');
+    const format = values.get('--format');
+    if (format !== undefined && format !== 'node' && format !== 'sea')
+      throw new Error('Engine format must be node or sea.');
     await buildNativeArtifacts(required('--output'), format);
   } else if (command === 'build-launcher') {
     await buildLauncherArtifact(required('--output'), required('--launcher'), required('--target'));

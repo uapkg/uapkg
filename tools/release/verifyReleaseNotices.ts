@@ -6,7 +6,7 @@ import { JsonValidator } from '@cyclonedx/cyclonedx-library/Validation';
 import { CLI_ROOT, readJson, runChecked } from '../../packages/uapkg/build/EnginePackage.ts';
 import { hasDeclaredLicense, NOTICE_FILENAME, type SbomLicenseChoice } from '../../packages/uapkg/build/Notices.ts';
 import { readLauncherCargoVersion } from '../launcher/LauncherVersion.ts';
-import { readArchiveMember, type EngineDescriptor } from './ReleaseArtifacts.ts';
+import { readArchiveMember, verifySeaArchiveLayout, type EngineDescriptor } from './ReleaseArtifacts.ts';
 import { artifactName, PLATFORMS, type CurrentReleasePlatform } from './ReleaseContract.ts';
 
 type Delivery = 'npm' | 'node' | 'sea' | 'launcher';
@@ -94,6 +94,12 @@ export async function verifyArchiveNotices(
       ) as EngineDescriptor;
       if (descriptor.kind !== delivery || descriptor.platform !== target || descriptor.version !== version)
         throw new Error(`Expected ${delivery} engine ${version} for ${target}.`);
+      if (delivery === 'sea') {
+        const executable = target?.startsWith('win-') ? 'engine.exe' : 'engine';
+        if (descriptor.executable !== executable || !Array.isArray(descriptor.args) || descriptor.args.length !== 0)
+          throw new Error(`SEA descriptor must run ${executable} directly.`);
+        verifySeaArchiveLayout(archive, executable);
+      }
     }
   }
 }

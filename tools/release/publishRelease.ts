@@ -20,6 +20,8 @@ export function verifyReleasePayloads(directory: string): ReleaseBuild {
   if (build.schemaVersion !== 1 || !Array.isArray(build.artifacts)) throw new Error('Invalid native build evidence.');
   assertProduct(build.product);
   assertExactVersion(build.version);
+  if (build.product === 'cli' && build.engineFormat !== 'sea')
+    throw new Error('Signing a native CLI release requires qualified SEA artifacts.');
   const expected = new Set<string>(PLATFORMS);
   for (const artifact of build.artifacts) {
     if (!expected.delete(artifact.platform)) throw new Error('Unexpected or duplicate release platform.');

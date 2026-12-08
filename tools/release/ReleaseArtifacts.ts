@@ -97,6 +97,24 @@ export function readArchiveMember(
   return Buffer.concat(chunks);
 }
 
+/** Check the files users unpack, independently of the build's declared engine format. */
+export function verifySeaArchiveLayout(archive: string, executable: string): void {
+  let engines = 0;
+  tar.list({
+    file: archive,
+    sync: true,
+    strict: true,
+    onentry(entry) {
+      const member = path.posix.normalize(entry.path).toLowerCase();
+      const parts = member.split('/');
+      if (parts.includes('node_modules') || parts[0] === 'dist' || parts[0] === 'runtime')
+        throw new Error(`SEA archive contains an unpacked runtime file: ${entry.path}`);
+      if (entry.path === executable && entry.type === 'File' && entry.size > 0) engines++;
+    },
+  });
+  if (engines !== 1) throw new Error(`SEA archive must contain one nonempty ${executable} executable.`);
+}
+
 interface RuntimeReport {
   header?: { glibcVersionRuntime?: string };
   sharedObjects?: string[];
@@ -187,6 +205,8 @@ export function assembleRelease(input: string, output: string, product: ReleaseP
       metadata.artifacts.length !== 1
     )
       throw new Error(`Release identity differs for ${platform}.`);
+    if (product === 'cli' && metadata.engineFormat !== 'sea')
+      throw new Error(`Expected a SEA CLI build record for ${platform}.`);
     const name = artifactName(product, version, platform);
     const file = candidateFiles.get(name);
     if (!file) throw new Error(`Missing release artifact ${name}.`);
@@ -203,6 +223,7 @@ export function assembleRelease(input: string, output: string, product: ReleaseP
     candidateFiles.delete(name);
   }
   if (candidateFiles.size) throw new Error(`Unexpected artifacts: ${[...candidateFiles.keys()].join(', ')}`);
+  if (product === 'cli') build.engineFormat = 'sea';
   mkdirSync(destination, { recursive: true });
   for (const artifact of build.artifacts) {
     const record = files.find((entry) => entry.name === artifact.fileName)!;
@@ -228,78 +249,59 @@ export function safeEngineCommand(root: string, descriptor: EngineDescriptor): {
   return { executable: resolveEntry(descriptor.executable), args: descriptor.args.map(resolveEntry) };
 }
 
-interface CandidateStatus {
-  platform: ReleasePlatform;
-  qualified: boolean;
-  reason?: string;
-}
-
 export interface PackagingEvidence {
   schemaVersion: 1;
-  selectedFormat: 'node' | 'sea';
+  selectedFormat: 'sea';
   cliVersion: string;
-  sea: CandidateStatus[];
+  sea: { platform: ReleasePlatform; qualified: true }[];
 }
 
-function validateCandidate(
-  directory: string,
-  format: 'node' | 'sea',
-  platform: ReleasePlatform,
-  version: string,
-): ReleaseBuild {
+function validateSeaCandidate(directory: string, platform: ReleasePlatform, version: string): ReleaseArtifact {
   const metadata = readJson<ReleaseBuild>(path.join(directory, `build-${platform}.json`));
   if (
     metadata.schemaVersion !== 1 ||
     metadata.product !== 'cli' ||
-    metadata.engineFormat !== format ||
+    metadata.engineFormat !== 'sea' ||
     metadata.version !== version
   )
-    throw new Error(`Candidate identity differs for ${format}/${platform}.`);
+    throw new Error(`Candidate identity differs for sea/${platform}.`);
   const name = artifactName('cli', version, platform);
   if (
     !Array.isArray(metadata.artifacts) ||
     metadata.artifacts.length !== 1 ||
-    metadata.artifacts[0]!.fileName !== name ||
+    metadata.artifacts[0]?.fileName !== name ||
     metadata.artifacts[0]!.platform !== platform
   )
-    throw new Error(`Incomplete ${format}/${platform} candidate.`);
+    throw new Error(`Incomplete sea/${platform} candidate.`);
   const actual = inspectArtifact(path.join(directory, name), platform);
   const expected = metadata.artifacts[0]!;
   if (actual.sha256 !== expected.sha256 || actual.size !== expected.size)
-    throw new Error(`Changed ${format}/${platform} artifact.`);
-  return metadata;
+    throw new Error(`Changed sea/${platform} artifact.`);
+  return actual;
 }
 
-/** Qualify SEA collectively; never mix engine formats across one release. */
+/** Validate the SEA for every supported target before copying any release artifacts. */
 export function selectNativeCandidates(input: string, output: string, cliVersion: string): PackagingEvidence {
   assertExactVersion(cliVersion);
   const source = path.resolve(input);
   const destination = path.resolve(output);
   if (source === destination || source.startsWith(`${destination}${path.sep}`))
     throw new Error('Selected artifacts need a separate output directory.');
-  const sea: CandidateStatus[] = PLATFORMS.map((platform) => {
-    try {
-      validateCandidate(path.join(source, `candidate-sea-${platform}`), 'sea', platform, cliVersion);
-      return { platform, qualified: true };
-    } catch (error) {
-      return { platform, qualified: false, reason: error instanceof Error ? error.message : String(error) };
-    }
-  });
-  const selectedFormat = sea.every((candidate) => candidate.qualified) ? 'sea' : 'node';
   const selected = PLATFORMS.map((platform) => {
-    const directory = path.join(source, `candidate-${selectedFormat}-${platform}`);
-    return { directory, platform, metadata: validateCandidate(directory, selectedFormat, platform, cliVersion) };
+    const directory = path.join(source, `candidate-sea-${platform}`);
+    return { directory, platform, artifact: validateSeaCandidate(directory, platform, cliVersion) };
   });
   mkdirSync(destination, { recursive: true });
-  for (const candidate of selected) {
-    for (const artifact of candidate.metadata.artifacts)
-      cpSync(path.join(candidate.directory, artifact.fileName), path.join(destination, artifact.fileName));
-    cpSync(
-      path.join(candidate.directory, `build-${candidate.platform}.json`),
-      path.join(destination, `build-${candidate.platform}.json`),
-    );
+  for (const { directory, artifact, platform } of selected) {
+    cpSync(path.join(directory, artifact.fileName), path.join(destination, artifact.fileName));
+    cpSync(path.join(directory, `build-${platform}.json`), path.join(destination, `build-${platform}.json`));
   }
-  const evidence: PackagingEvidence = { schemaVersion: 1, selectedFormat, cliVersion, sea };
+  const evidence: PackagingEvidence = {
+    schemaVersion: 1,
+    selectedFormat: 'sea',
+    cliVersion,
+    sea: selected.map(({ platform }) => ({ platform, qualified: true })),
+  };
   writeJson(path.join(destination, 'packaging-evidence.json'), evidence);
   return evidence;
 }

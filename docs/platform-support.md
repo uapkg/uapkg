@@ -38,7 +38,7 @@ as a substitute for a supported distribution. Docker containers follow the libc
 of their image and share the host's kernel.
 
 The Alpine qualification image is Alpine 3.22.2 with musl 1.2.5. The pinned Node
-26.13.1 upstream support floor is musl 1.2.5 and Linux kernel 6.12. Container tests
+26.14.0 upstream support floor is musl 1.2.5 and Linux kernel 6.12. Container tests
 record the actual host kernel; they do not emulate that minimum kernel. The glibc
 qualification baseline is Ubuntu 24.04 (glibc 2.39). Node's lower glibc floor is
 not a compatibility claim for the complete launcher/CLI distribution.

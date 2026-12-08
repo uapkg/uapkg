@@ -19,7 +19,7 @@ export function fixture(product: ReleaseProduct = 'cli') {
     writeFileSync(file, `verified ${platform} payload`);
     return inspectArtifact(file, platform);
   });
-  const build = { schemaVersion: 1, product, version, artifacts };
+  const build = { schemaVersion: 1, product, version, artifacts, engineFormat: product === 'cli' ? 'sea' : undefined };
   const save = () => writeFileSync(path.join(directory, 'build.json'), JSON.stringify(build));
   save();
   return { directory, build, save };
@@ -40,6 +40,12 @@ describe('independent native publication preflight', () => {
     build.artifacts.push(build.artifacts[0]!);
     save();
     expect(() => verifyReleasePayloads(directory)).toThrow('duplicate');
+  });
+  it.each(['node', undefined])('refuses to sign a CLI release with engine format %s', (format) => {
+    const { directory, build, save } = fixture();
+    build.engineFormat = format;
+    save();
+    expect(() => writeChecksums(directory)).toThrow('requires qualified SEA artifacts');
   });
   it('rejects modified archives', () => {
     const { directory, build } = fixture();

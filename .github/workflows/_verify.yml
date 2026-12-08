@@ -63,11 +63,6 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
 
-    strategy:
-      fail-fast: false
-      matrix:
-        node: ['26.0.0', '26.13.1']
-
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v8.0.2
@@ -76,7 +71,7 @@ jobs:
           path: ${{ runner.temp }}/uapkg-packages
       - uses: actions/setup-node@v7.1.0
         with:
-          node-version: ${{ matrix.node }}
+          node-version-file: .node-version
       - name: Install and run the packed CLI
         shell: bash
         run: |

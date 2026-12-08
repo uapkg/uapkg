@@ -110,86 +110,44 @@ jobs:
       - name: Test minimum supported npm
         if: matrix.platform == 'linux-x64'
         run: vp run release:smoke-npm -- --package packages/uapkg/package --npm-version 11.12.1
-      - name: Build native archives
+      - name: Build the SEA release archive
         shell: bash
-        run: '"$UAPKG_OFFICIAL_NODE" tools/release/runRelease.ts build-native --format node --output dist/native/node'
-      - name: Validate the SBOM in the bundled Node release archive
+        run: '"$UAPKG_OFFICIAL_NODE" tools/release/runRelease.ts build-native --format sea --output dist/native/sea'
+      - name: Validate the SBOM in the SEA release archive
         shell: bash
-        run: vp exec node tools/release/verifyReleaseNotices.ts node dist/native/node/*.tar.gz '${{ matrix.platform }}'
+        run: vp exec node tools/release/verifyReleaseNotices.ts sea dist/native/sea/*.tar.gz '${{ matrix.platform }}'
       - name: Prepare Linux credential-store service
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y gnome-keyring dbus-x11 libsecret-1-0
-      - name: Inspect executable architecture and Linux ABI
+      - name: Audit SEA executable and embedded native addons
         if: runner.os != 'macOS'
         shell: bash
-        run: '"$UAPKG_OFFICIAL_NODE" tools/release/BinaryAudit.ts dist/native/node/cli "${{ matrix.platform }}" dist/evidence/abi-node.json'
-      - name: Verify headless Linux authentication policy
+        run: |
+          "$UAPKG_OFFICIAL_NODE" tools/release/BinaryAudit.ts dist/native/sea/cli '${{ matrix.platform }}' dist/evidence/abi-sea.json
+          modules=dist/native/sea/runtime-package/node_modules
+          for addon in "$modules"/@napi-rs/keyring-*/*.node "$modules"/@mongodb-js/native-machine-id/build/Release/native_machine_id.node; do
+            "$UAPKG_OFFICIAL_NODE" tools/release/BinaryAudit.ts "$addon" '${{ matrix.platform }}' "dist/evidence/abi-sea-$(basename "$addon").json"
+          done
+      - name: Qualify the headless Linux SEA
         if: runner.os == 'Linux'
         shell: bash
         env:
           DBUS_SESSION_BUS_ADDRESS: unix:path=/tmp/uapkg-no-secret-service
           UAPKG_RELEASE_SMOKE_HEADLESS: '1'
-        run: '"$UAPKG_OFFICIAL_NODE" tools/release/runRelease.ts smoke-native --engine dist/native/node/cli'
-      - name: Exercise standalone runtime on Linux
+        run: '"$UAPKG_OFFICIAL_NODE" tools/release/runRelease.ts smoke-native --engine dist/native/sea/cli'
+      - name: Qualify the Linux SEA with a credential service
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          dbus-run-session -- bash -euo pipefail -c '
+          dbus-run-session -- bash -euo pipefail <<'BASH'
             printf "%s" "uapkg-ci-keyring" | gnome-keyring-daemon --unlock --components=secrets
-            vp run release:smoke-native -- --engine dist/native/node/cli --keyring
-          '
-      - name: Exercise standalone runtime
+            "$UAPKG_OFFICIAL_NODE" tools/release/runRelease.ts smoke-native --engine dist/native/sea/cli --keyring
+          BASH
+      - name: Qualify the SEA with the system credential store
         if: runner.os != 'Linux'
-        run: vp run release:smoke-native -- --engine dist/native/node/cli --keyring
+        shell: bash
+        run: '"$UAPKG_OFFICIAL_NODE" tools/release/runRelease.ts smoke-native --engine dist/native/sea/cli --keyring'
       - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: candidate-node-${{ matrix.platform }}
-          path: |
-            dist/native/node/*.tar.gz
-            dist/native/node/*.json
-          if-no-files-found: error
-          retention-days: 7
-      - name: Build SEA candidate
-        id: sea-build
-        continue-on-error: true
-        shell: bash
-        run: '"$UAPKG_OFFICIAL_NODE" tools/release/runRelease.ts build-native --format sea --output dist/native/sea'
-      - name: Validate the SBOM in the SEA release archive
-        id: sea-notices
-        if: steps.sea-build.outcome == 'success'
-        continue-on-error: true
-        shell: bash
-        run: vp exec node tools/release/verifyReleaseNotices.ts sea dist/native/sea/*.tar.gz '${{ matrix.platform }}'
-      - name: Qualify SEA on Linux
-        id: sea-linux
-        if: steps.sea-notices.outcome == 'success' && runner.os == 'Linux'
-        continue-on-error: true
-        shell: bash
-        run: |
-          "$UAPKG_OFFICIAL_NODE" tools/release/BinaryAudit.ts dist/native/sea/cli '${{ matrix.platform }}' dist/evidence/abi-sea.json
-          for addon in dist/native/sea/runtime-package/node_modules/@napi-rs/keyring-*/*.node; do
-            "$UAPKG_OFFICIAL_NODE" tools/release/BinaryAudit.ts "$addon" '${{ matrix.platform }}' "dist/evidence/abi-sea-$(basename "$addon").json"
-          done
-          DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/uapkg-no-secret-service UAPKG_RELEASE_SMOKE_HEADLESS=1 "$UAPKG_OFFICIAL_NODE" tools/release/runRelease.ts smoke-native --engine dist/native/sea/cli
-          dbus-run-session -- bash -euo pipefail -c '
-            printf "%s" "uapkg-ci-keyring" | gnome-keyring-daemon --unlock --components=secrets
-            vp run release:smoke-native -- --engine dist/native/sea/cli --keyring
-          '
-      - name: Qualify SEA
-        id: sea-other
-        if: steps.sea-notices.outcome == 'success' && runner.os != 'Linux'
-        continue-on-error: true
-        shell: bash
-        run: |
-          if [ '${{ runner.os }}' = Windows ]; then
-            "$UAPKG_OFFICIAL_NODE" tools/release/BinaryAudit.ts dist/native/sea/cli '${{ matrix.platform }}' dist/evidence/abi-sea.json
-            for addon in dist/native/sea/runtime-package/node_modules/@napi-rs/keyring-*/*.node; do
-              "$UAPKG_OFFICIAL_NODE" tools/release/BinaryAudit.ts "$addon" '${{ matrix.platform }}' "dist/evidence/abi-sea-$(basename "$addon").json"
-            done
-          fi
-          "$UAPKG_OFFICIAL_NODE" tools/release/runRelease.ts smoke-native --engine dist/native/sea/cli --keyring
-      - uses: actions/upload-artifact@v7.0.2
-        if: steps.sea-build.outcome == 'success' && (steps.sea-linux.outcome == 'success' || steps.sea-other.outcome == 'success')
         with:
           name: candidate-sea-${{ matrix.platform }}
           path: |
@@ -245,40 +203,22 @@ jobs:
             cargo +1.100.0 build --manifest-path launcher/Cargo.toml --release --locked --target x86_64-unknown-linux-musl
             cp launcher/target/x86_64-unknown-linux-musl/release/uapkg dist/smoke-launcher/uapkg
           fi
-      - name: Build the pinned Alpine qualification image
-        run: docker build --target build -t uapkg-musl-build -f tools/release/alpine/Dockerfile .
-      - name: Build the bundled official Node candidate on musl
-        run: docker run --rm -v "$PWD:/work" -e UAPKG_RELEASE_PUBLIC_KEY -e SMOKE_LAUNCHER_VERSION uapkg-musl-build sh tools/release/alpine/build.sh node
-      - name: Validate the SBOM in the Alpine Node release archive
-        run: vp exec node tools/release/verifyReleaseNotices.ts node dist/native/node/*.tar.gz linux-x64-musl
+      - name: Build the pinned Alpine build and qualification images
+        run: |
+          docker build --target build -t uapkg-musl-build -f tools/release/alpine/Dockerfile .
+          docker build --target qualification -t uapkg-musl-qualification -f tools/release/alpine/Dockerfile .
+      - name: Build the Alpine SEA release archive
+        run: docker run --rm -v "$PWD:/work" -e UAPKG_RELEASE_PUBLIC_KEY -e SMOKE_LAUNCHER_VERSION uapkg-musl-build sh tools/release/alpine/build.sh
+      - name: Validate the SBOM in the Alpine SEA release archive
+        run: vp exec node tools/release/verifyReleaseNotices.ts sea dist/native/sea/*.tar.gz linux-x64-musl
       - name: Verify a managed Node runtime online on Alpine
         env:
           UAPKG_RELEASE_KEY_API_TOKEN: ${{ github.token }}
-        run: docker run --rm -v "$PWD:/work" -e UAPKG_RELEASE_KEY_API_TOKEN -e UAPKG_RELEASE_SMOKE_NODE_CACHE=/work/dist/managed-node uapkg-musl-build /work/dist/native/node/cli/runtime/node tools/release/ManagedLifecycleSmoke.ts
-      - name: Qualify clean Alpine runtime, credentials, and real terminal behavior
-        # GNOME Keyring locks secret memory; no privileged container or extra host access is needed.
-        run: docker run --rm --network none --cap-add IPC_LOCK -v "$PWD:/work" uapkg-musl-build sh tools/release/alpine/smoke.sh node
+        run: docker run --rm -v "$PWD:/work" -e UAPKG_RELEASE_KEY_API_TOKEN -e UAPKG_RELEASE_SMOKE_NODE_CACHE=/work/dist/managed-node uapkg-musl-qualification /work/dist/verified-runtime/bin/node tools/release/ManagedLifecycleSmoke.ts
+      - name: Qualify the Alpine SEA, credentials, and real terminal behavior
+        # GNOME Keyring locks secret memory.
+        run: docker run --rm --network none --cap-add IPC_LOCK -v "$PWD:/work" uapkg-musl-qualification sh tools/release/alpine/smoke.sh
       - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: candidate-node-linux-x64-musl
-          path: |
-            dist/native/node/*.tar.gz
-            dist/native/node/*.json
-          if-no-files-found: error
-          retention-days: 7
-      - name: Build and qualify SEA on musl
-        id: sea
-        continue-on-error: true
-        run: |
-          docker run --rm -v "$PWD:/work" uapkg-musl-build sh tools/release/alpine/build.sh sea
-          docker run --rm --network none --cap-add IPC_LOCK -v "$PWD:/work" uapkg-musl-build sh tools/release/alpine/smoke.sh sea
-      - name: Validate the SBOM in the Alpine SEA release archive
-        if: steps.sea.outcome == 'success'
-        id: sea-notices
-        continue-on-error: true
-        run: vp exec node tools/release/verifyReleaseNotices.ts sea dist/native/sea/*.tar.gz linux-x64-musl
-      - uses: actions/upload-artifact@v7.0.2
-        if: steps.sea-notices.outcome == 'success'
         with:
           name: candidate-sea-linux-x64-musl
           path: |
@@ -298,8 +238,8 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  select-format:
-    name: Select one qualified format for all platforms
+  collect-sea:
+    name: Collect qualified SEAs for all platforms
     needs: [native, musl]
     runs-on: ubuntu-24.04
     steps:
@@ -312,7 +252,7 @@ jobs:
       - run: vp install --frozen-lockfile
       - uses: actions/download-artifact@v8.0.2
         with:
-          pattern: candidate-*
+          pattern: candidate-sea-*
           path: dist/native/candidates
       - run: vp run release:select-native -- --input dist/native/candidates --output dist/native/selected
       - uses: actions/upload-artifact@v7.0.2

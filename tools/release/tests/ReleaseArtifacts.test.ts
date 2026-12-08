@@ -1,8 +1,8 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
-import { writeJson } from '../../../packages/uapkg/build/EnginePackage.ts';
+import { readJson, writeJson } from '../../../packages/uapkg/build/EnginePackage.ts';
 import {
   PLATFORMS,
   archiveDirectory,
@@ -14,6 +14,7 @@ import {
   safeEngineCommand,
   selectNativeCandidates,
   type ReleaseBuild,
+  type ReleaseProduct,
 } from '../ReleaseArtifacts.ts';
 import { parseOptions } from '../runRelease.ts';
 
@@ -27,19 +28,22 @@ afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-function releaseFixture(): { input: string; output: string } {
+function releaseFixture(product: ReleaseProduct = 'cli'): { input: string; output: string } {
   const root = temporary();
   const input = path.join(root, 'incoming');
   const output = path.join(root, 'complete');
   for (const platform of PLATFORMS) {
     const directory = path.join(input, platform);
     mkdirSync(directory, { recursive: true });
-    const metadata: ReleaseBuild = { schemaVersion: 1, product: 'cli', version: '2.3.4', artifacts: [] };
-    for (const kind of ['cli'] as const) {
-      const file = path.join(directory, artifactName(kind, '2.3.4', platform));
-      writeFileSync(file, `${kind}:${platform}`);
-      metadata.artifacts.push(inspectArtifact(file, platform));
-    }
+    const file = path.join(directory, artifactName(product, '2.3.4', platform));
+    writeFileSync(file, `${product}:${platform}`);
+    const metadata: ReleaseBuild = {
+      schemaVersion: 1,
+      product,
+      version: '2.3.4',
+      artifacts: [inspectArtifact(file, platform)],
+    };
+    if (product === 'cli') metadata.engineFormat = 'sea';
     writeJson(path.join(directory, `build-${platform}.json`), metadata);
   }
   return { input, output };
@@ -49,6 +53,7 @@ describe('release catalog', () => {
   it('assembles only the seven CLI artifacts', () => {
     const { input, output } = releaseFixture();
     const catalog = assembleRelease(input, output, 'cli', '2.3.4');
+    expect(catalog.engineFormat).toBe('sea');
     expect(catalog.artifacts).toHaveLength(7);
     expect(catalog.artifacts.every((artifact) => /^[a-f0-9]{64}$/.test(artifact.sha256))).toBe(true);
     expect(JSON.parse(readFileSync(path.join(output, 'build.json'), 'utf8'))).toEqual(catalog);
@@ -62,6 +67,24 @@ describe('release catalog', () => {
     rmSync(file);
     expect(() => assembleRelease(input, output, 'cli', '2.3.4')).toThrow('Missing release artifact');
     expect(() => assembleRelease(input, output, 'cli', '2.3.5')).toThrow('Release identity differs');
+  });
+
+  it.each(['node', undefined] as const)('refuses CLI assembly with engine format %s', (format) => {
+    const { input, output } = releaseFixture();
+    const metadataPath = path.join(input, 'linux-x64-musl', 'build-linux-x64-musl.json');
+    const metadata = readJson<ReleaseBuild>(metadataPath);
+    writeJson(metadataPath, { ...metadata, engineFormat: format });
+    expect(() => assembleRelease(input, output, 'cli', '2.3.4')).toThrow(
+      'Expected a SEA CLI build record for linux-x64-musl',
+    );
+    expect(existsSync(output)).toBe(false);
+  });
+
+  it('assembles launcher records without an engine format', () => {
+    const { input, output } = releaseFixture('launcher');
+    const build = assembleRelease(input, output, 'launcher', '2.3.4');
+    expect(build.artifacts).toHaveLength(PLATFORMS.length);
+    expect(build).not.toHaveProperty('engineFormat');
   });
 
   it('rejects version ranges and path-like versions before choosing artifact names', () => {
@@ -144,74 +167,65 @@ describe('native archive and descriptor', () => {
 });
 
 describe('seven-platform packaging gate', () => {
-  function candidates(): { input: string; output: string } {
-    const { input, output } = releaseFixture();
-    for (const format of ['node', 'sea'] as const) {
+  function candidates(formats: ('sea' | 'node')[] = ['sea', 'node']): { input: string; output: string } {
+    const root = temporary();
+    const input = path.join(root, 'incoming');
+    for (const format of formats) {
       for (const platform of PLATFORMS) {
         const directory = path.join(input, `candidate-${format}-${platform}`);
-        mkdirSync(directory);
+        mkdirSync(directory, { recursive: true });
+        const file = path.join(directory, artifactName('cli', '2.3.4', platform));
+        writeFileSync(file, `${format}:cli:${platform}`);
         const metadata: ReleaseBuild = {
           schemaVersion: 1,
           product: 'cli',
           version: '2.3.4',
           engineFormat: format,
-          artifacts: [],
+          artifacts: [inspectArtifact(file, platform)],
         };
-        for (const kind of ['cli'] as const) {
-          const file = path.join(directory, artifactName(kind, '2.3.4', platform));
-          writeFileSync(file, `${format}:${kind}:${platform}`);
-          metadata.artifacts.push(inspectArtifact(file, platform));
-        }
         writeJson(path.join(directory, `build-${platform}.json`), metadata);
       }
     }
-    return { input, output };
+    return { input, output: path.join(root, 'selected') };
   }
 
   it('selects SEA only when all seven native candidates qualify', () => {
-    const { input, output } = candidates();
-    expect(selectNativeCandidates(input, output, '2.3.4').selectedFormat).toBe('sea');
+    const { input, output } = candidates(['sea']);
+    const evidence = selectNativeCandidates(input, output, '2.3.4');
+    expect(evidence.selectedFormat).toBe('sea');
+    expect(evidence.sea).toEqual(PLATFORMS.map((platform) => ({ platform, qualified: true })));
+    expect(readJson(path.join(output, 'packaging-evidence.json'))).toEqual(evidence);
     expect(assembleRelease(output, output, 'cli', '2.3.4').artifacts).toHaveLength(7);
     expect(readFileSync(path.join(output, artifactName('cli', '2.3.4', 'linux-x64')), 'utf8')).toBe(
       'sea:cli:linux-x64',
     );
   });
 
-  it('uses node on every platform when one SEA candidate is missing or altered', () => {
+  it.each(['record', 'archive'])('refuses a missing SEA %s even with a full Node candidate set', (missing) => {
     const { input, output } = candidates();
-    rmSync(path.join(input, 'candidate-sea-darwin-arm64', 'build-darwin-arm64.json'));
+    const file = missing === 'record' ? 'build-linux-x64-musl.json' : artifactName('cli', '2.3.4', 'linux-x64-musl');
+    rmSync(path.join(input, 'candidate-sea-linux-x64-musl', file));
+    expect(() => selectNativeCandidates(input, output, '2.3.4')).toThrow(file);
+    expect(existsSync(output)).toBe(false);
+  });
+
+  it('refuses an altered SEA even with a full Node candidate set', () => {
+    const { input, output } = candidates();
     writeFileSync(path.join(input, 'candidate-sea-win-arm64', artifactName('cli', '2.3.4', 'win-arm64')), 'altered');
-    const evidence = selectNativeCandidates(input, output, '2.3.4');
-    expect(evidence.selectedFormat).toBe('node');
-    expect(evidence.sea.filter((candidate) => !candidate.qualified)).toHaveLength(2);
-    for (const platform of PLATFORMS)
-      expect(readFileSync(path.join(output, artifactName('cli', '2.3.4', platform)), 'utf8')).toBe(
-        `node:cli:${platform}`,
+    expect(() => selectNativeCandidates(input, output, '2.3.4')).toThrow('Changed sea/win-arm64');
+    expect(existsSync(output)).toBe(false);
+  });
+
+  it.each([{ version: '2.3.5' }, { engineFormat: 'node' }, { product: 'launcher' }])(
+    'rejects a SEA candidate with mismatched identity %j even with a full Node candidate set',
+    (change) => {
+      const { input, output } = candidates();
+      const metadataPath = path.join(input, 'candidate-sea-linux-arm64', 'build-linux-arm64.json');
+      writeJson(metadataPath, { ...readJson<ReleaseBuild>(metadataPath), ...change });
+      expect(() => selectNativeCandidates(input, output, '2.3.4')).toThrow(
+        'Candidate identity differs for sea/linux-arm64',
       );
-  });
-
-  it('falls back collectively when only the musl SEA is unavailable and refuses a missing musl Node fallback', () => {
-    const { input, output } = candidates();
-    rmSync(path.join(input, 'candidate-sea-linux-x64-musl', 'build-linux-x64-musl.json'));
-    const evidence = selectNativeCandidates(input, output, '2.3.4');
-    expect(evidence.selectedFormat).toBe('node');
-    expect(evidence.sea.filter((candidate) => !candidate.qualified).map((candidate) => candidate.platform)).toEqual([
-      'linux-x64-musl',
-    ]);
-    rmSync(path.join(input, 'candidate-node-linux-x64-musl', artifactName('cli', '2.3.4', 'linux-x64-musl')));
-    expect(() => selectNativeCandidates(input, output, '2.3.4')).toThrow();
-  });
-
-  it('rejects an altered fallback and excludes mixed-version SEA candidates', () => {
-    const { input, output } = candidates();
-    const metadataPath = path.join(input, 'candidate-sea-linux-arm64', 'build-linux-arm64.json');
-    const metadata = JSON.parse(readFileSync(metadataPath, 'utf8'));
-    metadata.version = '2.3.5';
-    writeJson(metadataPath, metadata);
-    writeFileSync(
-      path.join(input, 'candidate-node-linux-arm64', artifactName('cli', '2.3.4', 'linux-arm64')),
-      'bad fallback',
-    );
-    expect(() => selectNativeCandidates(input, output, '2.3.4')).toThrow('Changed node/linux-arm64');
-  });
+      expect(existsSync(output)).toBe(false);
+    },
+  );
 });

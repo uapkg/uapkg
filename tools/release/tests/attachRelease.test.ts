@@ -27,7 +27,16 @@ function fixture(product: ReleaseProduct = 'cli') {
     writeFileSync(file, `verified ${platform} payload`);
     return inspectArtifact(file, platform);
   });
-  writeFileSync(path.join(directory, 'build.json'), JSON.stringify({ schemaVersion: 1, product, version, artifacts }));
+  writeFileSync(
+    path.join(directory, 'build.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      product,
+      version,
+      artifacts,
+      engineFormat: product === 'cli' ? 'sea' : undefined,
+    }),
+  );
   const remote = new Map<string, Buffer>();
   const uploads: string[] = [];
   const release = () => ({

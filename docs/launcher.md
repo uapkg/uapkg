@@ -497,7 +497,6 @@ availability. The catalog publisher verifies artifacts and writes the public
 `catalog-release` branch. Registry infrastructure builds the signed releases site.
 
 Native release qualification exercises the actual packaged runtime in a terminal,
-including interactive input, Ctrl+C, and exit-status preservation. The release
-pipeline uses the private Node runtime unless the SEA candidate passes the
-required qualification across supported targets. Runtime selection is made at
-publication; the installed launcher never falls back to npm or another format.
+including interactive input, Ctrl+C, and exit-status preservation. Every supported
+platform must build and run the Node single executable (SEA) before the native
+CLI release can be published. A failure on any platform blocks the release.

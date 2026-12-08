@@ -84,7 +84,7 @@ export function installRuntimeDependencies(directory: string, npmVersion = BUILD
   }
 }
 
-export async function buildNativeArtifacts(output: string, format: 'node' | 'sea' = 'node'): Promise<ReleaseBuild> {
+export async function buildNativeArtifacts(output: string, format: 'node' | 'sea' = 'sea'): Promise<ReleaseBuild> {
   if (process.versions.node !== BUILD_NODE_VERSION) {
     throw new Error(`Release builds require Node ${BUILD_NODE_VERSION}; activate the verified official runtime.`);
   }

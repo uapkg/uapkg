@@ -16,7 +16,7 @@ export const CLI_ROOT = path.resolve(import.meta.dirname, '..');
 export const WORKSPACE_ROOT = path.resolve(CLI_ROOT, '../..');
 export const RUNTIME_TEMPLATE_ROOT = path.join(CLI_ROOT, 'build/runtime');
 export const NPM_PACKAGE_ROOT = path.join(CLI_ROOT, 'package');
-export const BUILD_NODE_VERSION = '26.13.1';
+export const BUILD_NODE_VERSION = '26.14.0';
 export const BUILD_NPM_VERSION = '12.2.2';
 
 interface PackageManifest {

@@ -213,7 +213,7 @@ patch as an ordinary file and test it in a sample project.
 
 Node.js and pnpm do not need separate global installations. During the initial
 `vp install --frozen-lockfile`, global `vp` reads `.node-version` and
-`packageManager`, provisions Node.js 26.13.1 and pnpm 11.22.0, and performs the
+`packageManager`, provisions Node.js 26.14.0 and pnpm 11.22.0, and performs the
 install. After that, `vp` automatically uses the repository's local Vite+
 toolchain.
 
