@@ -18,7 +18,7 @@ overrides:
   vitest: 4.1.10
 
 patchedDependencies:
-  '@changesets/changelog-github@0.6.0': b9259fe62899e1516f61f9792fa953fe7be8e9880bde3eef0ff08c16ba82dd5c
+  '@changesets/changelog-github@0.6.0': ed68434aa82195c12ad1accc159c653523a5f1eeb16b1072190fcefb33840ce4
 
 importers:
 
@@ -30,7 +30,7 @@ importers:
     devDependencies:
       '@changesets/changelog-github':
         specifier: 0.6.0
-        version: 0.6.0(patch_hash=b9259fe62899e1516f61f9792fa953fe7be8e9880bde3eef0ff08c16ba82dd5c)
+        version: 0.6.0(patch_hash=ed68434aa82195c12ad1accc159c653523a5f1eeb16b1072190fcefb33840ce4)
       '@changesets/cli':
         specifier: 2.30.0
         version: 2.30.0(@types/node@26.2.0)
@@ -3148,7 +3148,7 @@ snapshots:
     dependencies:
       '@changesets/types': 6.1.0
 
-  '@changesets/changelog-github@0.6.0(patch_hash=b9259fe62899e1516f61f9792fa953fe7be8e9880bde3eef0ff08c16ba82dd5c)':
+  '@changesets/changelog-github@0.6.0(patch_hash=ed68434aa82195c12ad1accc159c653523a5f1eeb16b1072190fcefb33840ce4)':
     dependencies:
       '@changesets/get-github-info': 0.8.0
       '@changesets/types': 6.1.0

@@ -29,8 +29,9 @@ export function readReleaseNotes(
     }
     if (found) body.push(line);
   }
+  if (!found) throw new Error(`No release notes for ${product} ${version} in ${changelog}.`);
   const first = body.findIndex((line) => line.trim());
-  if (first === -1) throw new Error(`No release notes for ${product} ${version} in ${changelog}.`);
+  if (first === -1) return '';
   while (!body.at(-1)!.trim()) body.pop();
   return body.slice(first).join('\n');
 }

@@ -1,8 +1,27 @@
 diff --git a/dist/changesets-changelog-github.cjs.js b/dist/changesets-changelog-github.cjs.js
-index 31492b8766a104c2b011c8a3cbec91072b2c7328..af649c057ef5b17cb7a991897ff81ee597fecd2e 100644
+index 31492b8766a104c2b011c8a3cbec91072b2c7328..766cf06cbfa6a7d8f9ea649c2a6ee2a186335183 100644
 --- a/dist/changesets-changelog-github.cjs.js
 +++ b/dist/changesets-changelog-github.cjs.js
-@@ -145,8 +145,9 @@ const changelogFunctions = {
+@@ -76,7 +76,8 @@ const changelogFunctions = {
+     if (!options.repo) {
+       throw new Error('Please provide a repo to this changelog generator like this:\n"changelog": ["@changesets/changelog-github", { "repo": "org/repo" }]');
+     }
+-    if (dependenciesUpdated.length === 0) return "";
++    const listedDependencies = dependenciesUpdated.filter(dependency => !dependency.name.startsWith("@uapkg/"));
++    if (listedDependencies.length === 0) return "";
+     const changesetLink = `- Updated dependencies [${(await Promise.all(changesets.map(async cs => {
+       if (cs.commit) {
+         let {
+@@ -88,7 +89,7 @@ const changelogFunctions = {
+         return links.commit;
+       }
+     }))).filter(_ => _).join(", ")}]:`;
+-    const updatedDepenenciesList = dependenciesUpdated.map(dependency => `  - ${dependency.name}@${dependency.newVersion}`);
++    const updatedDepenenciesList = listedDependencies.map(dependency => `  - ${dependency.name}@${dependency.newVersion}`);
+     return [changesetLink, ...updatedDepenenciesList].join("\n");
+   },
+   getReleaseLine: async (changeset, type, options) => {
+@@ -145,8 +146,9 @@ const changelogFunctions = {
          user: null
        };
      })();
@@ -15,10 +34,29 @@ index 31492b8766a104c2b011c8a3cbec91072b2c7328..af649c057ef5b17cb7a991897ff81ee5
        serverUrl: GITHUB_SERVER_URL,
        repo: options.repo
 diff --git a/dist/changesets-changelog-github.esm.js b/dist/changesets-changelog-github.esm.js
-index b43c4b4617bcdc94d1d9ec7cc75e1a92c776808a..9cafa5655f0ef367bd0a909eba07644001521555 100644
+index b43c4b4617bcdc94d1d9ec7cc75e1a92c776808a..7db74e5ca9af808286330feffa5f602e908ac437 100644
 --- a/dist/changesets-changelog-github.esm.js
 +++ b/dist/changesets-changelog-github.esm.js
-@@ -141,8 +141,9 @@ const changelogFunctions = {
+@@ -72,7 +72,8 @@ const changelogFunctions = {
+     if (!options.repo) {
+       throw new Error('Please provide a repo to this changelog generator like this:\n"changelog": ["@changesets/changelog-github", { "repo": "org/repo" }]');
+     }
+-    if (dependenciesUpdated.length === 0) return "";
++    const listedDependencies = dependenciesUpdated.filter(dependency => !dependency.name.startsWith("@uapkg/"));
++    if (listedDependencies.length === 0) return "";
+     const changesetLink = `- Updated dependencies [${(await Promise.all(changesets.map(async cs => {
+       if (cs.commit) {
+         let {
+@@ -84,7 +85,7 @@ const changelogFunctions = {
+         return links.commit;
+       }
+     }))).filter(_ => _).join(", ")}]:`;
+-    const updatedDepenenciesList = dependenciesUpdated.map(dependency => `  - ${dependency.name}@${dependency.newVersion}`);
++    const updatedDepenenciesList = listedDependencies.map(dependency => `  - ${dependency.name}@${dependency.newVersion}`);
+     return [changesetLink, ...updatedDepenenciesList].join("\n");
+   },
+   getReleaseLine: async (changeset, type, options) => {
+@@ -141,8 +142,9 @@ const changelogFunctions = {
          user: null
        };
      })();
@@ -31,10 +69,31 @@ index b43c4b4617bcdc94d1d9ec7cc75e1a92c776808a..9cafa5655f0ef367bd0a909eba076440
        serverUrl: GITHUB_SERVER_URL,
        repo: options.repo
 diff --git a/src/index.ts b/src/index.ts
-index 3785257fcfc6d95f2a66d7b9e9a0d6bc6cf78a6f..b5b3b7d895ec588e0edbe703ffb804b7db39ffe8 100644
+index 3785257fcfc6d95f2a66d7b9e9a0d6bc6cf78a6f..00f53b84576631b15600a5f5515a114db75a3213 100644
 --- a/src/index.ts
 +++ b/src/index.ts
-@@ -122,18 +122,19 @@ const changelogFunctions: ChangelogFunctions = {
+@@ -35,7 +35,10 @@ const changelogFunctions: ChangelogFunctions = {
+         'Please provide a repo to this changelog generator like this:\n"changelog": ["@changesets/changelog-github", { "repo": "org/repo" }]'
+       );
+     }
+-    if (dependenciesUpdated.length === 0) return "";
++    const listedDependencies = dependenciesUpdated.filter(
++      (dependency) => !dependency.name.startsWith("@uapkg/")
++    );
++    if (listedDependencies.length === 0) return "";
+ 
+     const changesetLink = `- Updated dependencies [${(
+       await Promise.all(
+@@ -53,7 +56,7 @@ const changelogFunctions: ChangelogFunctions = {
+       .filter((_) => _)
+       .join(", ")}]:`;
+ 
+-    const updatedDepenenciesList = dependenciesUpdated.map(
++    const updatedDepenenciesList = listedDependencies.map(
+       (dependency) => `  - ${dependency.name}@${dependency.newVersion}`
+     );
+ 
+@@ -122,18 +125,19 @@ const changelogFunctions: ChangelogFunctions = {
      })();
  
      const users = usersFromSummary.length

@@ -107,17 +107,31 @@ describe('immutable independent release attachment', () => {
     writeFileSync(path.join(directory, 'CHANGELOG.md'), ['## 1.0.0', '', ...body, '', ''].join('\r\n'));
     expect(readReleaseNotes('launcher', '1.0.0', root)).toBe(body.join('\n'));
   });
-  it.each(['1.0.0', '1.0.1'])('reports missing or empty notes for %s before creating a release', (version) => {
+  it('requires an exact version heading and publishes an empty body when that version has no visible notes', () => {
     const root = temporary();
     const directory = path.join(root, 'packages/uapkg');
     mkdirSync(directory, { recursive: true });
-    writeFileSync(path.join(directory, 'CHANGELOG.md'), '## 1.0.10\n\n- Another version\n\n## 1.0.1\n\n');
-    const execute = vi.fn(() => ({ status: 0, stdout: '', stderr: '' }));
+    writeFileSync(
+      path.join(directory, 'CHANGELOG.md'),
+      '## 1.0.10\n\n- Another version\n\n## 1.0.1\n\n## 0.9.0\n\n- Older notes\n',
+    );
+    const tag = releaseTag('cli', '1.0.1');
+    const execute = vi.fn(() => ({
+      status: 0,
+      stdout: JSON.stringify({ tag_name: tag, draft: false, published_at: '2026-11-01T12:34:56Z', assets: [] }),
+      stderr: '',
+    }));
     const adapter = createAttachmentAdapter('uapkg/uapkg', 'public-key', 'a'.repeat(40), execute, root);
-    expect(() => adapter.createRelease('cli', version)).toThrow(
-      `No release notes for cli ${version} in ${path.join(directory, 'CHANGELOG.md')}`,
+    expect(() => adapter.createRelease('cli', '1.0.0')).toThrow(
+      `No release notes for cli 1.0.0 in ${path.join(directory, 'CHANGELOG.md')}`,
     );
     expect(execute).not.toHaveBeenCalled();
+    adapter.createRelease('cli', '1.0.1');
+    expect(execute).toHaveBeenCalledWith(
+      'gh',
+      expect.arrayContaining(['release', 'create', tag, '--notes-file', '-']),
+      '',
+    );
   });
   it.each(['cli', 'launcher'] as const)('publishes %s without npm and retries without replacements', (product) => {
     const test = fixture(product);

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { ProcessRunner } from '../../dev-build/ProcessRunner.ts';
 import { syncLauncherVersion } from '../../launcher/LauncherVersion.ts';
+import { readReleaseNotes } from '../ReleaseNotes.ts';
 import { versionPackages } from '../versionPackages.ts';
 
 vi.mock('../../launcher/LauncherVersion.ts', () => ({ syncLauncherVersion: vi.fn() }));
@@ -58,8 +59,8 @@ function fixture(releases: Record<string, 'patch' | 'minor'>): string {
   >;
   writeJson(path.join(root, '.changeset/config.json'), {
     ...config,
-    // Use Changesets' local changelog renderer so tests never require GitHub credentials.
-    changelog: [require.resolve('@changesets/cli/changelog'), {}],
+    // Resolve the installed formatter from this workspace. The fixture has no commits to look up.
+    changelog: [require.resolve('@changesets/changelog-github'), { repo: 'uapkg/uapkg' }],
   });
   writeJson(path.join(root, 'launcher/package.json'), { name: 'uapkg-launcher', version: '0.3.3', private: true });
   writeJson(path.join(root, 'packages/cli/package.json'), { name: '@uapkg/cli', version: '1.7.0' });
@@ -79,6 +80,30 @@ function version(root: string, directory: string): string {
 }
 
 describe('launcher Changesets integration', () => {
+  it('lists only dependencies outside @uapkg/ and omits an all-internal update', () => {
+    const root = fixture({ '@uapkg/config': 'patch', '@uapkg-tools/helper': 'patch', 'uapkg-launcher': 'patch' });
+    writeJson(path.join(root, 'packages/helper/package.json'), { name: '@uapkg-tools/helper', version: '1.0.0' });
+    writeJson(path.join(root, 'packages/cli/package.json'), {
+      name: '@uapkg/cli',
+      version: '1.7.0',
+      dependencies: { '@uapkg/config': 'workspace:*' },
+    });
+    writeJson(path.join(root, 'launcher/package.json'), {
+      name: 'uapkg-launcher',
+      version: '0.3.3',
+      private: true,
+      dependencies: { '@uapkg/config': 'workspace:*', '@uapkg-tools/helper': 'workspace:*' },
+    });
+
+    versionPackages(root);
+
+    const launcherNotes = readReleaseNotes('launcher', '0.3.4', root);
+    expect(launcherNotes).toContain('Update configuration.');
+    expect(launcherNotes).toContain('Updated dependencies []:\n  - @uapkg-tools/helper@1.0.1');
+    expect(launcherNotes).not.toContain('@uapkg/config');
+    expect(readFileSync(path.join(root, 'packages/cli/CHANGELOG.md'), 'utf8').trim()).toBe('# @uapkg/cli\n\n## 1.7.1');
+  });
+
   it('versions the private launcher target and writes its changelog independently of the CLI family', () => {
     const root = fixture({ 'uapkg-launcher': 'patch' });
 
