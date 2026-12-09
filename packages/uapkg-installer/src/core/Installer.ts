@@ -1,9 +1,9 @@
 import { resolve, sep } from 'node:path';
-import { lstat, readdir, stat, unlink } from 'node:fs/promises';
+import { cp, lstat, readdir, rm, stat, unlink } from 'node:fs/promises';
 import { projectStateDirectory } from '@uapkg/common';
 import { PackageNameSchema } from '@uapkg/common-schema';
 import { assertPatchOutsidePluginDirectories, patchBase, readProjectPatch } from '@uapkg/package-manifest';
-import { applyPluginPatch } from '#installer/patch/ApplyPluginPatch.ts';
+import { applyPluginPatch, PatchConflictError } from '#installer/patch/ApplyPluginPatch.ts';
 import type { ConfigInstance } from '@uapkg/config';
 import { type Diagnostic, DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
 import type { LockDependency, LockedPatch, Lockfile } from '@uapkg/package-manifest-schema';
@@ -413,7 +413,13 @@ export class Installer {
     return verified.ok ? this.claimsVerifier.verify(input) : verified;
   }
 
-  private async patchStagedPlugin(workspace: string, root: string, release: VerifiedRelease, entry: LockDependency) {
+  private async patchStagedPlugin(
+    workspace: string,
+    root: string,
+    release: VerifiedRelease,
+    entry: LockDependency,
+    checkRemainingEntriesOnConflict = false,
+  ) {
     const locked = entry.patch;
     if (!locked) return;
     const saved = await readProjectPatch(workspace, locked.path);
@@ -427,7 +433,12 @@ export class Installer {
       throw new Error(
         `Patch "${locked.path}" changed while preparing ${release.packageName}. Run "uapkg install" to verify the current file and update uapkg.lock.`,
       );
-    await applyPluginPatch(root, saved.text, patchBase(release.packageName, entry, release.registryId));
+    await applyPluginPatch(
+      root,
+      saved.text,
+      patchBase(release.packageName, entry, release.registryId),
+      checkRemainingEntriesOnConflict,
+    );
   }
 
   getStatusStream(): AsyncIterable<DownloadStatusSnapshot> {
@@ -545,9 +556,13 @@ export class Installer {
     // Receipts can retain a former custom destination absent from both the manifest and lockfile.
     const pluginDirectories = plan.actions.map((action) => action.path);
     try {
+      const paths = new Set<string>(
+        options.manifest?.kind === 'project' ? Object.values(options.manifest.patchedDependencies ?? {}) : [],
+      );
       for (const { patch } of Object.values(lockfile.packages)) {
-        if (patch) assertPatchOutsidePluginDirectories(options.manifestRoot, patch.path, pluginDirectories);
+        if (patch) paths.add(patch.path);
       }
+      for (const path of paths) assertPatchOutsidePluginDirectories(options.manifestRoot, path, pluginDirectories);
     } catch (error) {
       bag.addError('PROJECT_PATCH_INVALID', error instanceof Error ? error.message : String(error), {
         workspace: options.manifestRoot,
@@ -611,6 +626,7 @@ export class Installer {
     const seeds = new Set(options.rootDependencies ?? Object.keys(lockfile.packages));
 
     const verified = new Set<string>();
+    const ignoredPatchFailures: string[] = [];
     const preservedPaths: string[] = [];
 
     const pending = new Map<string, InstallAction>();
@@ -685,9 +701,15 @@ export class Installer {
                 releases.get(action.packageName)!,
                 lockfile.packages[action.packageName],
                 seeds.has(action.packageName) ? 'direct' : 'transitive',
+                options,
               ),
             );
             if (result.ok) {
+              releases.set(action.packageName, result.value);
+              if (lockfile.packages[action.packageName].patch && !result.value.patch) {
+                ignoredPatchFailures.push(action.packageName);
+              }
+              bag.mergeArray(result.diagnostics);
               verified.add(action.packageName);
               outcomes.set(action.packageName, 'installed');
             } else {
@@ -733,7 +755,10 @@ export class Installer {
         cleanupAllowed = false;
       }
     }
-    const report = this.buildReport(plan, outcomes, edges, verified, releases);
+    const report = {
+      ...this.buildReport(plan, outcomes, edges, verified, releases),
+      ...(ignoredPatchFailures.length ? { ignoredPatchFailures: ignoredPatchFailures.sort() } : {}),
+    };
     const linkedPlugins = [];
     for (const [name, state] of diskResult.value) {
       if (state.checkout && verified.has(name)) {
@@ -919,7 +944,8 @@ export class Installer {
     release: VerifiedRelease,
     locked: LockDependency,
     dependencyType: 'direct' | 'transitive',
-  ): Promise<Result<void>> {
+    patchOptions: Pick<InstallerOptions, 'ignorePatchFailures' | 'suggestIgnorePatchFailures'>,
+  ): Promise<Result<VerifiedRelease>> {
     const { slots, stream } = runtime;
 
     const slotId =
@@ -939,30 +965,77 @@ export class Installer {
       slots.release(slotId);
     };
 
+    let activated = release;
+    const diagnostics = new DiagnosticBag();
+    const { ignorePatchFailures, suggestIgnorePatchFailures } = patchOptions;
+    const prepare = async (root: string) => {
+      try {
+        await this.patchStagedPlugin(
+          manifestRoot,
+          root,
+          release,
+          locked,
+          ignorePatchFailures || suggestIgnorePatchFailures,
+        );
+      } catch (error) {
+        if (!(error instanceof PatchConflictError) || !locked.patch) throw error;
+        const selector = `${release.packageName}@${locked.git?.commit ?? release.version}`;
+        const data = { packageName: release.packageName, selector, path: locked.patch.path, reason: error.message };
+        if (!ignorePatchFailures) {
+          if (!suggestIgnorePatchFailures) throw error;
+          diagnostics.addError(
+            'PROJECT_PATCH_APPLY_CONFLICT',
+            `Cannot apply patch "${locked.patch.path}" to ${selector}. ${error.message}`,
+            data,
+            'To use the verified upstream package without this patch for this run, rerun this command with --ignore-patch-failures.',
+          );
+          return diagnostics.toFailure();
+        }
+        // Earlier entries in the patch may already have changed this private staging tree.
+        await this.releases.withSnapshot(release, async (pristine) => {
+          await rm(root, { recursive: true });
+          await cp(pristine, root, { recursive: true });
+        });
+        activated = { ...release, patch: undefined };
+        activated = (await this.releases.retained(manifestRoot, activated)) ?? activated;
+        diagnostics.addWarning(
+          'PROJECT_PATCH_APPLY_SKIPPED',
+          `Installed ${selector} without patch "${locked.patch.path}". ${error.message}`,
+          data,
+        );
+      }
+      await this.checkDescriptor(runtime, action.packageName, root);
+      return ok(undefined);
+    };
     let downloadedPath: string | undefined;
     try {
       if (action.git) {
-        await this.releases.withSnapshot(release, async (root) => {
-          await this.patchStagedPlugin(manifestRoot, root, release, locked);
-          await this.checkDescriptor(runtime, action.packageName, root);
+        const installed = await this.releases.withSnapshot(release, async (root) => {
+          const prepared = await prepare(root);
+          if (!prepared.ok) return prepared;
           const target = await workspaceInstallPath(manifestRoot, action.path);
           const old = await this.releases.ownedFiles(manifestRoot, action.packageName, action.path);
           await changePluginTree(
             target,
             old,
             root,
-            (files) => this.releases.record(manifestRoot, release, files),
+            (files) => this.releases.record(manifestRoot, activated, files),
             undefined,
             {
               workspace: manifestRoot,
               packageName: action.packageName,
             },
           );
+          return ok(activated, diagnostics.all());
         });
+        if (!installed.ok) {
+          failSlot();
+          return installed;
+        }
         slots.update(slotId, { state: 'done' });
         stream.publish();
         slots.release(slotId);
-        return ok(undefined);
+        return installed;
       }
       if (
         !action.downloadUrl ||
@@ -1035,11 +1108,8 @@ export class Installer {
         manifestRoot,
         action.path,
         owned,
-        async (root) => {
-          await this.patchStagedPlugin(manifestRoot, root, release, locked);
-          await this.checkDescriptor(runtime, action.packageName, root);
-        },
-        (files) => this.releases.record(manifestRoot, release, files),
+        prepare,
+        (files) => this.releases.record(manifestRoot, activated, files),
       );
       if (!ex.ok) {
         failSlot();
@@ -1057,7 +1127,7 @@ export class Installer {
       slots.update(slotId, { state: 'done' });
       stream.publish();
       slots.release(slotId);
-      return ok(undefined);
+      return ok(activated, diagnostics.all());
     } catch (err) {
       failSlot();
       // Fail closed: an unexpected error is a failure, never silent success.

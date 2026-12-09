@@ -12,6 +12,7 @@ import { InstallCommand } from '../../src/commands/InstallCommand.ts';
 import { UpdateCommand } from '../../src/commands/UpdateCommand.ts';
 import { RemoveCommand } from '../../src/commands/RemoveCommand.ts';
 import { fixtureCli, patchedPluginRoundTrip, replacementPluginSwitches } from './fixtures/patchedPluginWorkflow.ts';
+import { verifyPatchInstallOptions } from './fixtures/patchInstallOptions.ts';
 
 describe('Git install and local project state', () => {
   let root: string, repo: string, project: string, url: string, server: ChildProcess;
@@ -105,6 +106,10 @@ describe('Git install and local project state', () => {
   it('restores a patched plain Git plugin after switching between plugin folders', async () => {
     const { game, checkout } = await createGitProject('patched-game', 'Plugins/Mesh');
     await patchedPluginRoundTrip(game, checkout);
+  }, 120000);
+  it('skips unused or conflicting Git patches only for the requested install', async () => {
+    const { game } = await createGitProject('patch-options-game', 'Plugins/Mesh');
+    await verifyPatchInstallOptions(game);
   }, 120000);
   it('discards matching Git plugin copies and keeps different plugins on forced link and unlink', async () => {
     const { game, checkout } = await createGitProject('manifest-game', 'Plugins/PackagedMesh');

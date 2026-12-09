@@ -8,10 +8,14 @@ import { DependencySchema, type Dependency } from '@uapkg/package-manifest-schem
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 import type { Command } from '#cli/commands/Command.ts';
 import { InstallCommand } from '#cli/commands/InstallCommand.ts';
-import { findDeclaredDependency, releaseAgeOverrideCommand } from '#cli/commands/PackageOperation.ts';
+import {
+  findDeclaredDependency,
+  releaseAgeOverrideCommand,
+  type PatchPolicyOptions,
+} from '#cli/commands/PackageOperation.ts';
 import { resolvePackageRegistry } from '#cli/commands/resolvePackageRegistry.ts';
 
-export interface AddCommandOptions {
+export interface AddCommandOptions extends PatchPolicyOptions {
   readonly ignoreScripts?: boolean;
   branch?: string;
   commit?: string;
@@ -134,6 +138,8 @@ export class AddCommand implements Command {
 
     const install = new InstallCommand(this.root, {
       ignoreScripts: this.options.ignoreScripts,
+      ignorePatchFailures: this.options.ignorePatchFailures,
+      allowUnusedPatches: this.options.allowUnusedPatches,
       force: this.options.force,
       frozen: false,
       dryRun: this.options.dryRun,
@@ -150,15 +156,19 @@ export class AddCommand implements Command {
         newRoots: newRoot ? [name] : [],
         requiredVersions: requiredVersion === undefined ? undefined : { [name]: requiredVersion },
         nowMs,
-        overrideCommand: releaseAgeOverrideCommand('add', [
-          this.options.spec,
-          ...(this.options.dev ? ['--dev'] : []),
-          ...(this.options.pin ? ['--pin'] : []),
-          ...(this.options.registry ? ['--registry', this.options.registry] : []),
-          ...(this.options.force ? ['--force'] : []),
-          ...(this.options.dryRun ? ['--dry-run'] : []),
-          ...(this.options.outputFormat === 'json' ? ['--json'] : []),
-        ]),
+        overrideCommand: releaseAgeOverrideCommand(
+          'add',
+          [
+            this.options.spec,
+            ...(this.options.dev ? ['--dev'] : []),
+            ...(this.options.pin ? ['--pin'] : []),
+            ...(this.options.registry ? ['--registry', this.options.registry] : []),
+            ...(this.options.force ? ['--force'] : []),
+            ...(this.options.dryRun ? ['--dry-run'] : []),
+            ...(this.options.outputFormat === 'json' ? ['--json'] : []),
+          ],
+          this.options,
+        ),
       },
     });
     return install.execute();

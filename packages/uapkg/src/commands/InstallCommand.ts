@@ -5,9 +5,13 @@ import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 import { InstallProgressReporter } from '#cli/reporting/InstallProgressReporter.ts';
 import type { Command } from '#cli/commands/Command.ts';
 import type { RetryTarget } from '@uapkg/lifecycle';
-import { releaseAgeOverrideCommand, type PackageOperationName } from '#cli/commands/PackageOperation.ts';
+import {
+  releaseAgeOverrideCommand,
+  type PackageOperationName,
+  type PatchPolicyOptions,
+} from '#cli/commands/PackageOperation.ts';
 
-export interface InstallCommandOptions {
+export interface InstallCommandOptions extends PatchPolicyOptions {
   readonly ignoreScripts?: boolean;
   readonly force: boolean;
   readonly frozen: boolean;
@@ -33,18 +37,24 @@ export class InstallCommand implements Command {
     const commandDiagnostics: Diagnostic[] = [...(this.options.diagnostics ?? [])];
     const overrideCommand =
       this.options.resolution?.overrideCommand ??
-      releaseAgeOverrideCommand(this.commandName, [
-        ...(force ? ['--force'] : []),
-        ...(this.options.frozen ? ['--frozen'] : []),
-        ...(this.options.dryRun ? ['--dry-run'] : []),
-        ...(this.options.outputFormat === 'json' ? ['--json'] : []),
-      ]);
+      releaseAgeOverrideCommand(
+        this.commandName,
+        [
+          ...(force ? ['--force'] : []),
+          ...(this.options.frozen ? ['--frozen'] : []),
+          ...(this.options.dryRun ? ['--dry-run'] : []),
+          ...(this.options.outputFormat === 'json' ? ['--json'] : []),
+        ],
+        this.options,
+      );
     const resolvePackages = () =>
       pm.installWithReport({
         ...this.options.resolution,
         preview: this.options.dryRun,
         deferGitWrites: true,
         frozen: this.options.frozen,
+        allowUnusedPatches: this.options.allowUnusedPatches,
+        ignorePatchFailures: this.options.ignorePatchFailures,
         ignoreReleaseAge: this.options.ignoreReleaseAge === true,
         nowMs: this.options.resolution?.nowMs ?? Date.now(),
         overrideCommand,
@@ -71,6 +81,8 @@ export class InstallCommand implements Command {
       manifest,
       manifestRoot: this.root.cwd,
       force,
+      ignorePatchFailures: this.options.ignorePatchFailures,
+      suggestIgnorePatchFailures: !this.options.frozen,
       dryRun: this.options.dryRun,
       rootDependencies,
     });
@@ -85,8 +97,9 @@ export class InstallCommand implements Command {
     const hasBranchFailures = report.failed.length > 0 || report.skipped.length > 0;
 
     if (!this.options.dryRun && !hasBranchFailures && installResult.value.commitFiles) {
-      const committed = await installResult.value.commitFiles();
-      if (!committed.ok) return this.fail([...commandDiagnostics, ...committed.diagnostics]);
+      const committed = await installResult.value.commitFiles(report.ignoredPatchFailures);
+      if (!committed.ok)
+        return this.fail([...commandDiagnostics, ...executeResult.diagnostics, ...committed.diagnostics]);
     }
     const revisions = plan.actions.flatMap((action) =>
       action.git &&
@@ -127,6 +140,7 @@ export class InstallCommand implements Command {
           installed: report.installed,
           ...(report.preservedPaths?.length ? { preservedPaths: report.preservedPaths } : {}),
           ...(suspendedPatches.length ? { suspendedPatches } : {}),
+          ...(report.ignoredPatchFailures?.length ? { ignoredPatchFailures: report.ignoredPatchFailures } : {}),
           ...(revisions.length ? { revisions } : {}),
           failed: report.failed,
           skipped: report.skipped,

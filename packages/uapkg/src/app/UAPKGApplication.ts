@@ -173,6 +173,8 @@ export class UAPKGApplication {
         return new InstallCommand(root, {
           force: commandLine.force,
           frozen: commandLine.frozen,
+          ignorePatchFailures: commandLine.ignorePatchFailures,
+          allowUnusedPatches: commandLine.allowUnusedPatches,
           dryRun: commandLine.dryRun,
           ignoreReleaseAge: commandLine.ignoreReleaseAge,
           ignoreScripts: commandLine.ignoreScripts,
@@ -189,6 +191,8 @@ export class UAPKGApplication {
           pin: commandLine.pin,
           dev: commandLine.dev,
           registry: commandLine.registry,
+          ignorePatchFailures: commandLine.ignorePatchFailures,
+          allowUnusedPatches: commandLine.allowUnusedPatches,
           force: commandLine.force,
           dryRun: commandLine.dryRun,
           ignoreReleaseAge: commandLine.ignoreReleaseAge,
@@ -202,6 +206,8 @@ export class UAPKGApplication {
           force: commandLine.force,
           dryRun: commandLine.dryRun,
           recursive: commandLine.recursive,
+          ignorePatchFailures: commandLine.ignorePatchFailures,
+          allowUnusedPatches: commandLine.allowUnusedPatches,
           ignoreReleaseAge: commandLine.ignoreReleaseAge,
           ignoreScripts: commandLine.ignoreScripts,
           outputFormat: commandLine.outputFormat,
@@ -210,6 +216,8 @@ export class UAPKGApplication {
       case 'remove':
         return new RemoveCommand(root, {
           packageName: commandLine.packageName,
+          ignorePatchFailures: commandLine.ignorePatchFailures,
+          allowUnusedPatches: commandLine.allowUnusedPatches,
           ignoreReleaseAge: commandLine.ignoreReleaseAge,
           ignoreScripts: commandLine.ignoreScripts,
           outputFormat: commandLine.outputFormat,

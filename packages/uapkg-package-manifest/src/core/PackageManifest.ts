@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { DEFAULT_PACKAGE_MINIMUM_RELEASE_AGE } from '@uapkg/common';
 import { type PackageName, PackageNameSchema, VersionRangeSchema } from '@uapkg/common-schema';
 import type { ConfigInstance } from '@uapkg/config';
@@ -27,7 +28,7 @@ import { ManifestReader } from '#package-manifest/io/ManifestReader.ts';
 import { ManifestWriter } from '#package-manifest/io/ManifestWriter.ts';
 import { ManifestInstallWriter, recoverManifestTransactions } from '#package-manifest/io/ManifestInstallWriter.ts';
 import { LockfileSync } from '#package-manifest/resolver/LockfileSync.ts';
-import { resolveProjectPatchLock } from '#package-manifest/patch/ProjectPatchLock.ts';
+import { omitFailedPatchPins, resolveProjectPatchLock } from '#package-manifest/patch/ProjectPatchLock.ts';
 import { Resolver } from '#package-manifest/resolver/Resolver.ts';
 import { type AddDependencyOptions, DependencyMutator } from '#package-manifest/core/DependencyMutator.ts';
 import { type LockfileDiff, LockfileDiffer } from '#package-manifest/core/LockfileDiffer.ts';
@@ -51,6 +52,10 @@ interface PluginResolution {
     previous: LockDependency,
     resolved: LockDependency,
   ) => Promise<'previous' | 'resolved'>;
+}
+
+function hasPackageChanges(diff: LockfileDiff): boolean {
+  return diff.added.length > 0 || diff.updated.length > 0 || diff.removed.length > 0;
 }
 
 /**
@@ -163,13 +168,24 @@ export class PackageManifest {
     return this.resolver.resolve(manifest.value, this.resolutionOptions(manifest.value, options));
   }
 
-  async install(options: ResolverOptions = {}): Promise<Result<Lockfile>> {
+  async install(
+    options: ResolverOptions & Pick<ManifestInstallOptions, 'allowUnusedPatches'> = {},
+  ): Promise<Result<Lockfile>> {
     const result = await this.installWithReport(options);
     return result.ok ? ok(result.value.lockfile, result.diagnostics) : result;
   }
 
   /** Select package versions using the requested manifest and the existing lockfile before saving any changes. */
   async installWithReport(options: ManifestInstallOptions = {}): Promise<Result<ManifestInstallReport>> {
+    if (options.frozen && (options.allowUnusedPatches || options.ignorePatchFailures)) {
+      const bag = new DiagnosticBag();
+      bag.addError(
+        'PROJECT_PATCH_FLAGS_FROZEN',
+        'Frozen installs require every declared patch to match and apply. Remove --allow-unused-patches and --ignore-patch-failures when using --frozen.',
+        {},
+      );
+      return bag.toFailure();
+    }
     const recovery = await this.recoverBeforeMutation(options.preview);
     if (!recovery.ok) return recovery;
     return this.planInstall(options);
@@ -247,18 +263,37 @@ export class PackageManifest {
       });
     }
 
-    const previous =
-      options.previousLockfile !== undefined ? ok(options.previousLockfile) : await this.readLockfileOptional();
-    bag.mergeArray(previous.diagnostics);
-    if (!previous.ok) return bag.toFailure();
+    const relaxedPatches = options.allowUnusedPatches || options.ignorePatchFailures;
+    const lockSnapshot =
+      options.previousLockfile !== undefined && !relaxedPatches
+        ? ok({ lockfile: options.previousLockfile, contents: undefined })
+        : await this.lockReader.readSnapshot(this.manifestRoot);
+    bag.mergeArray(lockSnapshot.diagnostics);
+    if (!lockSnapshot.ok) return bag.toFailure();
+    const previous = lockSnapshot.value.lockfile;
+    if (
+      relaxedPatches &&
+      options.previousLockfile !== undefined &&
+      (options.previousLockfile?.lockfileVersion !== previous?.lockfileVersion ||
+        !isDeepStrictEqual(options.previousLockfile?.lifecycleRuntimes, previous?.lifecycleRuntimes) ||
+        (previous && hasPackageChanges(this.differ.diff(options.previousLockfile, previous))))
+    ) {
+      bag.add(
+        createManifestWriteErrorDiagnostic(
+          this.manifestRoot,
+          'The lockfile changed before installation. Retry the command.',
+        ),
+      );
+      return bag.toFailure();
+    }
 
-    const graph = await this.resolver.resolve(manifest, { ...policy, previousLockfile: previous.value });
+    const graph = await this.resolver.resolve(manifest, { ...policy, previousLockfile: previous });
     bag.mergeArray(graph.diagnostics);
     if (!graph.ok) return bag.toFailure();
 
-    const upstream = this.lockSync.buildLockfile(graph.value, previous.value);
+    const upstream = this.lockSync.buildLockfile(graph.value, previous);
     const selected = operation && upstream.packages[operation.name];
-    const old = operation && previous.value?.packages[operation.name];
+    const old = operation && previous?.packages[operation.name];
     let acceptedRegistryChange = false;
     if (
       operation?.chooseRegistrySource &&
@@ -286,15 +321,15 @@ export class PackageManifest {
       this.manifestRoot,
       manifest,
       upstream,
-      previous.value,
+      previous,
       this.registryCore,
-      'refresh',
+      options.allowUnusedPatches ? 'allow-unused' : 'refresh',
       operation,
     );
     bag.mergeArray(patched.diagnostics);
     if (!patched.ok) return bag.toFailure();
     const lockfile = patched.value;
-    const diff = this.differ.diff(previous.value, lockfile);
+    const diff = this.differ.diff(previous, lockfile);
     // Updating a dependency can change a package's lockfile entry even when the package itself stays at the same version.
     // For the same package version from the same registry, the archive hash and Git tree must still match.
     for (const { name, previous: before, current: after } of diff.updated) {
@@ -335,30 +370,61 @@ export class PackageManifest {
     }
 
     const writeManifest = options.stagedManifest !== undefined || options.bareAdd !== undefined;
-    const writeLock = !previous.value || diff.added.length > 0 || diff.updated.length > 0 || diff.removed.length > 0;
+    const writeLock = !previous || hasPackageChanges(diff);
+    const canIgnoreFailures =
+      options.ignorePatchFailures && Object.values(lockfile.packages).some((entry) => entry.patch);
     let commitFiles: ManifestInstallReport['commitFiles'];
-    if (!operation && (writeManifest || writeLock)) {
-      const files = [
-        ...(writeManifest ? [{ name: 'uapkg.json' as const, contents: this.writer.serialize(manifest) }] : []),
-        ...(writeLock ? [{ name: 'uapkg.lock' as const, contents: this.lockWriter.serialize(lockfile) }] : []),
-      ];
+    if (!operation && (writeManifest || writeLock || canIgnoreFailures)) {
+      const writeFiles = async (ignoredPatchFailures: readonly string[] = []): Promise<Result<void>> => {
+        let finalLock = lockfile;
+        let saveLock = writeLock;
+        if (ignoredPatchFailures.length) {
+          if (!canIgnoreFailures)
+            return fail([
+              createManifestWriteErrorDiagnostic(
+                this.manifestRoot,
+                'This installation requires all matching patches to apply.',
+              ),
+            ]);
+          const fallback = omitFailedPatchPins(lockfile, ignoredPatchFailures);
+          if (!fallback.ok) return fallback;
+          finalLock = fallback.value;
+          saveLock = !previous || hasPackageChanges(this.differ.diff(previous, finalLock));
+        }
+        const expected = relaxedPatches ? lockSnapshot.value.contents : undefined;
+        // A retry may fail the same patch again. Check that the unchanged lock still describes the fallback.
+        const lockContents = saveLock
+          ? this.lockWriter.serialize(finalLock)
+          : ignoredPatchFailures.length
+            ? expected
+            : undefined;
+        const files = [
+          ...(writeManifest ? [{ name: 'uapkg.json' as const, contents: this.writer.serialize(manifest) }] : []),
+          ...(lockContents != null ? [{ name: 'uapkg.lock' as const, contents: lockContents, expected }] : []),
+        ];
+        return files.length ? this.installWriter.write(this.manifestRoot, files) : ok(undefined);
+      };
       if (
-        options.deferGitWrites &&
-        ([...Object.values(lockfile.packages), ...Object.values(previous.value?.packages ?? {})].some(
-          (entry) => entry.git !== undefined || entry.patch !== undefined,
-        ) ||
-          (manifest.kind === 'project' && Object.values(manifest.overrides ?? {}).some((override) => override.local)))
+        (options.preview && relaxedPatches) ||
+        canIgnoreFailures ||
+        (options.deferGitWrites &&
+          (options.allowUnusedPatches ||
+            [...Object.values(lockfile.packages), ...Object.values(previous?.packages ?? {})].some(
+              (entry) => entry.git !== undefined || entry.patch !== undefined,
+            ) ||
+            (manifest.kind === 'project' &&
+              Object.values(manifest.overrides ?? {}).some((override) => override.local))))
       ) {
-        commitFiles = () => this.installWriter.write(this.manifestRoot, files);
+        commitFiles = writeFiles;
       } else {
-        const write = await this.installWriter.write(this.manifestRoot, files);
+        const write = await writeFiles();
         bag.mergeArray(write.diagnostics);
         if (!write.ok) return bag.toFailure();
       }
     }
     return bag.toResult({
       manifest,
-      previousLockfile: previous.value,
+      previousLockfile: previous,
       lockfile,
       minimumReleaseAge: policy.minimumReleaseAge,
       heldBack: graph.value.heldBack,

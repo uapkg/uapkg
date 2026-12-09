@@ -10,7 +10,7 @@ import {
   readProjectPatch,
   serializePluginPatch,
 } from '@uapkg/package-manifest';
-import { applyPluginPatch, textPatch } from '../src/patch/ApplyPluginPatch.ts';
+import { applyPluginPatch, PatchConflictError, textPatch } from '../src/patch/ApplyPluginPatch.ts';
 import { capturePluginPatch } from '../src/patch/CapturePluginPatch.ts';
 import { packageFiles } from '../src/core/ManagedPluginTree.ts';
 
@@ -81,6 +81,30 @@ describe('plugin patch capture and replay', () => {
     const captured = await capturePluginPatch(pristine, working, base, undefined);
     await applyPluginPatch(pristine, captured.text, base);
     expect(await packageFiles(pristine)).toEqual(await packageFiles(working));
+  });
+  it('treats regular file and directory conflicts as skippable and still rejects linked paths', async () => {
+    const { root, pristine, working } = await fixture();
+    await put(pristine, 'Source/docs', 'original');
+    await put(working, 'Source/docs/readme', 'new child');
+    const { files, text } = await capturePluginPatch(pristine, working, base, undefined);
+    await put(pristine, 'Source/docs', 'different upstream');
+    await expect(applyPluginPatch(pristine, text, base, true)).rejects.toBeInstanceOf(PatchConflictError);
+    const child = files.find((file) => file.path === 'Source/docs/readme')!;
+    await rm(join(pristine, 'Source/docs'));
+    await mkdir(join(pristine, child.path), { recursive: true });
+    const addChild = serializePluginPatch(base, [child]);
+    await expect(applyPluginPatch(pristine, addChild, base, true)).rejects.toBeInstanceOf(PatchConflictError);
+    const outside = join(root, 'outside');
+    await mkdir(outside);
+    await symlink(outside, join(pristine, 'Source', 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+    const linked = {
+      ...child,
+      path: 'Source/linked/readme',
+      body: child.body.replaceAll(child.path, 'Source/linked/readme'),
+    };
+    await expect(applyPluginPatch(pristine, serializePluginPatch(base, [child, linked]), base, true)).rejects.toThrow(
+      'linked or has an unsupported file type',
+    );
   });
   it('regenerates selected paths, removes selected reversions, and preserves saved and uncaptured file changes', async () => {
     const { pristine, working } = await fixture();
@@ -246,6 +270,30 @@ describe('plugin patch capture and replay', () => {
     await expect(capturePluginPatch(pristine, linked, base, undefined)).rejects.toThrow('linked plugin');
     await expect(readProjectPatch(working, 'Source/edits.patch')).rejects.toThrow('linked');
   });
+  it('keeps malformed and protected entries fatal when skipping a conflicting patch', async () => {
+    const { pristine, working } = await fixture();
+    await put(working, 'Source/first.cpp', 'addition\n');
+    const captured = await capturePluginPatch(pristine, working, base, undefined);
+    const addition = captured.files[0]!;
+    await put(pristine, addition.path, 'already exists\n');
+    const replay = (files: typeof captured.files) =>
+      applyPluginPatch(pristine, serializePluginPatch(base, files), base, true);
+    await expect(replay([addition])).rejects.toBeInstanceOf(PatchConflictError);
+    const badBodies = [
+      addition.body.replaceAll(addition.path, 'different-file.cpp'),
+      addition.body + 'trailing garbage\n',
+      'this is not a unified diff\n',
+    ];
+    for (const body of badBodies) {
+      await expect(replay([{ ...addition, body }])).rejects.toThrow('invalid headers or content');
+    }
+    await expect(replay([{ ...addition, after: patchHash('incorrect') }])).rejects.toThrow('hash differs');
+    await expect(replay([addition, { ...addition, path: 'uapkg.json' }])).rejects.toThrow('A patch cannot change');
+    await expect(replay([addition, { ...addition, path: 'other.cpp', body: 'broken\n' }])).rejects.not.toBeInstanceOf(
+      PatchConflictError,
+    );
+  });
+
   it('rejects malformed bodies, duplicate file entries and protected plugin metadata', async () => {
     const { pristine, working } = await fixture();
     await put(working, 'Source/a.cpp', 'one');

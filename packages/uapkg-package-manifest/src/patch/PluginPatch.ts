@@ -84,6 +84,9 @@ export function validatePatchPath(path: string): void {
   }
 }
 
+/** A regular file or directory occupies a position that requires the other type. */
+export class PatchPathShapeError extends Error {}
+
 /** Refuse linked files and parents before accessing the project or plugin tree, including dangling links. */
 export async function patchTreePath(root: string, relativePath: string): Promise<string> {
   validatePatchPath(relativePath);
@@ -96,8 +99,15 @@ export async function patchTreePath(root: string, relativePath: string): Promise
     current = join(current, part);
     try {
       const info = await lstat(current);
-      if (info.isSymbolicLink() || (index < parts.length - 1 ? !info.isDirectory() : !info.isFile()))
+      if (info.isSymbolicLink() || (!info.isDirectory() && !info.isFile()))
         throw new Error('Patch path is linked or has an unsupported file type: ' + relativePath);
+      const parent = index < parts.length - 1;
+      if (parent ? info.isFile() : info.isDirectory()) {
+        const occupied = parts.slice(0, index + 1).join('/');
+        throw new PatchPathShapeError(
+          `Patch path "${relativePath}" expects "${occupied}" to be a ${parent ? 'directory' : 'file'}.`,
+        );
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }

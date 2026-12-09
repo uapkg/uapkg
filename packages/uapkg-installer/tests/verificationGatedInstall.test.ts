@@ -16,6 +16,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { Installer } from '../src/core/Installer.ts';
 import type { InstallPackageObservation } from '../src/contracts/InstallerTypes.ts';
 import { PackageExtractor } from '../src/core/PackageExtractor.ts';
+import { textPatch } from '../src/patch/ApplyPluginPatch.ts';
 import {
   registryMetaFixture,
   type RegistryMetaFixtureFormat,
@@ -233,6 +234,116 @@ function fixtureKey(name: string, version: string): string {
 }
 
 describe('verification-gated partial installation', () => {
+  it('can install pristine upstream after a conflict, record it accurately and retry the saved patch', async () => {
+    const name = PackageNameSchema.parse('mesh');
+    const version = '1.0.0';
+    const artifact = await makeArtifact(name, version, { kind: 'plugin', name, version });
+    const installer = new Installer({
+      registryCore: buildRegistryCore(new Map([[fixtureKey(name, version), { artifact }]]), 'testshortid'),
+      config: buildConfig(),
+    });
+    const manifestRoot = await makeTempDir('uapkg-patch-retry-');
+    const upstream = buildLockfile({ [name]: { version, sha256: artifact.sha256 } });
+    const registryId = createHash('sha256').update('testshortid').digest('hex');
+    const base = patchBase(name, upstream.packages[name], registryId);
+    const first = Buffer.from('first file\n');
+    const before = Buffer.from('different upstream');
+    const after = Buffer.from('patched payload');
+    const patch = serializePluginPatch(base, [
+      {
+        path: 'added.txt',
+        before: null,
+        after: patchHash(first),
+        binary: false,
+        body: textPatch('added.txt', null, first),
+      },
+      {
+        path: 'payload.txt',
+        before: patchHash(before),
+        after: patchHash(after),
+        binary: false,
+        body: textPatch('payload.txt', before, after),
+      },
+    ]);
+    const path = 'mesh.patch';
+    await writeFile(join(manifestRoot, path), patch);
+    const locked = LockfileSchema.parse({
+      lockfileVersion: 3,
+      packages: {
+        [name]: {
+          ...upstream.packages[name],
+          patch: { path, digest: patchHash(patch), binaryDigests: {}, registryId },
+        },
+      },
+    });
+    const installed = join(manifestRoot, 'Plugins', name);
+    const strict = await installer.execute(locked, null, { manifestRoot });
+    expect(strict).toMatchObject({ ok: true, value: { failed: [name] } });
+    expect(strict.diagnostics.map(({ hint }) => hint).join(' ')).not.toContain('--ignore-patch-failures');
+    const actionable = await installer.execute(locked, null, { manifestRoot, suggestIgnorePatchFailures: true });
+    expect(actionable).toMatchObject({
+      ok: true,
+      value: { failed: [name] },
+      diagnostics: expect.arrayContaining([
+        expect.objectContaining({
+          code: 'PROJECT_PATCH_APPLY_CONFLICT',
+          hint: expect.stringContaining('--ignore-patch-failures'),
+          data: expect.objectContaining({ packageName: name, selector: 'mesh@1.0.0', path }),
+        }),
+      ]),
+    });
+    expect(existsSync(installed)).toBe(false);
+
+    let pristineActivation: string | undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const permitted = await installer.execute(locked, upstream, { manifestRoot, ignorePatchFailures: true });
+      expect(permitted).toMatchObject({
+        ok: true,
+        value: {
+          failed: [],
+          ignoredPatchFailures: [name],
+          verifiedReleases: [{ packageName: name, patch: undefined }],
+        },
+        diagnostics: expect.arrayContaining([
+          expect.objectContaining({
+            level: 'warning',
+            code: 'PROJECT_PATCH_APPLY_SKIPPED',
+            data: expect.objectContaining({ path, selector: 'mesh@1.0.0' }),
+          }),
+        ]),
+      });
+      expect(existsSync(join(installed, 'added.txt'))).toBe(false);
+      expect(await readFile(join(installed, 'payload.txt'), 'utf8')).toBe('content of mesh@1.0.0');
+      const receipt = await installer.getVerifiedRelease(upstream, manifestRoot, name);
+      expect(receipt.patch).toBeUndefined();
+      if (pristineActivation) expect(receipt.activationId).toBe(pristineActivation);
+      pristineActivation = receipt.activationId;
+      const retried = await installer.execute(locked, upstream, { manifestRoot });
+      expect(retried).toMatchObject({ ok: true, value: { failed: [name] } });
+    }
+
+    // A changed patch digest stays fatal even when a content conflict could be ignored.
+    await writeFile(join(manifestRoot, path), patch + '\n');
+    expect(await installer.execute(locked, upstream, { manifestRoot, ignorePatchFailures: true })).toMatchObject({
+      ok: true,
+      value: { failed: [name] },
+    });
+    const malformed = patch.replace('diff --git a/payload.txt', 'diff --git a/wrong.txt');
+    await writeFile(join(manifestRoot, path), malformed);
+    const entry = locked.packages[name];
+    const malformedLock = {
+      ...locked,
+      packages: { [name]: { ...entry, patch: { ...entry.patch!, digest: patchHash(malformed) } } },
+    };
+    const hard = await installer.execute(malformedLock, upstream, { manifestRoot, suggestIgnorePatchFailures: true });
+    expect(hard).toMatchObject({
+      ok: true,
+      value: { failed: [name] },
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'EXTRACTION_FAILED' })]),
+    });
+    expect(hard.diagnostics.map(({ hint }) => hint).join(' ')).not.toContain('--ignore-patch-failures');
+  });
+
   it('explains the effect of force on a registry install into an existing folder on the first preview', async () => {
     const version = '1.0.0';
     const artifact = await makeArtifact('mesh', version, { kind: 'plugin', name: 'mesh', version });
@@ -521,13 +632,23 @@ describe('verification-gated partial installation', () => {
         mesh: { ...meshEntry, patch: { path, digest: patchHash(patch), binaryDigests: {}, registryId } },
       },
     });
-    const result = await installer.execute(locked, locked, { manifestRoot: workspace });
-    expect(result).toMatchObject({
+    const unsafePatch = {
       ok: false,
       diagnostics: [
         expect.objectContaining({ code: 'PROJECT_PATCH_INVALID', message: expect.stringContaining(customPath) }),
       ],
+    };
+    expect(await installer.execute(locked, locked, { manifestRoot: workspace })).toMatchObject(unsafePatch);
+    const unusedDeclaration = ProjectManifestSchema.parse({
+      ...manifest,
+      dependencies: { mesh: { version } },
+      patchedDependencies: { 'mesh@0.9.0': path },
     });
+    for (const dryRun of [true, false]) {
+      expect(
+        await installer.execute(upstream, null, { manifestRoot: workspace, manifest: unusedDeclaration, dryRun }),
+      ).toMatchObject(unsafePatch);
+    }
     expect(await readFile(join(workspace, path), 'utf8')).toBe(patch);
     expect(existsSync(join(workspace, 'Plugins/mesh'))).toBe(false);
   });

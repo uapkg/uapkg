@@ -10,6 +10,7 @@ import { patchHash, patchTreePath, validatePatchPath } from '#package-manifest/p
 interface InstallFile {
   readonly name: 'uapkg.json' | 'uapkg.lock';
   readonly contents: string;
+  readonly expected?: string | null;
 }
 interface CaptureFile {
   readonly name: string;
@@ -409,13 +410,15 @@ export class ManifestInstallWriter {
             validateName(file.name);
             activePath = join(workspace, file.name);
             const link =
-              !('expected' in file) && (await stat(activePath))?.isSymbolicLink()
-                ? patchHash(await fs.realpath(activePath))
-                : null;
+              !finalize && (await stat(activePath))?.isSymbolicLink() ? patchHash(await fs.realpath(activePath)) : null;
             const target = await targetPath(workspace, file.name, link);
             const original = await regular(target);
-            if ('expected' in file && (original?.toString('utf8') ?? null) !== file.expected)
-              throw new Error('The project file changed during patch capture. Retry: ' + file.name);
+            if (file.expected !== undefined && (original?.toString('utf8') ?? null) !== file.expected)
+              throw new Error(
+                (finalize
+                  ? 'The project file changed during patch capture. Retry: '
+                  : 'The project file changed since it was read. Retry: ') + file.name,
+              );
             const after = file.contents === null ? null : Buffer.from(file.contents);
             const mode = original === null ? undefined : (await fs.lstat(target)).mode & 0o777;
             journal.entries.push({ name: file.name, before: digest(original), after: digest(after), link });

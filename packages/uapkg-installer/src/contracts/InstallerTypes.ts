@@ -103,6 +103,8 @@ export interface VerifiedRelease {
  * one failed branch never rolls back or blocks unrelated verified branches.
  */
 export interface InstallReport {
+  /** Packages activated from pristine upstream after a patch conflict. */
+  readonly ignoredPatchFailures?: readonly string[];
   /** Project-relative paths of entries preserved when activating local links. */
   readonly preservedPaths?: readonly string[];
   readonly linkedPlugins?: readonly {
@@ -132,6 +134,9 @@ export interface InstallReport {
  */
 export interface InstallerOptions {
   readonly manifest?: Manifest;
+  readonly ignorePatchFailures?: boolean;
+  /** Offer a one-run bypass when the invoking command supports it. */
+  readonly suggestIgnorePatchFailures?: boolean;
   /** Absolute path to the directory containing `uapkg.json`. */
   readonly manifestRoot: string;
   /** If true, safety policies emit `SAFETY_OVERRIDDEN_BY_FORCE` instead of failing. */

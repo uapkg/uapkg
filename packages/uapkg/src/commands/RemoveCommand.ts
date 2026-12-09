@@ -3,9 +3,9 @@ import { createDependencyNotFoundDiagnostic } from '@uapkg/diagnostics';
 import { DependencyMutator } from '@uapkg/package-manifest';
 import type { Command } from '#cli/commands/Command.ts';
 import { InstallCommand } from '#cli/commands/InstallCommand.ts';
-import { releaseAgeOverrideCommand } from '#cli/commands/PackageOperation.ts';
+import { releaseAgeOverrideCommand, type PatchPolicyOptions } from '#cli/commands/PackageOperation.ts';
 
-export interface RemoveCommandOptions {
+export interface RemoveCommandOptions extends PatchPolicyOptions {
   readonly ignoreScripts?: boolean;
   readonly packageName: string;
   readonly outputFormat: 'text' | 'json';
@@ -61,6 +61,8 @@ export class RemoveCommand implements Command {
     // Reconcile on-disk state by delegating to the installer pipeline.
     const install = new InstallCommand(this.root, {
       ignoreScripts: this.options.ignoreScripts,
+      ignorePatchFailures: this.options.ignorePatchFailures,
+      allowUnusedPatches: this.options.allowUnusedPatches,
       force: false,
       frozen: false,
       dryRun: this.options.dryRun === true,
@@ -72,10 +74,11 @@ export class RemoveCommand implements Command {
         originalManifest: result.value,
         stagedManifest: staged.manifest,
         nowMs,
-        overrideCommand: releaseAgeOverrideCommand('remove', [
-          this.options.packageName,
-          ...(this.options.outputFormat === 'json' ? ['--json'] : []),
-        ]),
+        overrideCommand: releaseAgeOverrideCommand(
+          'remove',
+          [this.options.packageName, ...(this.options.outputFormat === 'json' ? ['--json'] : [])],
+          this.options,
+        ),
       },
     });
     return install.execute();

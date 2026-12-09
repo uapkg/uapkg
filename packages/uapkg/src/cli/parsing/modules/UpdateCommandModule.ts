@@ -1,6 +1,7 @@
 import type { Argv } from 'yargs';
 import { createUAPKGCommandLineFactory } from '#cli/cli/UAPKGCommandLine.ts';
 import type { CommandLineSink, UAPKGCommandModule } from '#cli/cli/parsing/contracts/UAPKGCommandModule.ts';
+import { withPatchPolicyOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
 
 export class UpdateCommandModule implements UAPKGCommandModule {
   private readonly factory = createUAPKGCommandLineFactory();
@@ -10,7 +11,7 @@ export class UpdateCommandModule implements UAPKGCommandModule {
       'update [specs..]',
       'Update dependencies and the lockfile',
       (builder) =>
-        builder
+        withPatchPolicyOptions(builder)
           .positional('specs', { type: 'string', array: true, describe: 'Package names with optional version ranges' })
           .option('ignore-scripts', {
             type: 'boolean',
@@ -40,6 +41,8 @@ export class UpdateCommandModule implements UAPKGCommandModule {
           this.factory.createUpdate({
             cwd: process.cwd(),
             ignoreScripts: argv['ignore-scripts'],
+            ignorePatchFailures: argv['ignore-patch-failures'],
+            allowUnusedPatches: argv['allow-unused-patches'],
             specs,
             force: argv.force === true,
             dryRun: argv['dry-run'],

@@ -17,6 +17,12 @@ const LOCKFILE_FILENAME = 'uapkg.lock';
  */
 export class LockfileReader {
   async readOptional(manifestRoot: string): Promise<Result<Lockfile | null>> {
+    const snapshot = await this.readSnapshot(manifestRoot);
+    return snapshot.ok ? { ...snapshot, value: snapshot.value.lockfile } : snapshot;
+  }
+
+  /** Keep the original bytes for a compare-and-write after plugin installation. */
+  async readSnapshot(manifestRoot: string): Promise<Result<{ lockfile: Lockfile | null; contents: string | null }>> {
     const bag = new DiagnosticBag();
     const filePath = join(manifestRoot, LOCKFILE_FILENAME);
 
@@ -26,7 +32,7 @@ export class LockfileReader {
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         bag.add(createLockfileMissingDiagnostic(filePath));
-        return bag.toResult(null);
+        return bag.toResult({ lockfile: null, contents: null });
       }
       bag.add(createManifestReadErrorDiagnostic(filePath, String(err)));
       return bag.toFailure();
@@ -45,7 +51,7 @@ export class LockfileReader {
       return bag.toFailure();
     }
 
-    return bag.toResult(validated.data);
+    return bag.toResult({ lockfile: validated.data, contents: raw });
   }
 
   async readRequired(manifestRoot: string): Promise<Result<Lockfile>> {

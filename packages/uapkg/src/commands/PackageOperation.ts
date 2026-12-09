@@ -1,7 +1,9 @@
 import { normalizeDependencyDeclaration, type Dependency, type Manifest } from '@uapkg/package-manifest-schema';
-import type { DependencyBucket } from '@uapkg/package-manifest';
+import type { DependencyBucket, ManifestInstallOptions } from '@uapkg/package-manifest';
 
 export type PackageOperationName = 'install' | 'add' | 'update' | 'remove';
+
+export type PatchPolicyOptions = Pick<ManifestInstallOptions, 'ignorePatchFailures' | 'allowUnusedPatches'>;
 
 export function findDeclaredDependency(
   manifest: Manifest,
@@ -17,9 +19,20 @@ export function findDeclaredDependency(
 }
 
 /** Format the command shown to users who want to retry with the release-age check disabled. */
-export function releaseAgeOverrideCommand(command: PackageOperationName, args: readonly string[] = []): string {
+export function releaseAgeOverrideCommand(
+  command: PackageOperationName,
+  args: readonly string[] = [],
+  patches: PatchPolicyOptions = {},
+): string {
   const quote = (value: string) => (/^[A-Za-z0-9_@./:^*+-]+$/.test(value) ? value : JSON.stringify(value));
-  return ['uapkg', command, ...args.filter((arg) => arg !== '--ignore-release-age'), '--ignore-release-age']
+  return [
+    'uapkg',
+    command,
+    ...args.filter((arg) => arg !== '--ignore-release-age'),
+    ...(patches.allowUnusedPatches ? ['--allow-unused-patches'] : []),
+    ...(patches.ignorePatchFailures ? ['--ignore-patch-failures'] : []),
+    '--ignore-release-age',
+  ]
     .map(quote)
     .join(' ');
 }

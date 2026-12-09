@@ -10,13 +10,14 @@ import { getRegistryPackagePathSegments } from '@uapkg/registry-schema';
 import { it, vi } from 'vite-plus/test';
 import { CompositionRoot } from '../../src/app/CompositionRoot.ts';
 import { fixtureCli, patchedPluginRoundTrip } from './fixtures/patchedPluginWorkflow.ts';
+import { verifyPatchInstallOptions } from './fixtures/patchInstallOptions.ts';
 
 async function json(file: string, data: unknown) {
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, JSON.stringify(data));
 }
 
-it('restores the patched registry artifact after unlink and reproduces it in a clean frozen game', async () => {
+async function withRegistryProject(run: (game: string, checkout: string) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), 'uapkg-patched-registry-'));
   const game = join(root, 'game'),
     checkout = join(root, 'MeshTools');
@@ -86,10 +87,18 @@ it('restores the patched registry artifact after unlink and reproduces it in a c
         },
       });
     }
-    await patchedPluginRoundTrip(game, checkout);
+    await run(game, checkout);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
   }
+}
+
+it('restores the patched registry artifact after unlink and reproduces it in a clean frozen game', async () => {
+  await withRegistryProject(patchedPluginRoundTrip);
+}, 120000);
+
+it('skips unused or conflicting registry patches only for the requested install', async () => {
+  await withRegistryProject(verifyPatchInstallOptions);
 }, 120000);

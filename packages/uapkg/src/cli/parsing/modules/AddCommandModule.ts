@@ -1,6 +1,7 @@
 import type { Argv } from 'yargs';
 import { createUAPKGCommandLineFactory } from '#cli/cli/UAPKGCommandLine.ts';
 import type { CommandLineSink, UAPKGCommandModule } from '#cli/cli/parsing/contracts/UAPKGCommandModule.ts';
+import { withPatchPolicyOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
 
 export class AddCommandModule implements UAPKGCommandModule {
   private readonly factory = createUAPKGCommandLineFactory();
@@ -10,7 +11,7 @@ export class AddCommandModule implements UAPKGCommandModule {
       'add <source>',
       'Add a dependency to uapkg.json and install it',
       (builder) =>
-        builder
+        withPatchPolicyOptions(builder)
           .positional('source', {
             type: 'string',
             describe: 'Package name with an optional version range, or a Git URL',
@@ -61,6 +62,8 @@ export class AddCommandModule implements UAPKGCommandModule {
             subdirectory: argv.subdirectory,
             name: argv.name,
             ignoreScripts: argv['ignore-scripts'],
+            ignorePatchFailures: argv['ignore-patch-failures'],
+            allowUnusedPatches: argv['allow-unused-patches'],
             force: argv.force === true,
             pin: argv.pin,
             dev: argv.dev,

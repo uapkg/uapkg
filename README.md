@@ -185,6 +185,22 @@ project manifest and lockfile together. A clean `uapkg install --frozen` verifie
 and patch digests and recreates the patched plugin. When moving to another version or
 Git commit, remove or port the old patch explicitly.
 
+For a one-time exception on `install`, `add`, `update`, or `remove`, choose the flag
+for the problem you want to tolerate.
+
+- `--allow-unused-patches` skips declarations whose package is absent or resolves to a
+  different version or Git commit. For example, `uapkg update mesh-tools@1.5.0 --allow-unused-patches`
+  can install 1.5.0 while you port a patch for 1.4.2.
+- `--ignore-patch-failures` installs the verified upstream plugin if a matching patch
+  conflicts with its files. uapkg discards all edits from that patch, including edits
+  to files that succeeded before the conflict.
+
+Both options report skipped patches in text and JSON output. The declaration and patch
+file stay in the project, and the next ordinary install checks them again. Missing
+patch files, invalid patch metadata, and source verification errors still fail the
+command. A frozen install rejects both options. `--dry-run` checks which declarations
+match during resolution and leaves file-level conflicts for the actual install.
+
 Use `uapkg patch update mesh-tools --binary --dry-run` to see how much each
 selected binary file contributes and the size of the complete patch, including
 changes saved earlier. On the first save, the preview also shows which Git

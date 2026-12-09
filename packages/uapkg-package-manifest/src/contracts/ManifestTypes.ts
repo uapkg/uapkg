@@ -68,13 +68,18 @@ export interface ManifestInstallReport {
   readonly lockfile: Lockfile;
   readonly heldBack: readonly HeldBackRelease[];
   readonly minimumReleaseAge: string;
-  readonly commitFiles?: () => Promise<Result<void>>;
+  /** Save the final lock, omitting patch pins for packages installed after an ignored patch failure. */
+  readonly commitFiles?: (ignoredPatchFailures?: readonly string[]) => Promise<Result<void>>;
 }
 
 export interface ManifestInstallOptions extends ResolverOptions {
   /** Report an interrupted write without running recovery during a preview. */
   readonly preview?: boolean;
   readonly deferGitWrites?: boolean;
+  /** Warn for a valid patch whose exact target is absent from the resolved graph. */
+  readonly allowUnusedPatches?: boolean;
+  /** Defer patch metadata until the installer reports any failures it ignored. */
+  readonly ignorePatchFailures?: boolean;
   /** The manifest as it was before `add`, `update`, or `remove` changed its dependencies. */
   readonly originalManifest?: Manifest;
   readonly stagedManifest?: Manifest;

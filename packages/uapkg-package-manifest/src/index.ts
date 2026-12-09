@@ -50,6 +50,7 @@ export {
   patchFileByteLength,
   patchHash,
   patchTreePath,
+  PatchPathShapeError,
   readProjectPatch,
   serializePluginPatch,
   validatePatchPath,

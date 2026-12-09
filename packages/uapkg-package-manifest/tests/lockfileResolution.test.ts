@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { PackageManifest } from '../src/core/PackageManifest.ts';
 import { LockfileSyncIssueWriter } from '../src/io/LockfileSyncIssueWriter.ts';
 import { patchBase, patchHash, serializePluginPatch } from '../src/patch/PluginPatch.ts';
-import { resolveProjectPatchLock } from '../src/patch/ProjectPatchLock.ts';
+import { omitFailedPatchPins, resolveProjectPatchLock } from '../src/patch/ProjectPatchLock.ts';
 
 const now = 1_800_000_000;
 const hash = `sha256:${'b'.repeat(64)}`;
@@ -184,6 +184,7 @@ describe('lockfile resolution through PackageManifest', () => {
           message: expect.stringContaining(
             'To keep using this patch, select mesh@1.0.1 in uapkg.json. To use mesh@1.0.2, run "uapkg patch remove mesh" and retry.',
           ),
+          hint: expect.stringContaining('--allow-unused-patches'),
         },
       ],
     });
@@ -203,6 +204,7 @@ describe('lockfile resolution through PackageManifest', () => {
         {
           code: 'PROJECT_PATCH_INVALID',
           message: expect.stringContaining('Add it to uapkg.json or run "uapkg patch remove mesh"'),
+          hint: expect.stringContaining('--allow-unused-patches'),
         },
       ],
     });
@@ -210,6 +212,122 @@ describe('lockfile resolution through PackageManifest', () => {
     expect((await pm.install({ frozen: true })).ok).toBe(false);
     const removed = await pm.install();
     expect(removed.ok && removed.value).toEqual(lock);
+  });
+
+  it.each([true, false])(
+    'keeps only matching patches regardless of declaration order (stale first: %s)',
+    async (staleFirst) => {
+      const base = patchBase('mesh', Object.values(LockfileSchema.parse(lock).packages)[0], 'c'.repeat(64));
+      const current = ['mesh@1.0.1', 'current.patch'];
+      const stale = ['mesh@1.0.0', 'old.patch'];
+      const patches = Object.fromEntries(staleFirst ? [stale, current] : [current, stale]);
+      await writeFile(join(directory, 'current.patch'), serializePluginPatch(base, []));
+      await writeFile(join(directory, 'old.patch'), serializePluginPatch({ ...base, version: '1.0.0' }, []));
+      await writeFile(join(directory, 'uapkg.json'), JSON.stringify({ ...project, patchedDependencies: patches }));
+      expect((await pm.install()).ok).toBe(false);
+      const relaxed = await pm.install({ allowUnusedPatches: true });
+      expect(relaxed).toMatchObject({
+        ok: true,
+        value: { lockfileVersion: 3, packages: { mesh: { patch: { path: 'current.patch' } } } },
+        diagnostics: [
+          {
+            code: 'PROJECT_PATCH_UNUSED',
+            level: 'warning',
+            data: { selector: 'mesh@1.0.0', path: 'old.patch', resolvedTarget: 'mesh@1.0.1' },
+          },
+        ],
+      });
+      const frozen = await pm.install({ frozen: true });
+      expect(frozen.ok).toBe(false);
+      expect(frozen.diagnostics[0].hint).toBeUndefined();
+    },
+  );
+
+  it('warns on a removed patch target and verifies the unused patch file before allowing it', async () => {
+    const base = patchBase('removed', Object.values(LockfileSchema.parse(lock).packages)[0], 'c'.repeat(64));
+    const projectText = JSON.stringify({ ...project, patchedDependencies: { 'removed@1.0.1': 'removed.patch' } });
+    await writeFile(join(directory, 'uapkg.json'), projectText);
+    expect(await pm.install({ allowUnusedPatches: true })).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'PROJECT_PATCH_INVALID', message: expect.stringContaining('is missing') }],
+    });
+    await writeFile(join(directory, 'removed.patch'), serializePluginPatch({ ...base, version: '1.1.0' }, []));
+    expect(await pm.install({ allowUnusedPatches: true })).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'PROJECT_PATCH_INVALID', message: expect.stringContaining('removed@1.1.0') }],
+    });
+    await writeFile(join(directory, 'removed.patch'), serializePluginPatch(base, []));
+    expect(await pm.install({ allowUnusedPatches: true })).toMatchObject({
+      ok: true,
+      value: lock,
+      diagnostics: [
+        { code: 'PROJECT_PATCH_UNUSED', level: 'warning', data: { selector: 'removed@1.0.1', path: 'removed.patch' } },
+      ],
+    });
+    expect(await readFile(join(directory, 'uapkg.json'), 'utf8')).toBe(projectText);
+  });
+
+  it.each([{ allowUnusedPatches: true }, { ignorePatchFailures: true }])(
+    'rejects patch relaxations with frozen installs',
+    async (relaxed) => {
+      expect(await pm.installWithReport({ ...relaxed, frozen: true })).toMatchObject({
+        ok: false,
+        diagnostics: [{ code: 'PROJECT_PATCH_FLAGS_FROZEN' }],
+      });
+      expect(await readFile(join(directory, 'uapkg.lock'), 'utf8')).toBe(JSON.stringify(lock));
+    },
+  );
+
+  it('keeps the patched lock format and other pins when only one patch fails', () => {
+    const patchedEntry = {
+      ...lock.packages.mesh,
+      patch: { path: 'mesh.patch', digest: hash, registryId: 'c'.repeat(64), binaryDigests: {} },
+    };
+    const planned = LockfileSchema.parse({
+      lockfileVersion: 3,
+      packages: {
+        mesh: patchedEntry,
+        terrain: { ...patchedEntry, patch: { ...patchedEntry.patch, path: 'terrain.patch' } },
+      },
+    });
+    const saved = omitFailedPatchPins(planned, ['mesh']);
+    if (!saved.ok) throw new Error(JSON.stringify(saved.diagnostics));
+    expect(saved.value.lockfileVersion).toBe(3);
+    expect(Object.entries(saved.value.packages).map(([name, entry]) => [name, entry.patch?.path])).toEqual([
+      ['mesh', undefined],
+      ['terrain', 'terrain.patch'],
+    ]);
+    expect(LockfileSchema.safeParse(saved.value).success).toBe(true);
+  });
+
+  it('records a failed patch against an unchanged plan, preserves concurrent lockfile edits, and retries the declaration', async () => {
+    const base = patchBase('mesh', Object.values(LockfileSchema.parse(lock).packages)[0], 'c'.repeat(64));
+    const manifestText = JSON.stringify({ ...project, patchedDependencies: { 'mesh@1.0.1': 'mesh.patch' } });
+    await writeFile(join(directory, 'uapkg.json'), manifestText);
+    await writeFile(join(directory, 'mesh.patch'), serializePluginPatch(base, []));
+    const registered = await pm.install();
+    if (!registered.ok) throw new Error(JSON.stringify(registered.diagnostics));
+    const registeredText = await readFile(join(directory, 'uapkg.lock'), 'utf8');
+    const attempt = await pm.installWithReport({ ignorePatchFailures: true });
+    if (!attempt.ok || !attempt.value.commitFiles) throw new Error('Expected a deferred lock update.');
+    const concurrent = registeredText + '\n';
+    await writeFile(join(directory, 'uapkg.lock'), concurrent);
+    expect(await attempt.value.commitFiles(['mesh'])).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'MANIFEST_WRITE_ERROR' }],
+    });
+    expect(await readFile(join(directory, 'uapkg.lock'), 'utf8')).toBe(concurrent);
+    const retry = await pm.installWithReport({ ignorePatchFailures: true });
+    if (!retry.ok || !retry.value.commitFiles) throw new Error('Expected a deferred lock update.');
+    expect((await retry.value.commitFiles(['mesh'])).ok).toBe(true);
+    expect(JSON.parse(await readFile(join(directory, 'uapkg.lock'), 'utf8'))).toEqual(lock);
+    expect(await readFile(join(directory, 'uapkg.json'), 'utf8')).toBe(manifestText);
+    expect((await pm.install({ frozen: true })).ok).toBe(false);
+    const next = await pm.installWithReport({ deferGitWrites: true });
+    if (!next.ok || !next.value.commitFiles) throw new Error('Expected a fresh patch plan.');
+    expect(next.value.lockfile).toEqual(registered.value);
+    expect((await next.value.commitFiles()).ok).toBe(true);
+    expect((await pm.install({ frozen: true })).ok).toBe(true);
   });
 
   it('ignores a local-only override during canonical resolution and rejects frozen local checkouts', async () => {
@@ -309,9 +427,16 @@ describe('lockfile resolution through PackageManifest', () => {
       allowAbsent: false,
     });
     expect(targeted).toMatchObject({ ok: true, value: previous });
-    expect((await resolveProjectPatchLock(directory, manifest, upstream, previous, registry, 'refresh')).ok).toBe(
-      false,
-    );
+    const unreadable = await resolveProjectPatchLock(directory, manifest, upstream, previous, registry, 'refresh');
+    expect(unreadable.ok).toBe(false);
+    expect(unreadable.diagnostics[0].hint).toBeUndefined();
+    const stale = ManifestSchema.parse({ ...manifest, patchedDependencies: { 'mesh@1.0.0': 'mesh.patch' } });
+    const staleDuringLink = await resolveProjectPatchLock(directory, stale, upstream, previous, registry, 'refresh', {
+      name: 'tool',
+      allowAbsent: false,
+    });
+    expect(staleDuringLink.ok).toBe(false);
+    expect(staleDuringLink.diagnostics[0].hint).toBeUndefined();
   });
 
   it('binds patches to registry identity or the exact Git URL, subdirectory, commit and content', async () => {

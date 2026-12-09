@@ -1,5 +1,6 @@
 import { resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { PackageNameSchema } from '@uapkg/common-schema';
 import { DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
 import {
   LockedPatchSchema,
@@ -11,6 +12,29 @@ import {
 } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import { readProjectPatch, patchBase, assertPatchBase } from '#package-manifest/patch/PluginPatch.ts';
+
+function lockWithPatches(upstream: Lockfile, packages: Lockfile['packages']): Lockfile {
+  const hasPatches = Object.values(packages).some((entry) => entry.patch);
+  return { ...upstream, lockfileVersion: hasPatches ? PATCHED_LOCKFILE_VERSION : 1, packages };
+}
+
+/** Drop only the patch pins that the installer actually fell back from. */
+export function omitFailedPatchPins(lockfile: Lockfile, names: readonly string[]): Result<Lockfile> {
+  const bag = new DiagnosticBag();
+  const packages = { ...lockfile.packages };
+  for (const name of new Set(names)) {
+    const key = PackageNameSchema.safeParse(name);
+    if (!key.success || !Object.hasOwn(packages, key.data) || !packages[key.data].patch) {
+      bag.addError('PROJECT_PATCH_INVALID', `Cannot omit an unplanned patch for "${name}" from uapkg.lock.`, {
+        packageName: name,
+      });
+      return bag.toFailure();
+    }
+    const { patch: _patch, ...upstream } = packages[key.data];
+    packages[key.data] = upstream;
+  }
+  return ok(lockWithPatches(lockfile, packages));
+}
 
 /** Managed plugin trees may be replaced on update or removal. Store the game's patch independently. */
 export function assertProjectPatchLocation(
@@ -69,7 +93,7 @@ export async function resolveProjectPatchLock(
   upstream: Lockfile,
   previous: Lockfile | null,
   registryCore: RegistryCore,
-  mode: 'frozen' | 'refresh' = 'frozen',
+  mode: 'frozen' | 'refresh' | 'allow-unused' = 'frozen',
   operation?: { readonly name: string; readonly allowAbsent: boolean },
 ): Promise<Result<Lockfile>> {
   const bag = new DiagnosticBag();
@@ -91,24 +115,44 @@ export async function resolveProjectPatchLock(
   if (!declarations || !Object.keys(declarations).length) return ok(upstream);
   const packages = { ...upstream.packages };
   for (const [selector, path] of Object.entries(declarations)) {
+    const failurePrefix = `Cannot use patch ${path} for ${selector}: `;
     try {
       const key = splitPatchSelector(selector);
       if (key && operation?.allowAbsent && key.name === operation.name && !Object.hasOwn(packages, key.name)) continue;
       assertProjectPatchLocation(workspace, path, manifest, upstream, previous);
       if (!key) throw new Error('Use the exact package version or Git commit in patchedDependencies.');
-      if (!Object.hasOwn(packages, key.name))
-        throw new Error(
-          `This project does not depend on the package. Add it to uapkg.json or run "uapkg patch remove ${key.name}" to remove its saved patch.`,
+      const entry = Object.hasOwn(packages, key.name) ? packages[key.name] : undefined;
+      if (!entry || key.revision !== (entry.git?.commit.toLowerCase() ?? entry.version)) {
+        const target = entry && patchSelector(key.name, entry);
+        if (mode === 'allow-unused') {
+          const { base } = await readProjectPatch(workspace, path);
+          if (base.name !== key.name || (base.git?.commit.toLowerCase() ?? base.version) !== key.revision)
+            throw new Error(
+              `"${path}" contains a patch for ${base.name}@${base.git?.commit ?? base.version}. Check the path for ${selector} in patchedDependencies in uapkg.json.`,
+            );
+          bag.addWarning(
+            'PROJECT_PATCH_UNUSED',
+            `Skipping unused patch "${path}" for ${selector}. ` +
+              (target ? `This project resolves ${target}.` : `This project does not depend on ${key.name}.`),
+            { packageName: key.name, selector, path, ...(target && { resolvedTarget: target }) },
+          );
+          continue;
+        }
+        const reason = target
+          ? `This project resolves ${target}, but the patch targets ${selector}.\n` +
+            `To keep using this patch, select ${selector} in uapkg.json. To use ${target}, run "uapkg patch remove ${key.name}" and retry.`
+          : `This project does not depend on the package. Add it to uapkg.json or run "uapkg patch remove ${key.name}" to remove its saved patch.`;
+        bag.addError(
+          'PROJECT_PATCH_INVALID',
+          failurePrefix + reason,
+          { selector, path },
+          mode === 'refresh' && !operation
+            ? 'To keep the declaration and skip unused patches for this run, rerun this command with --allow-unused-patches.'
+            : undefined,
         );
-      const entry = packages[key.name];
-      if (entry.patch) throw new Error(`More than one patch targets ${key.name}. Combine the changes into one patch.`);
-      if (key.revision !== (entry.git?.commit.toLowerCase() ?? entry.version)) {
-        const target = patchSelector(key.name, entry);
-        throw new Error(
-          `This project resolves ${target}, but the patch targets ${selector}.\n` +
-            `To keep using this patch, select ${selector} in uapkg.json. To use ${target}, run "uapkg patch remove ${key.name}" and retry.`,
-        );
+        return bag.toFailure();
       }
+      if (entry.patch) throw new Error(`More than one patch targets ${key.name}. Combine the changes into one patch.`);
       let registryId: string | undefined;
       if (!entry.git) {
         const registry = registryCore.getOrCreateRegistry(entry.registry);
@@ -145,14 +189,12 @@ export async function resolveProjectPatchLock(
       }
       packages[key.name] = { ...entry, patch: locked };
     } catch (error) {
-      bag.addError(
-        'PROJECT_PATCH_INVALID',
-        `Cannot use patch ${path} for ${selector}: ${error instanceof Error ? error.message : String(error)}`,
-        { selector, path },
-      );
+      bag.addError('PROJECT_PATCH_INVALID', failurePrefix + (error instanceof Error ? error.message : String(error)), {
+        selector,
+        path,
+      });
       return bag.toFailure();
     }
   }
-  const hasPatches = Object.values(packages).some((entry) => entry.patch);
-  return ok({ ...upstream, lockfileVersion: hasPatches ? PATCHED_LOCKFILE_VERSION : 1, packages });
+  return bag.toResult(lockWithPatches(upstream, packages));
 }

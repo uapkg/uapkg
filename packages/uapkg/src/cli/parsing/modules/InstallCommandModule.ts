@@ -1,6 +1,7 @@
 import type { Argv } from 'yargs';
 import { createUAPKGCommandLineFactory } from '#cli/cli/UAPKGCommandLine.ts';
 import type { CommandLineSink, UAPKGCommandModule } from '#cli/cli/parsing/contracts/UAPKGCommandModule.ts';
+import { withPatchPolicyOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
 
 export class InstallCommandModule implements UAPKGCommandModule {
   private readonly factory = createUAPKGCommandLineFactory();
@@ -10,7 +11,7 @@ export class InstallCommandModule implements UAPKGCommandModule {
       'install',
       'Install dependencies from uapkg.json',
       (builder) =>
-        builder
+        withPatchPolicyOptions(builder)
           .option('ignore-scripts', {
             type: 'boolean',
             default: false,
@@ -34,6 +35,8 @@ export class InstallCommandModule implements UAPKGCommandModule {
           })
           .check((argv) => {
             if (argv.force && argv.frozen) throw new Error('--force and --frozen are mutually exclusive');
+            if (argv.frozen && (argv['ignore-patch-failures'] || argv['allow-unused-patches']))
+              throw new Error('--frozen cannot be combined with --ignore-patch-failures or --allow-unused-patches');
             return true;
           }),
       (argv) => {
@@ -41,6 +44,8 @@ export class InstallCommandModule implements UAPKGCommandModule {
           this.factory.createInstall({
             cwd: process.cwd(),
             ignoreScripts: argv['ignore-scripts'],
+            ignorePatchFailures: argv['ignore-patch-failures'],
+            allowUnusedPatches: argv['allow-unused-patches'],
             force: argv.force === true,
             frozen: argv.frozen,
             dryRun: argv['dry-run'],

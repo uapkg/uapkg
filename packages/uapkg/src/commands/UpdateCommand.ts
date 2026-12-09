@@ -10,9 +10,13 @@ import { exactDeclaredVersion } from '@uapkg/registry-core';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 import type { Command } from '#cli/commands/Command.ts';
 import { InstallCommand } from '#cli/commands/InstallCommand.ts';
-import { findDeclaredDependency, releaseAgeOverrideCommand } from '#cli/commands/PackageOperation.ts';
+import {
+  findDeclaredDependency,
+  releaseAgeOverrideCommand,
+  type PatchPolicyOptions,
+} from '#cli/commands/PackageOperation.ts';
 
-export interface UpdateCommandOptions {
+export interface UpdateCommandOptions extends PatchPolicyOptions {
   readonly ignoreScripts?: boolean;
   readonly specs: readonly string[];
   readonly force: boolean;
@@ -91,6 +95,8 @@ export class UpdateCommand implements Command {
 
     return new InstallCommand(this.root, {
       ignoreScripts: this.options.ignoreScripts,
+      ignorePatchFailures: this.options.ignorePatchFailures,
+      allowUnusedPatches: this.options.allowUnusedPatches,
       command: 'update',
       force: this.options.force,
       frozen: false,
@@ -106,13 +112,17 @@ export class UpdateCommand implements Command {
         requiredVersions,
         recursive: this.options.recursive === true,
         nowMs,
-        overrideCommand: releaseAgeOverrideCommand('update', [
-          ...this.options.specs,
-          ...(this.options.recursive ? ['--recursive'] : []),
-          ...(this.options.force ? ['--force'] : []),
-          ...(this.options.dryRun ? ['--dry-run'] : []),
-          ...(this.options.outputFormat === 'json' ? ['--json'] : []),
-        ]),
+        overrideCommand: releaseAgeOverrideCommand(
+          'update',
+          [
+            ...this.options.specs,
+            ...(this.options.recursive ? ['--recursive'] : []),
+            ...(this.options.force ? ['--force'] : []),
+            ...(this.options.dryRun ? ['--dry-run'] : []),
+            ...(this.options.outputFormat === 'json' ? ['--json'] : []),
+          ],
+          this.options,
+        ),
       },
     }).execute();
   }

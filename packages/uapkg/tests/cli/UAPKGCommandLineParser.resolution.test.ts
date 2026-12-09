@@ -81,6 +81,32 @@ describe('package resolution command options', () => {
     });
   });
 
+  it.each([
+    ['install', []],
+    ['add', ['mesh']],
+    ['update', ['mesh']],
+    ['remove', ['mesh']],
+  ] as const)('parses independent one-run patch options for %s', async (command, args) => {
+    const parser = new UAPKGCommandLineParser();
+    const parse = (...flags: string[]) => parser.parse(['node', 'uapkg', command, ...args, ...flags]);
+    for (const [flags, ignorePatchFailures, allowUnusedPatches] of [
+      [[], false, false],
+      [['--ignore-patch-failures'], true, false],
+      [['--allow-unused-patches'], false, true],
+      [['--ignore-patch-failures', '--allow-unused-patches'], true, true],
+    ] as const) {
+      await expect(parse(...flags)).resolves.toMatchObject({ ignorePatchFailures, allowUnusedPatches });
+    }
+  });
+
+  it.each(['--ignore-patch-failures', '--allow-unused-patches'])('rejects %s in frozen installs', async (flag) => {
+    await expect(new UAPKGCommandLineParser().parse(['node', 'uapkg', 'install', '--frozen', flag])).rejects.toThrow();
+  });
+
+  it.each(['--ignore-patch-failures', '--allow-unused-patches'])('rejects %s on unrelated commands', async (flag) => {
+    await expect(new UAPKGCommandLineParser().parse(['node', 'uapkg', 'list', flag])).rejects.toThrow();
+  });
+
   it('defaults to direct updates and age protection through the public factory', () => {
     const factory = new UAPKGCommandLineFactory(() => '/project');
     expect(factory.createInstall()).toMatchObject({ ignoreReleaseAge: false, frozen: false, force: false });

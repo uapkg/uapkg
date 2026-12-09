@@ -1,4 +1,5 @@
 import type { Capability } from '@uapkg/package-manifest-schema';
+import type { PatchPolicyOptions } from '#cli/commands/PackageOperation.ts';
 export type UAPKGCommandName =
   | 'link'
   | 'unlink'
@@ -55,7 +56,7 @@ export interface InitCommandLine extends BaseCommandLine {
   name?: string;
 }
 
-export interface AddCommandLine extends BaseCommandLine {
+export interface AddCommandLine extends BaseCommandLine, PatchPolicyOptions {
   branch?: string;
   commit?: string;
   subdirectory?: string;
@@ -72,7 +73,7 @@ export interface AddCommandLine extends BaseCommandLine {
   outputFormat: UAPKGOutputFormat;
 }
 
-export interface InstallCommandLine extends BaseCommandLine {
+export interface InstallCommandLine extends BaseCommandLine, PatchPolicyOptions {
   ignoreScripts?: boolean;
   command: 'install';
   force: boolean;
@@ -82,7 +83,7 @@ export interface InstallCommandLine extends BaseCommandLine {
   outputFormat: UAPKGOutputFormat;
 }
 
-export interface UpdateCommandLine extends BaseCommandLine {
+export interface UpdateCommandLine extends BaseCommandLine, PatchPolicyOptions {
   ignoreScripts?: boolean;
   command: 'update';
   specs: string[];
@@ -144,7 +145,7 @@ export interface ListCommandLine extends BaseCommandLine {
   outputFormat: UAPKGOutputFormat;
 }
 
-export interface RemoveCommandLine extends BaseCommandLine {
+export interface RemoveCommandLine extends BaseCommandLine, PatchPolicyOptions {
   ignoreScripts?: boolean;
   command: 'remove';
   packageName: string;
@@ -272,7 +273,7 @@ export interface CommonCommandLineOptions {
   cwd?: string;
 }
 
-export interface AddCommandLineOptions extends CommonCommandLineOptions {
+export interface AddCommandLineOptions extends CommonCommandLineOptions, PatchPolicyOptions {
   branch?: string;
   commit?: string;
   subdirectory?: string;
@@ -287,7 +288,7 @@ export interface AddCommandLineOptions extends CommonCommandLineOptions {
   outputFormat?: UAPKGOutputFormat;
 }
 
-export interface InstallOrUpdateCommandLineOptions extends CommonCommandLineOptions {
+export interface InstallOrUpdateCommandLineOptions extends CommonCommandLineOptions, PatchPolicyOptions {
   ignoreScripts?: boolean;
   force?: boolean;
   frozen?: boolean;
@@ -314,7 +315,7 @@ export interface ListFactoryOptions extends CommonCommandLineOptions {
   outputFormat?: UAPKGOutputFormat;
 }
 
-export interface RemoveFactoryOptions extends CommonCommandLineOptions {
+export interface RemoveFactoryOptions extends CommonCommandLineOptions, PatchPolicyOptions {
   ignoreScripts?: boolean;
   ignoreReleaseAge?: boolean;
   outputFormat?: UAPKGOutputFormat;
@@ -399,6 +400,8 @@ export class UAPKGCommandLineFactory {
   createAdd(source: string, options: AddCommandLineOptions = {}): AddCommandLine {
     return {
       command: 'add',
+      ignorePatchFailures: options.ignorePatchFailures === true,
+      allowUnusedPatches: options.allowUnusedPatches === true,
       ...(options.ignoreScripts ? { ignoreScripts: true } : {}),
       cwd: this.resolveCwd(options.cwd),
       source,
@@ -419,6 +422,8 @@ export class UAPKGCommandLineFactory {
   createInstall(options: InstallOrUpdateCommandLineOptions = {}): InstallCommandLine {
     return {
       command: 'install',
+      ignorePatchFailures: options.ignorePatchFailures === true,
+      allowUnusedPatches: options.allowUnusedPatches === true,
       ...(options.ignoreScripts ? { ignoreScripts: true } : {}),
       cwd: this.resolveCwd(options.cwd),
       force: options.force === true,
@@ -432,6 +437,8 @@ export class UAPKGCommandLineFactory {
   createUpdate(options: UpdateFactoryOptions = {}): UpdateCommandLine {
     return {
       command: 'update',
+      ignorePatchFailures: options.ignorePatchFailures === true,
+      allowUnusedPatches: options.allowUnusedPatches === true,
       ...(options.ignoreScripts ? { ignoreScripts: true } : {}),
       cwd: this.resolveCwd(options.cwd),
       specs: options.specs ?? [],
@@ -472,6 +479,8 @@ export class UAPKGCommandLineFactory {
   createRemove(packageName: string, options: RemoveFactoryOptions = {}): RemoveCommandLine {
     return {
       command: 'remove',
+      ignorePatchFailures: options.ignorePatchFailures === true,
+      allowUnusedPatches: options.allowUnusedPatches === true,
       ...(options.ignoreScripts ? { ignoreScripts: true } : {}),
       cwd: this.resolveCwd(options.cwd),
       packageName,

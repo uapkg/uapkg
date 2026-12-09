@@ -15,7 +15,7 @@ export class PackageExtractor {
     manifestRoot: string,
     installPath: InstallPath,
     previous: OwnedFiles = Object.create(null),
-    checkDescriptor?: (root: string) => Promise<void>,
+    prepare?: (root: string) => Promise<Result<void> | void>,
     commit?: (files: OwnedFiles) => Promise<void>,
   ): Promise<Result<OwnedFiles>> {
     const bag = new DiagnosticBag();
@@ -26,7 +26,8 @@ export class PackageExtractor {
       tempDir = await mkdtemp(join(tmpdir(), 'uapkg-extract-'));
       await tarExtract({ file: tgzPath, cwd: tempDir, strip: 1 });
       await workspaceInstallPath(manifestRoot, installPath);
-      await checkDescriptor?.(tempDir);
+      const prepared = await prepare?.(tempDir);
+      if (prepared && !prepared.ok) return prepared;
       return ok(
         await changePluginTree(targetAbs, previous, tempDir, commit, undefined, {
           workspace: manifestRoot,

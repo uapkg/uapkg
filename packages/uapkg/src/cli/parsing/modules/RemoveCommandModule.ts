@@ -1,6 +1,7 @@
 import type { Argv } from 'yargs';
 import { createUAPKGCommandLineFactory } from '#cli/cli/UAPKGCommandLine.ts';
 import type { CommandLineSink, UAPKGCommandModule } from '#cli/cli/parsing/contracts/UAPKGCommandModule.ts';
+import { withPatchPolicyOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
 
 export class RemoveCommandModule implements UAPKGCommandModule {
   private readonly factory = createUAPKGCommandLineFactory();
@@ -10,7 +11,7 @@ export class RemoveCommandModule implements UAPKGCommandModule {
       'remove <package>',
       'Remove a dependency from uapkg.json and update installed packages',
       (builder) =>
-        builder
+        withPatchPolicyOptions(builder)
           .positional('package', { type: 'string', demandOption: true, describe: 'Package name to remove' })
           .option('ignore-scripts', {
             type: 'boolean',
@@ -28,6 +29,8 @@ export class RemoveCommandModule implements UAPKGCommandModule {
           this.factory.createRemove(String(argv.package), {
             cwd: process.cwd(),
             ignoreScripts: argv['ignore-scripts'],
+            ignorePatchFailures: argv['ignore-patch-failures'],
+            allowUnusedPatches: argv['allow-unused-patches'],
             ignoreReleaseAge: argv['ignore-release-age'],
             outputFormat: argv.json ? 'json' : 'text',
           }),

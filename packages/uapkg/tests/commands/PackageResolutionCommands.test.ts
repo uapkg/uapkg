@@ -80,6 +80,24 @@ async function* statusStream(): AsyncGenerator<DownloadStatusSnapshot> {
 afterEach(() => vi.restoreAllMocks());
 
 describe('package resolution command integration', () => {
+  it('passes patch policy options through each dependency mutation to resolution and installation', async () => {
+    const f = fixture({ dependencies: { example: '^1.0.0' } });
+    const patches = { ignorePatchFailures: true, allowUnusedPatches: true };
+    const options = { ...patches, force: false, dryRun: true, outputFormat: 'json' } as const;
+    expect(await f.add(options)).toBe(0);
+    expect(await new UpdateCommand(f.root, { ...options, specs: ['example'] }).execute()).toBe(0);
+    expect(await new RemoveCommand(f.root, { ...options, packageName: 'example' }).execute()).toBe(0);
+    for (let call = 1; call <= 3; call++) {
+      expect(f.packageManifest.installWithReport).toHaveBeenNthCalledWith(call, expect.objectContaining(patches));
+      expect(f.installer.execute).toHaveBeenNthCalledWith(
+        call,
+        expect.anything(),
+        null,
+        expect.objectContaining({ ignorePatchFailures: true }),
+      );
+    }
+  });
+
   it('asks the shared resolver to choose a new bare add before saving its range', async () => {
     const f = fixture();
     vi.spyOn(Date, 'now').mockReturnValue(123456);
