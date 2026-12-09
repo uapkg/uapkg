@@ -16,6 +16,7 @@ import {
   type ReleaseProduct,
 } from './ReleaseContract.ts';
 import { signRelease, writeChecksums } from './publishRelease.ts';
+import { readReleaseNotes } from './ReleaseNotes.ts';
 
 export interface RemoteRelease {
   tagName: string;
@@ -37,23 +38,25 @@ export interface CommandResult {
   stderr: string;
   error?: Error;
 }
-type Execute = (command: string, args: string[]) => CommandResult;
+type Execute = (command: string, args: string[], input?: string) => CommandResult;
 
 export function createAttachmentAdapter(
   repository: string,
   publicKey: string,
   revision: string,
-  execute: Execute = (command, args) =>
+  execute: Execute = (command, args, input) =>
     spawnSync(command, args, {
       encoding: 'utf8',
+      input,
       maxBuffer: 16 * 1024 * 1024,
       windowsHide: true,
       env: { ...process.env, UAPKG_RELEASE_SECRET_KEY: undefined },
     }),
+  workspaceRoot?: string,
 ): AttachmentAdapter {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw new Error('Expected an exact GitHub repository.');
-  const checked = (command: string, args: string[]): string => {
-    const result = execute(command, args);
+  const checked = (command: string, args: string[], input?: string): string => {
+    const result = execute(command, args, input);
     if (result.error || result.status !== 0)
       throw new Error(`${command} failed: ${result.error?.message ?? result.stderr}`);
     return result.stdout;
@@ -81,20 +84,24 @@ export function createAttachmentAdapter(
     createRelease(product, version) {
       if (!/^[a-f0-9]{40}$/.test(revision)) throw new Error('Release creation requires the verified source commit.');
       const tag = releaseTag(product, version);
-      checked('gh', [
-        'release',
-        'create',
-        tag,
-        '--repo',
-        repository,
-        '--target',
-        revision,
-        '--title',
-        `uapkg ${product} ${version}`,
-        '--notes',
-        `Independent ${product} release. Verify SHASUMS256.txt with the UAPKG artifact signing key.`,
-        ...(parse(version)!.prerelease.length ? ['--latest=false', '--prerelease'] : ['--latest=true']),
-      ]);
+      checked(
+        'gh',
+        [
+          'release',
+          'create',
+          tag,
+          '--repo',
+          repository,
+          '--target',
+          revision,
+          '--title',
+          `uapkg ${product} ${version}`,
+          '--notes-file',
+          '-',
+          ...(parse(version)!.prerelease.length ? ['--latest=false', '--prerelease'] : ['--latest=true']),
+        ],
+        readReleaseNotes(product, version, workspaceRoot),
+      );
       const release = getRelease(tag);
       if (!release) throw new Error('Created release is unavailable.');
       return release;

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -10,6 +10,7 @@ import {
 } from '../attachRelease.ts';
 import { artifactName, PLATFORMS, releaseTag, type ReleaseProduct } from '../ReleaseContract.ts';
 import { inspectArtifact } from '../ReleaseArtifacts.ts';
+import { readReleaseNotes } from '../ReleaseNotes.ts';
 const directories: string[] = [];
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
@@ -66,18 +67,57 @@ describe('immutable independent release attachment', () => {
     ['cli', '2.1.0-alpha.1', true],
     ['launcher', '1.0.0', false],
     ['launcher', '1.1.0-beta.1', true],
-  ] as const)('sets GitHub release flags for %s %s', (product, version, prerelease) => {
+  ] as const)('publishes the product changelog and release flags for %s %s', (product, version, prerelease) => {
     const tag = releaseTag(product, version);
-    const execute = vi.fn((_command: string, _args: string[]) => ({
+    const root = temporary();
+    const directory = path.join(root, product === 'cli' ? 'packages/uapkg' : 'launcher');
+    mkdirSync(directory, { recursive: true });
+    const body = `### Patch Changes\n\n- A change to **${product}**.\n\n  With a [link](https://github.com/uapkg/uapkg).`;
+    writeFileSync(
+      path.join(directory, 'CHANGELOG.md'),
+      `## 9.0.0\nNewer notes\n\n## ${version}\n\n${body}\n\n## 0.1.0\nOlder notes\n`,
+    );
+    const execute = vi.fn((_command: string, _args: string[], _input?: string) => ({
       status: 0,
       stdout: JSON.stringify({ tag_name: tag, draft: false, published_at: '2026-11-01T12:34:56Z', assets: [] }),
       stderr: '',
     }));
-    createAttachmentAdapter('uapkg/uapkg', 'public-key', 'a'.repeat(40), execute).createRelease(product, version);
-    const [command, args] = execute.mock.calls[0]!;
+    createAttachmentAdapter('uapkg/uapkg', 'public-key', 'a'.repeat(40), execute, root).createRelease(product, version);
+    const [command, args, input] = execute.mock.calls[0]!;
     expect([command, ...args.slice(0, 3)]).toEqual(['gh', 'release', 'create', tag]);
     expect(args.filter((arg) => arg.startsWith('--latest'))).toEqual([`--latest=${!prerelease}`]);
     expect(args.includes('--prerelease')).toBe(prerelease);
+    expect(args.slice(args.indexOf('--notes-file'), args.indexOf('--notes-file') + 2)).toEqual(['--notes-file', '-']);
+    expect(input).toBe(body);
+  });
+  it('preserves fenced version examples, dependency-only notes, and Markdown indentation', () => {
+    const root = temporary();
+    const directory = path.join(root, 'launcher');
+    mkdirSync(directory);
+    const body = [
+      '    indented example',
+      '',
+      '~~~markdown',
+      '## 2.0.0',
+      '~~~',
+      '',
+      '- Updated dependencies []:',
+      '  - example@1.0.0',
+    ];
+    writeFileSync(path.join(directory, 'CHANGELOG.md'), ['## 1.0.0', '', ...body, '', ''].join('\r\n'));
+    expect(readReleaseNotes('launcher', '1.0.0', root)).toBe(body.join('\n'));
+  });
+  it.each(['1.0.0', '1.0.1'])('reports missing or empty notes for %s before creating a release', (version) => {
+    const root = temporary();
+    const directory = path.join(root, 'packages/uapkg');
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(path.join(directory, 'CHANGELOG.md'), '## 1.0.10\n\n- Another version\n\n## 1.0.1\n\n');
+    const execute = vi.fn(() => ({ status: 0, stdout: '', stderr: '' }));
+    const adapter = createAttachmentAdapter('uapkg/uapkg', 'public-key', 'a'.repeat(40), execute, root);
+    expect(() => adapter.createRelease('cli', version)).toThrow(
+      `No release notes for cli ${version} in ${path.join(directory, 'CHANGELOG.md')}`,
+    );
+    expect(execute).not.toHaveBeenCalled();
   });
   it.each(['cli', 'launcher'] as const)('publishes %s without npm and retries without replacements', (product) => {
     const test = fixture(product);
@@ -133,14 +173,11 @@ describe('immutable independent release attachment', () => {
     const execute = vi.fn(() => ({ status: 0, stdout: '', stderr: '' }));
     const adapter = createAttachmentAdapter('uapkg/uapkg', 'public-key', 'a'.repeat(40), execute);
     adapter.upload('uapkg-launcher@0.2.0', 'archive with spaces.tar.gz');
-    expect(execute).toHaveBeenCalledWith('gh', [
-      'release',
-      'upload',
-      'uapkg-launcher@0.2.0',
-      'archive with spaces.tar.gz',
-      '--repo',
-      'uapkg/uapkg',
-    ]);
+    expect(execute).toHaveBeenCalledWith(
+      'gh',
+      ['release', 'upload', 'uapkg-launcher@0.2.0', 'archive with spaces.tar.gz', '--repo', 'uapkg/uapkg'],
+      undefined,
+    );
     execute.mockReturnValue({ status: 1, stdout: '', stderr: 'HTTP 404' });
     expect(adapter.getRelease('uapkg-launcher@0.2.0')).toBeNull();
     execute.mockReturnValue({ status: 1, stdout: '', stderr: 'HTTP 403' });
