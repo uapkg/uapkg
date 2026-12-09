@@ -1,0 +1,64 @@
+diff --git a/dist/changesets-changelog-github.cjs.js b/dist/changesets-changelog-github.cjs.js
+index 31492b8766a104c2b011c8a3cbec91072b2c7328..af649c057ef5b17cb7a991897ff81ee597fecd2e 100644
+--- a/dist/changesets-changelog-github.cjs.js
++++ b/dist/changesets-changelog-github.cjs.js
+@@ -145,8 +145,9 @@ const changelogFunctions = {
+         user: null
+       };
+     })();
+-    const users = usersFromSummary.length ? usersFromSummary.map(userFromSummary => `[@${userFromSummary}](${GITHUB_SERVER_URL}/${userFromSummary})`).join(", ") : links.user;
+-    const prefix = [links.pull === null ? "" : ` ${links.pull}`, links.commit === null ? "" : ` ${links.commit}`, users === null ? "" : ` Thanks ${users}!`].join("");
++    const users = usersFromSummary.length ? usersFromSummary.map(userFromSummary => `[@${userFromSummary}](${GITHUB_SERVER_URL}/${userFromSummary})`) : links.user ? [links.user] : [];
++    const usersString = users.filter(user => !/^\[@MaximDevoir\]\(/i.test(user)).join(", ");
++    const prefix = [links.pull === null ? "" : ` ${links.pull}`, links.commit === null ? "" : ` ${links.commit}`, usersString ? ` Thanks ${usersString}!` : ""].join("");
+     return `\n\n-${prefix ? `${prefix} -` : ""} ${linkifyIssueRefs(firstLine, {
+       serverUrl: GITHUB_SERVER_URL,
+       repo: options.repo
+diff --git a/dist/changesets-changelog-github.esm.js b/dist/changesets-changelog-github.esm.js
+index b43c4b4617bcdc94d1d9ec7cc75e1a92c776808a..9cafa5655f0ef367bd0a909eba07644001521555 100644
+--- a/dist/changesets-changelog-github.esm.js
++++ b/dist/changesets-changelog-github.esm.js
+@@ -141,8 +141,9 @@ const changelogFunctions = {
+         user: null
+       };
+     })();
+-    const users = usersFromSummary.length ? usersFromSummary.map(userFromSummary => `[@${userFromSummary}](${GITHUB_SERVER_URL}/${userFromSummary})`).join(", ") : links.user;
+-    const prefix = [links.pull === null ? "" : ` ${links.pull}`, links.commit === null ? "" : ` ${links.commit}`, users === null ? "" : ` Thanks ${users}!`].join("");
++    const users = usersFromSummary.length ? usersFromSummary.map(userFromSummary => `[@${userFromSummary}](${GITHUB_SERVER_URL}/${userFromSummary})`) : links.user ? [links.user] : [];
++    const usersString = users.filter(user => !/^\[@MaximDevoir\]\(/i.test(user)).join(", ");
++    const prefix = [links.pull === null ? "" : ` ${links.pull}`, links.commit === null ? "" : ` ${links.commit}`, usersString ? ` Thanks ${usersString}!` : ""].join("");
+     return `\n\n-${prefix ? `${prefix} -` : ""} ${linkifyIssueRefs(firstLine, {
+       serverUrl: GITHUB_SERVER_URL,
+       repo: options.repo
+diff --git a/src/index.ts b/src/index.ts
+index 3785257fcfc6d95f2a66d7b9e9a0d6bc6cf78a6f..b5b3b7d895ec588e0edbe703ffb804b7db39ffe8 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -122,18 +122,19 @@ const changelogFunctions: ChangelogFunctions = {
+     })();
+ 
+     const users = usersFromSummary.length
+-      ? usersFromSummary
+-          .map(
+-            (userFromSummary) =>
+-              `[@${userFromSummary}](${GITHUB_SERVER_URL}/${userFromSummary})`
+-          )
+-          .join(", ")
+-      : links.user;
++      ? usersFromSummary.map(
++          (userFromSummary) =>
++            `[@${userFromSummary}](${GITHUB_SERVER_URL}/${userFromSummary})`
++        )
++      : links.user ? [links.user] : [];
++    const usersString = users
++      .filter((user) => !/^\[@MaximDevoir\]\(/i.test(user))
++      .join(", ");
+ 
+     const prefix = [
+       links.pull === null ? "" : ` ${links.pull}`,
+       links.commit === null ? "" : ` ${links.commit}`,
+-      users === null ? "" : ` Thanks ${users}!`,
++      usersString ? ` Thanks ${usersString}!` : "",
+     ].join("");
+ 
+     return `\n\n-${prefix ? `${prefix} -` : ""} ${linkifyIssueRefs(firstLine, {
