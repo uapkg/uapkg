@@ -1,7 +1,25 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { valid } from 'semver';
-import type { ReleaseProduct } from './ReleaseContract.ts';
+import { maxSatisfying, parse, valid } from 'semver';
+import { RELEASE_TAG_PREFIXES, type ReleaseProduct } from './ReleaseContract.ts';
+
+export function formatReleaseHeading(
+  repository: string,
+  product: ReleaseProduct,
+  version: string,
+  publishedTags: string[],
+): string {
+  const prefix = RELEASE_TAG_PREFIXES[product];
+  const stableVersions = publishedTags
+    .filter((tag) => tag.startsWith(prefix))
+    .map((tag) => tag.slice(prefix.length))
+    .filter((candidate) => parse(candidate)?.prerelease.length === 0);
+  const previous = maxSatisfying(stableVersions, `<${version}`);
+  const label = previous
+    ? `[${version}](https://github.com/${repository}/compare/${encodeURIComponent(prefix + previous)}...${encodeURIComponent(prefix + version)})`
+    : version;
+  return `## uapkg ${product} ${label} (${new Date().toISOString().slice(0, 10)})`;
+}
 
 export function readReleaseNotes(
   product: ReleaseProduct,

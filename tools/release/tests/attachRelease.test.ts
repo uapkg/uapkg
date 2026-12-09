@@ -13,12 +13,25 @@ import { inspectArtifact } from '../ReleaseArtifacts.ts';
 import { readReleaseNotes } from '../ReleaseNotes.ts';
 const directories: string[] = [];
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 function temporary() {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'uapkg-attachment-test-'));
   directories.push(directory);
   return directory;
+}
+function releaseCommands(tag: string, publishedTags: string[] = []) {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-16T17:01:00-08:00'));
+  return vi.fn((_command: string, args: string[], _input?: string) => ({
+    status: 0,
+    stdout: args.includes('--paginate')
+      ? publishedTags.join('\n')
+      : JSON.stringify({ tag_name: tag, draft: false, published_at: '2026-11-17T01:01:00Z', assets: [] }),
+    stderr: '',
+  }));
 }
 function fixture(product: ReleaseProduct = 'cli') {
   const directory = temporary();
@@ -63,11 +76,15 @@ function fixture(product: ReleaseProduct = 'cli') {
 }
 describe('immutable independent release attachment', () => {
   it.each([
-    ['cli', '2.0.0', false],
-    ['cli', '2.1.0-alpha.1', true],
-    ['launcher', '1.0.0', false],
-    ['launcher', '1.1.0-beta.1', true],
-  ] as const)('publishes the product changelog and release flags for %s %s', (product, version, prerelease) => {
+    ['cli', '1.9.5', false, '@uapkg/cli@1.9.4'],
+    ['cli', '2.9.5', false, '@uapkg/cli@2.9.4'],
+    ['cli', '2.10.1+build.2', false, '@uapkg/cli@2.10.0+ci.1'],
+    ['cli', '2.10.1-alpha.2', true, '@uapkg/cli@2.10.0+ci.1'],
+    ['cli', '3.0.0', false, '@uapkg/cli@2.10.1+build.1'],
+    ['launcher', '2.11.0', false, 'uapkg-launcher@2.10.1'],
+    ['launcher', '1.0.0-beta.1', true, 'uapkg-launcher@0.9.9'],
+    ['launcher', '0.9.0', false, null],
+  ] as const)('publishes the heading and flags for %s %s', (product, version, prerelease, previous) => {
     const tag = releaseTag(product, version);
     const root = temporary();
     const directory = path.join(root, product === 'cli' ? 'packages/uapkg' : 'launcher');
@@ -77,18 +94,35 @@ describe('immutable independent release attachment', () => {
       path.join(directory, 'CHANGELOG.md'),
       `## 9.0.0\nNewer notes\n\n## ${version}\n\n${body}\n\n## 0.1.0\nOlder notes\n`,
     );
-    const execute = vi.fn((_command: string, _args: string[], _input?: string) => ({
-      status: 0,
-      stdout: JSON.stringify({ tag_name: tag, draft: false, published_at: '2026-11-01T12:34:56Z', assets: [] }),
-      stderr: '',
-    }));
+    const execute = releaseCommands(tag, [
+      'uapkg-launcher@0.9.9',
+      '@uapkg/cli@3.0.0',
+      '@uapkg/cli@2.10.1+build.1',
+      '@uapkg/cli@2.10.1-alpha.1',
+      '@uapkg/cli@2.10.0+ci.1',
+      'uapkg-launcher@2.10.1',
+      '@uapkg/cli@1.9.4',
+      '@uapkg/cli@2.9.9',
+      '@uapkg/cli@2.9.4',
+      '@uapkg/registry-core@2.10.1',
+    ]);
     createAttachmentAdapter('uapkg/uapkg', 'public-key', 'a'.repeat(40), execute, root).createRelease(product, version);
-    const [command, args, input] = execute.mock.calls[0]!;
+    const [, lookup] = execute.mock.calls[0]!;
+    expect(lookup).toEqual(
+      expect.arrayContaining(['api', '--paginate', 'repos/uapkg/uapkg/releases?per_page=100', '--jq']),
+    );
+    const selection = lookup[lookup.indexOf('--jq') + 1]!;
+    expect(selection).toContain('.draft == false');
+    expect(selection).toContain('.prerelease == false');
+    const [command, args, input] = execute.mock.calls[1]!;
     expect([command, ...args.slice(0, 3)]).toEqual(['gh', 'release', 'create', tag]);
     expect(args.filter((arg) => arg.startsWith('--latest'))).toEqual([`--latest=${!prerelease}`]);
     expect(args.includes('--prerelease')).toBe(prerelease);
     expect(args.slice(args.indexOf('--notes-file'), args.indexOf('--notes-file') + 2)).toEqual(['--notes-file', '-']);
-    expect(input).toBe(body);
+    const versionText = previous
+      ? `[${version}](https://github.com/uapkg/uapkg/compare/${encodeURIComponent(previous)}...${encodeURIComponent(tag)})`
+      : version;
+    expect(input).toBe(`## uapkg ${product} ${versionText} (2026-11-17)\n\n${body}`);
   });
   it('preserves fenced version examples, dependency-only notes, and Markdown indentation', () => {
     const root = temporary();
@@ -107,7 +141,7 @@ describe('immutable independent release attachment', () => {
     writeFileSync(path.join(directory, 'CHANGELOG.md'), ['## 1.0.0', '', ...body, '', ''].join('\r\n'));
     expect(readReleaseNotes('launcher', '1.0.0', root)).toBe(body.join('\n'));
   });
-  it('requires an exact version heading and publishes an empty body when that version has no visible notes', () => {
+  it('requires a matching changelog version and emits just the heading for a release with no visible notes', () => {
     const root = temporary();
     const directory = path.join(root, 'packages/uapkg');
     mkdirSync(directory, { recursive: true });
@@ -116,11 +150,7 @@ describe('immutable independent release attachment', () => {
       '## 1.0.10\n\n- Another version\n\n## 1.0.1\n\n## 0.9.0\n\n- Older notes\n',
     );
     const tag = releaseTag('cli', '1.0.1');
-    const execute = vi.fn(() => ({
-      status: 0,
-      stdout: JSON.stringify({ tag_name: tag, draft: false, published_at: '2026-11-01T12:34:56Z', assets: [] }),
-      stderr: '',
-    }));
+    const execute = releaseCommands(tag);
     const adapter = createAttachmentAdapter('uapkg/uapkg', 'public-key', 'a'.repeat(40), execute, root);
     expect(() => adapter.createRelease('cli', '1.0.0')).toThrow(
       `No release notes for cli 1.0.0 in ${path.join(directory, 'CHANGELOG.md')}`,
@@ -130,7 +160,26 @@ describe('immutable independent release attachment', () => {
     expect(execute).toHaveBeenCalledWith(
       'gh',
       expect.arrayContaining(['release', 'create', tag, '--notes-file', '-']),
-      '',
+      '## uapkg cli 1.0.1 (2026-11-17)',
+    );
+  });
+  it('warns and publishes an unlinked heading if GitHub release history is unavailable', () => {
+    const root = temporary();
+    mkdirSync(path.join(root, 'launcher'));
+    writeFileSync(path.join(root, 'launcher/CHANGELOG.md'), '## 1.0.1\n\n- Update the launcher.\n');
+    const tag = releaseTag('launcher', '1.0.1');
+    const execute = releaseCommands(tag);
+    execute.mockReturnValueOnce({ status: 1, stdout: '', stderr: 'HTTP 503' });
+    const warning = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    createAttachmentAdapter('uapkg/uapkg', 'public-key', 'a'.repeat(40), execute, root).createRelease(
+      'launcher',
+      '1.0.1',
+    );
+    expect(warning).toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledWith(
+      'gh',
+      expect.arrayContaining(['release', 'create', tag]),
+      '## uapkg launcher 1.0.1 (2026-11-17)\n\n- Update the launcher.',
     );
   });
   it.each(['cli', 'launcher'] as const)('publishes %s without npm and retries without replacements', (product) => {

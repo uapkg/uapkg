@@ -16,7 +16,7 @@ import {
   type ReleaseProduct,
 } from './ReleaseContract.ts';
 import { signRelease, writeChecksums } from './publishRelease.ts';
-import { readReleaseNotes } from './ReleaseNotes.ts';
+import { formatReleaseHeading, readReleaseNotes } from './ReleaseNotes.ts';
 
 export interface RemoteRelease {
   tagName: string;
@@ -84,6 +84,23 @@ export function createAttachmentAdapter(
     createRelease(product, version) {
       if (!/^[a-f0-9]{40}$/.test(revision)) throw new Error('Release creation requires the verified source commit.');
       const tag = releaseTag(product, version);
+      const changelog = readReleaseNotes(product, version, workspaceRoot);
+      const history = execute('gh', [
+        'api',
+        '--paginate',
+        `repos/${repository}/releases?per_page=100`,
+        '--jq',
+        '.[] | select(.draft == false and .prerelease == false) | .tag_name',
+      ]);
+      let tags: string[] = [];
+      if (history.error || history.status !== 0) {
+        process.stderr.write(
+          `Could not look up previous releases for ${tag}. Omitting the comparison link. ${history.error?.message ?? history.stderr.trim()}\n`,
+        );
+      } else {
+        tags = history.stdout.trim().split(/\r?\n/);
+      }
+      const heading = formatReleaseHeading(repository, product, version, tags);
       checked(
         'gh',
         [
@@ -100,7 +117,7 @@ export function createAttachmentAdapter(
           '-',
           ...(parse(version)!.prerelease.length ? ['--latest=false', '--prerelease'] : ['--latest=true']),
         ],
-        readReleaseNotes(product, version, workspaceRoot),
+        changelog ? `${heading}\n\n${changelog}` : heading,
       );
       const release = getRelease(tag);
       if (!release) throw new Error('Created release is unavailable.');

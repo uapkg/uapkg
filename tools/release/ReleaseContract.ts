@@ -2,6 +2,7 @@ import { parse } from 'semver';
 
 export const PRODUCTS = ['cli', 'launcher'] as const;
 export type ReleaseProduct = (typeof PRODUCTS)[number];
+export const RELEASE_TAG_PREFIXES = { cli: '@uapkg/cli@', launcher: 'uapkg-launcher@' } as const;
 export const PLATFORMS = [
   'win-x64',
   'win-arm64',
@@ -148,7 +149,7 @@ export function assertCurrentFiles(value: unknown): asserts value is CurrentRele
 export function releaseTag(product: ReleaseProduct, version: string): string {
   assertProduct(product);
   assertExactVersion(version);
-  return `${product === 'cli' ? '@uapkg/cli@' : 'uapkg-launcher@'}${version}`;
+  return RELEASE_TAG_PREFIXES[product] + version;
 }
 export function artifactName(product: ReleaseProduct, version: string, platform: ReleasePlatform): string {
   assertProduct(product);
