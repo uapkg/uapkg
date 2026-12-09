@@ -1,6 +1,10 @@
+import { execFile, fork } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { changePluginTree, packageFiles } from '../src/core/ManagedPluginTree.ts';
 
@@ -24,6 +28,68 @@ afterEach(async () => {
 });
 
 describe('managed file and directory transitions', () => {
+  it.each(['file', 'directory'])('keeps a user %s created between planning and publication', async (kind) => {
+    const { target, source } = await fixture();
+    const path = kind === 'file' ? 'added' : 'added/mesh.cpp';
+    await put(source, path, 'same contents');
+    const racingEntry = join(target, 'added');
+    await expect(
+      changePluginTree(target, {}, source, undefined, {
+        onChange: () => {
+          if (kind === 'file') writeFileSync(racingEntry, 'same contents', { flag: 'wx' });
+          else mkdirSync(racingEntry);
+        },
+      }),
+    ).rejects.toThrow();
+    if (kind === 'file') expect(await readFile(racingEntry, 'utf8')).toBe('same contents');
+    else expect(await readdir(racingEntry)).toEqual([]);
+  });
+
+  it.each(['before-receipt', 'after-receipt', 'cross-volume-copy', 'no-hard-links'])(
+    'recovers and retries a terminated process %s',
+    async (boundary) => {
+      const { root, target, source } = await fixture();
+      await put(target, 'mesh.cpp', 'old');
+      await put(source, 'mesh.cpp', 'new');
+      await put(source, '.uapkg/integration.ts', 'integration');
+      const fixturePath = fileURLToPath(new URL('./fixtures/interruptedPluginUpdate.mjs', import.meta.url));
+      const args = ['--conditions=uapkg-source', '--experimental-strip-types'];
+      const child = fork(fixturePath, [root, 'interrupt', boundary], { execArgv: args, silent: true });
+      let diagnostics = '';
+      child.stderr!.on('data', (chunk) => {
+        diagnostics += String(chunk);
+      });
+      let interrupted = false;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          child.once('error', reject);
+          child.once('message', (message) => {
+            interrupted = message === (boundary === 'cross-volume-copy' ? 'copy-in-progress' : 'live-files-replaced');
+            child.kill('SIGKILL');
+          });
+          child.once('exit', () =>
+            interrupted ? resolve() : reject(new Error(diagnostics || 'Child exited before updating the plugin')),
+          );
+        });
+        if (boundary === 'cross-volume-copy') {
+          expect((await readdir(target)).some((file) => file.startsWith('.uapkg-publish-'))).toBe(true);
+          await expect(readFile(join(target, 'mesh.cpp'))).rejects.toMatchObject({ code: 'ENOENT' });
+        } else expect(await readFile(join(target, 'mesh.cpp'), 'utf8')).toBe('new');
+        await put(target, 'artist.txt', 'latest user edit');
+        await promisify(execFile)(process.execPath, [...args, fixturePath, root, 'retry', boundary]);
+        expect(await readFile(join(target, 'mesh.cpp'), 'utf8')).toBe('new');
+        expect(await readFile(join(target, 'artist.txt'), 'utf8')).toBe('latest user edit');
+        expect((await readdir(target)).sort()).toEqual(['.uapkg', 'artist.txt', 'mesh.cpp']);
+        expect(await readdir(join(target, '.uapkg'))).toEqual(['integration.ts']);
+        expect((await readdir(root)).sort()).toEqual(['.uapkg', 'installed', 'source']);
+        expect(await readdir(join(root, '.uapkg', 'state', 'transactions'))).toEqual([]);
+      } finally {
+        child.kill('SIGKILL');
+      }
+    },
+    15000,
+  );
+
   it('can discard only overlapping edits during patch removal while preserving other changes', async () => {
     const { target, source } = await fixture();
     await put(target, 'a.cpp', 'patched');
@@ -174,8 +240,9 @@ describe('managed file and directory transitions', () => {
       }),
     ).rejects.toThrow('Restore local files from');
     expect(await readFile(join(target, 'Data/local.txt'), 'utf8')).toBe('user file');
-    const backup = (await readdir(root)).find((name) => name.startsWith('.uapkg-update-'));
+    const transactions = join(root, '.uapkg', 'state', 'transactions');
+    const backup = (await readdir(transactions)).find((name) => name.startsWith('plugin-'));
     expect(backup).toBeDefined();
-    expect(await readFile(join(root, backup!, 'Data'), 'utf8')).toBe('original');
+    expect(await readFile(join(transactions, backup!, 'original', 'Data'), 'utf8')).toBe('original');
   });
 });

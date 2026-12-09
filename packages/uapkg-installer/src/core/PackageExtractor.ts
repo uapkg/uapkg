@@ -1,5 +1,6 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { InstallPath } from '@uapkg/common-schema';
 import { createExtractionFailedDiagnostic, DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
 import { extract as tarExtract } from 'tar';
@@ -22,13 +23,16 @@ export class PackageExtractor {
 
     try {
       const targetAbs = await workspaceInstallPath(manifestRoot, installPath);
-      const parentDir = dirname(targetAbs);
-      await mkdir(parentDir, { recursive: true });
-      tempDir = await mkdtemp(join(parentDir, '.uapkg-extract-'));
+      tempDir = await mkdtemp(join(tmpdir(), 'uapkg-extract-'));
       await tarExtract({ file: tgzPath, cwd: tempDir, strip: 1 });
       await workspaceInstallPath(manifestRoot, installPath);
       await checkDescriptor?.(tempDir);
-      return ok(await changePluginTree(targetAbs, previous, tempDir, commit));
+      return ok(
+        await changePluginTree(targetAbs, previous, tempDir, commit, undefined, {
+          workspace: manifestRoot,
+          packageName,
+        }),
+      );
     } catch (err) {
       bag.add(createExtractionFailedDiagnostic(packageName, installPath as unknown as string, String(err)));
       return bag.toFailure();

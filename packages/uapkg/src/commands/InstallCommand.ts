@@ -42,6 +42,7 @@ export class InstallCommand implements Command {
     const resolvePackages = () =>
       pm.installWithReport({
         ...this.options.resolution,
+        preview: this.options.dryRun,
         deferGitWrites: true,
         frozen: this.options.frozen,
         ignoreReleaseAge: this.options.ignoreReleaseAge === true,

@@ -125,7 +125,7 @@ describe('editing Unreal rules through the project integration entry point', () 
     ).toThrow();
     expect(readFileSync(child, 'utf8')).toBe(unknown);
     expect(readFileSync(path.join(root, 'Game.uproject'), 'utf8')).toBe('{}');
-    expect(existsSync(path.join(root, 'uapkg.integration-ownership.json'))).toBe(false);
+    expect(existsSync(path.join(root, '.uapkg/integration-ownership.json'))).toBe(false);
   });
 
   it('follows file-local symbols through #elif and ignores non-C# text in a disabled branch', () => {

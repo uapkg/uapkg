@@ -1,5 +1,6 @@
 import { resolve, sep } from 'node:path';
 import { lstat, readdir, stat, unlink } from 'node:fs/promises';
+import { projectStateDirectory } from '@uapkg/common';
 import { PackageNameSchema } from '@uapkg/common-schema';
 import { assertPatchOutsidePluginDirectories, patchBase, readProjectPatch } from '@uapkg/package-manifest';
 import { applyPluginPatch } from '#installer/patch/ApplyPluginPatch.ts';
@@ -17,7 +18,6 @@ import type {
   VerifiedRelease,
 } from '#installer/contracts/InstallerTypes.ts';
 import { VerifiedReleaseStore } from '#installer/core/VerifiedReleaseStore.ts';
-import { projectStateDirectory } from '#installer/core/ProjectStateDirectory.ts';
 import type { DownloadStatusSnapshot } from '#installer/contracts/StatusStreamTypes.ts';
 import { NoMarkerPolicy } from '#installer/safety/NoMarkerPolicy.ts';
 import { SafetyPolicyRegistry } from '#installer/safety/SafetyPolicyRegistry.ts';
@@ -40,6 +40,7 @@ import { PackageRemover } from '#installer/core/PackageRemover.ts';
 
 import { workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
 import { changePluginTree, PluginTreeConflict, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
+import { recoverPluginTransactions } from '#installer/core/PluginTransaction.ts';
 
 function unwrap<T>(result: Result<T>): T {
   if (!result.ok) throw new Error(result.diagnostics.map((entry) => entry.message).join('\n'));
@@ -297,6 +298,7 @@ export class Installer {
                   );
               }),
           },
+          { workspace, packageName: name },
         );
       });
       return true;
@@ -463,6 +465,11 @@ export class Installer {
   ): Promise<Result<InstallReport>> {
     const bag = new DiagnosticBag();
     // 1. Inspect disk
+    try {
+      if (!options.dryRun) await recoverPluginTransactions(options.manifestRoot);
+    } catch (error) {
+      return this.unexpectedFailure('interrupted plugin update', error);
+    }
     const diskResult = await this.inspector.inspect(
       options.manifestRoot,
       lockfile,
@@ -940,7 +947,17 @@ export class Installer {
           await this.checkDescriptor(runtime, action.packageName, root);
           const target = await workspaceInstallPath(manifestRoot, action.path);
           const old = await this.releases.ownedFiles(manifestRoot, action.packageName, action.path);
-          await changePluginTree(target, old, root, (files) => this.releases.record(manifestRoot, release, files));
+          await changePluginTree(
+            target,
+            old,
+            root,
+            (files) => this.releases.record(manifestRoot, release, files),
+            undefined,
+            {
+              workspace: manifestRoot,
+              packageName: action.packageName,
+            },
+          );
         });
         slots.update(slotId, { state: 'done' });
         stream.publish();

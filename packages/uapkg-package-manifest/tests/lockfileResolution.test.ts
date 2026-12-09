@@ -1,11 +1,13 @@
 import fs, { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { INTERNAL_PROFILE_HOME_ENV } from '@uapkg/common';
 import { ok } from '@uapkg/diagnostics';
 import { LockfileSchema, ManifestSchema } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { PackageManifest } from '../src/core/PackageManifest.ts';
+import { LockfileSyncIssueWriter } from '../src/io/LockfileSyncIssueWriter.ts';
 import { patchBase, patchHash, serializePluginPatch } from '../src/patch/PluginPatch.ts';
 import { resolveProjectPatchLock } from '../src/patch/ProjectPatchLock.ts';
 
@@ -28,10 +30,16 @@ function published(seconds: number) {
 }
 
 describe('lockfile resolution through PackageManifest', () => {
+  let sandbox: string;
   let directory: string;
+  let profile: string;
   let pm: PackageManifest;
   beforeEach(async () => {
-    directory = await mkdtemp(join(tmpdir(), 'uapkg-lock-resolution-'));
+    sandbox = await mkdtemp(join(tmpdir(), 'uapkg-lock-resolution-'));
+    directory = join(sandbox, 'game');
+    profile = join(sandbox, 'profile');
+    await fs.mkdir(directory);
+    vi.stubEnv(INTERNAL_PROFILE_HOME_ENV, profile);
     const registry = {
       id: 'c'.repeat(64),
       getPackageManifest: async () =>
@@ -49,7 +57,74 @@ describe('lockfile resolution through PackageManifest', () => {
   });
   afterEach(async () => {
     vi.restoreAllMocks();
-    await rm(directory, { recursive: true, force: true });
+    vi.unstubAllEnvs();
+    await rm(sandbox, { recursive: true, force: true });
+  });
+
+  it('reports the saved profile log, or every sync issue when logging fails', async () => {
+    const extras = ['extra-a', 'extra-b', 'extra-c', 'extra-d'];
+    const packages = { ...lock.packages, ...Object.fromEntries(extras.map((name) => [name, lock.packages.mesh])) };
+    await writeFile(join(directory, 'uapkg.lock'), JSON.stringify({ ...lock, packages }));
+    const result = await pm.install({ frozen: true });
+    const sync = result.diagnostics.find((item) => item.code === 'LOCKFILE_OUT_OF_SYNC');
+    expect(result.ok).toBe(false);
+    expect(sync?.data).toMatchObject({ totalIssues: 4, additionalIssues: 1 });
+    const logPath = sync!.data.logFilePath!;
+    expect(dirname(logPath)).toBe(join(profile, 'logs'));
+    expect(sync!.message).toContain(logPath);
+    const log = await readFile(logPath, 'utf8');
+    expect(log).toContain(join(directory, 'uapkg.lock'));
+    for (const name of extras) expect(log).toContain(name);
+    expect(await readdir(directory)).toEqual(['uapkg.json', 'uapkg.lock']);
+
+    const blocked = join(sandbox, 'file-instead-of-profile');
+    await writeFile(blocked, 'occupied');
+    vi.stubEnv(INTERNAL_PROFILE_HOME_ENV, blocked);
+    const failed = await pm.install({ frozen: true });
+    const inline = failed.diagnostics.find((item) => item.code === 'LOCKFILE_OUT_OF_SYNC');
+    expect(failed.diagnostics.some((item) => item.code === 'MANIFEST_WRITE_ERROR')).toBe(true);
+    expect(inline?.data).toMatchObject({ totalIssues: 4, additionalIssues: 0 });
+    expect(inline!.data.logFilePath).toBeUndefined();
+    expect(inline!.message).toContain('could not be saved');
+    for (const name of extras) expect(inline!.message).toContain(name);
+  });
+
+  it('keeps 100 reports across concurrent project writes and a clock rollback', async () => {
+    const writer = new LockfileSyncIssueWriter();
+    const issues = [{ severity: 'error' as const, code: 'EXTRA', message: 'Extra package' }];
+    const logs = join(profile, 'logs');
+    await fs.mkdir(logs, { recursive: true });
+    const prior = Array.from({ length: 102 }, (_, i) => {
+      const timestamp = new Date(Date.UTC(2025, 0, 1, 0, 0, i)).toISOString().replaceAll(':', '-');
+      return `lockfile-sync-${timestamp}-00000000-0000-4000-8000-000000000000.log`;
+    });
+    await Promise.all(prior.map((name) => writeFile(join(logs, name), '')));
+    const unrelated = 'lockfile-sync-notes.log';
+    await writeFile(join(logs, unrelated), 'keep');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.UTC(2026, 0, 1));
+      const recent = await Promise.all(
+        ['game-a', 'game-b', 'game-c'].map(async (name) => {
+          const report = await writer.write(join(sandbox, name), issues);
+          if (!report.ok) throw new Error(JSON.stringify(report.diagnostics));
+          return basename(report.value);
+        }),
+      );
+      expect(new Set(recent).size).toBe(3);
+      expect((await readdir(logs)).sort()).toEqual([...prior.slice(-97), ...recent, unrelated].sort());
+
+      vi.setSystemTime(Date.UTC(2024, 0, 1));
+      const rollback = await writer.write(directory, issues);
+      if (!rollback.ok) throw new Error(JSON.stringify(rollback.diagnostics));
+      expect(await readFile(rollback.value, 'utf8')).toContain('Extra package');
+      expect((await readdir(logs)).sort()).toEqual(
+        [...prior.slice(-96), ...recent, basename(rollback.value), unrelated].sort(),
+      );
+      expect(await readFile(join(logs, unrelated), 'utf8')).toBe('keep');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('locks a patch against its verified base and refuses frozen patch drift before writing metadata', async () => {
@@ -409,7 +484,7 @@ describe('lockfile resolution through PackageManifest', () => {
     expect((await readdir(directory)).filter((name) => name.startsWith('.uapkg.'))).toEqual([]);
   });
 
-  it('updates existing symlink destinations while preserving links and staging on each destination volume', async (context) => {
+  it('preserves file links and uses a destination-side copy only when the state rename crosses volumes', async (context) => {
     const manifestTarget = join(directory, 'manifest-target', 'project.json');
     const lockTarget = join(directory, 'lock-target', 'project.lock');
     await fs.mkdir(dirname(manifestTarget));
@@ -428,8 +503,12 @@ describe('lockfile resolution through PackageManifest', () => {
     }
     const rename = fs.rename;
     const replacements: Array<{ from: string; to: string }> = [];
+    const transactions = join(directory, '.uapkg', 'state', 'transactions');
     vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-      replacements.push({ from: String(from), to: String(to) });
+      if (String(to) === manifestTarget && String(from).startsWith(transactions))
+        throw Object.assign(new Error('Across volumes'), { code: 'EXDEV' });
+      if (String(to) === manifestTarget || String(to) === lockTarget)
+        replacements.push({ from: String(from), to: String(to) });
       return rename(from, to);
     });
     const stagedManifest = ManifestSchema.parse({ ...project, dependencies: { mesh: '^1.0.2' } });
@@ -442,7 +521,9 @@ describe('lockfile resolution through PackageManifest', () => {
     expect(JSON.parse(await readFile(manifestTarget, 'utf8')).dependencies.mesh).toBe('^1.0.2');
     expect(JSON.parse(await readFile(lockTarget, 'utf8')).packages.mesh.version).toBe('1.0.2');
     expect(replacements).toHaveLength(2);
-    for (const replacement of replacements) expect(dirname(replacement.from)).toBe(dirname(replacement.to));
+    expect(dirname(replacements.find(({ to }) => to === manifestTarget)!.from)).toBe(dirname(manifestTarget));
+    expect(dirname(dirname(replacements.find(({ to }) => to === lockTarget)!.from))).toBe(transactions);
+    expect(await readdir(transactions)).toEqual([]);
     expect(await readdir(dirname(manifestTarget))).toEqual(['project.json']);
     expect(await readdir(dirname(lockTarget))).toEqual(['project.lock']);
   });

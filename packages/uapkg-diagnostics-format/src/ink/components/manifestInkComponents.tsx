@@ -125,9 +125,13 @@ function LockfileOutOfSync({ diagnostic }: DiagnosticBodyProps): ReactElement {
         </Text>
       ))}
       {data.additionalIssues > 0 ? <Text>There are {data.additionalIssues} additional errors.</Text> : null}
-      <Text>
-        View full list at: <Text color="cyan">{data.logFilePath}</Text>
-      </Text>
+      {data.logFilePath ? (
+        <Text>
+          View full list at: <Text color="cyan">{data.logFilePath}</Text>
+        </Text>
+      ) : (
+        <Text>The full report could not be saved.</Text>
+      )}
     </Box>
   );
 }

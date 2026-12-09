@@ -307,6 +307,7 @@ export class PatchCommand {
             await attributes?.verify();
             await installer.recordCapturedPatch(cwd, release, nextEntry, owned);
           },
+          name,
         );
         if (!written.ok) throw new Error(written.diagnostics.map((d) => d.message).join(' '));
       }

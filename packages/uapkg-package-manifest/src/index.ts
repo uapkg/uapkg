@@ -35,7 +35,7 @@ export { LockfileSyncIssueWriter } from '#package-manifest/io/LockfileSyncIssueW
 export { LockfileWriter } from '#package-manifest/io/LockfileWriter.ts';
 export { ManifestReader } from '#package-manifest/io/ManifestReader.ts';
 export { ManifestWriter } from '#package-manifest/io/ManifestWriter.ts';
-export { ManifestInstallWriter } from '#package-manifest/io/ManifestInstallWriter.ts';
+export { ManifestInstallWriter, recoverManifestTransactions } from '#package-manifest/io/ManifestInstallWriter.ts';
 export { LockfileSync } from '#package-manifest/resolver/LockfileSync.ts';
 export {
   assertPatchOutsidePluginDirectories,

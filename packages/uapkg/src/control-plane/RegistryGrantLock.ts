@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename, stat, unlink, utimes } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, rename, unlink, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const LOCK_FILE_VERSION = 1;
@@ -21,6 +21,7 @@ export interface RegistryGrantLock {
 
 export interface FileRegistryGrantLockOptions {
   readonly waitTimeoutMs?: number;
+  readonly timeoutMessage?: string;
   readonly staleAfterMs?: number;
   readonly pollIntervalMs?: number;
   readonly heartbeatIntervalMs?: number;
@@ -36,6 +37,7 @@ export interface FileRegistryGrantLockOptions {
  */
 export class FileRegistryGrantLock implements RegistryGrantLock {
   private readonly waitTimeoutMs: number;
+  private readonly timeoutMessage: string;
   private readonly staleAfterMs: number;
   private readonly pollIntervalMs: number;
   private readonly heartbeatIntervalMs: number;
@@ -48,6 +50,9 @@ export class FileRegistryGrantLock implements RegistryGrantLock {
     options: FileRegistryGrantLockOptions = {},
   ) {
     this.waitTimeoutMs = positiveMilliseconds(options.waitTimeoutMs, DEFAULT_WAIT_TIMEOUT_MS);
+    this.timeoutMessage =
+      options.timeoutMessage ??
+      'Timed out waiting for another UAPKG process to finish using the saved login for this registry.';
     this.staleAfterMs = positiveMilliseconds(options.staleAfterMs, DEFAULT_STALE_AFTER_MS);
     this.pollIntervalMs = positiveMilliseconds(options.pollIntervalMs, DEFAULT_POLL_INTERVAL_MS);
     this.heartbeatIntervalMs = positiveMilliseconds(
@@ -80,11 +85,7 @@ export class FileRegistryGrantLock implements RegistryGrantLock {
     while (!(await this.tryAcquire(lockPath, owner))) {
       if (await this.reclaimIfStale(lockPath)) continue;
       const remaining = deadline - this.now();
-      if (remaining <= 0) {
-        throw new Error(
-          'Timed out waiting for another UAPKG process to finish using the saved login for this registry.',
-        );
-      }
+      if (remaining <= 0) throw new Error(this.timeoutMessage);
       await this.sleep(Math.min(this.pollIntervalMs, remaining));
     }
 
@@ -122,13 +123,14 @@ export class FileRegistryGrantLock implements RegistryGrantLock {
   }
 
   private async reclaimIfStale(lockPath: string): Promise<boolean> {
-    let lockStat: Awaited<ReturnType<typeof stat>>;
+    let lockStat: Awaited<ReturnType<typeof lstat>>;
     try {
-      lockStat = await stat(lockPath);
+      lockStat = await lstat(lockPath);
     } catch (error) {
       if (errorCode(error) === 'ENOENT') return true;
       throw new Error('Unable to inspect the UAPKG registry-grant lock.', { cause: error });
     }
+    if (!lockStat.isFile()) throw new Error(`Expected a regular UAPKG lock file at "${lockPath}".`);
 
     const observedOwner = await readOwner(lockPath);
     if (observedOwner) {

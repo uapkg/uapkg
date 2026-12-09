@@ -20,7 +20,7 @@ export class PackageRemover {
     const bag = new DiagnosticBag();
     try {
       const target = await workspaceInstallPath(manifestRoot, installPath);
-      await changePluginTree(target, previous, undefined, forget);
+      await changePluginTree(target, previous, undefined, forget, undefined, { workspace: manifestRoot, packageName });
       return ok(undefined);
     } catch (err) {
       bag.add(createDiskRemoveFailedDiagnostic(packageName, installPath as unknown as string, String(err)));

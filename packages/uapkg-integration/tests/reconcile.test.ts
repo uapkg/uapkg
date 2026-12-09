@@ -1,16 +1,18 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   defineIntegration,
   reconcileIntegration,
   type IntegrationDefinition,
   type IntegrationInput,
 } from '../src/index.ts';
+import { planWorkspaceIntegration } from '../src/runtime.ts';
 
 let root: string;
-const ledger = 'uapkg.integration-ownership.json';
+const ledger = '.uapkg/integration-ownership.json';
 function write(file: string, text: string): void {
   const full = path.join(root, file);
   fs.mkdirSync(path.dirname(full), { recursive: true });
@@ -259,6 +261,79 @@ describe('source edits', () => {
 });
 
 describe('transaction recovery', () => {
+  const journal = '.uapkg/state/integration-transaction.json';
+
+  it('keeps previews and no-op runs read-only and stores a failed commit in ignored state', async () => {
+    write(project, '{}');
+    run();
+    const directPlugins = [direct('Native')];
+    await planWorkspaceIntegration(
+      { workspaceRoot: root, workspaceKind: 'project', integrations: [], directPlugins, complete: true },
+      true,
+    );
+    expect(exists('.uapkg')).toBe(false);
+
+    const rename = fs.renameSync;
+    const failure = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (to === path.join(root, project)) throw new Error('Cannot save descriptor');
+      rename(from, to);
+    });
+    try {
+      expect(() => run({ directPlugins })).toThrow('Cannot save descriptor');
+    } finally {
+      failure.mockRestore();
+    }
+    expect(JSON.parse(read(journal)).pid).toBe(0);
+    expect(read('.uapkg/state/.gitignore')).toBe('*\n');
+    expect(fs.readdirSync(path.join(root, '.uapkg'))).toEqual(['state']);
+    run({ directPlugins });
+    expect(exists(journal)).toBe(false);
+    expect(JSON.parse(read(project)).Plugins).toEqual([{ Name: 'Native', Enabled: true }]);
+  });
+  it('stages in project state and uses an atomic sibling rename only on a different volume', () => {
+    write(project, '{}');
+    const destination = path.join(root, project);
+    const transactions = path.join(root, '.uapkg/state/transactions');
+    const sources: string[] = [];
+    const rename = fs.renameSync;
+    const simulatedMount = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (to === destination) {
+        const source = String(from);
+        sources.push(source);
+        if (path.dirname(source) !== root) throw Object.assign(new Error('different volumes'), { code: 'EXDEV' });
+        expect(read(path.relative(root, source))).toContain('Native');
+      }
+      rename(from, to);
+    });
+    try {
+      run({ directPlugins: [direct('Native')] });
+    } finally {
+      simulatedMount.mockRestore();
+    }
+    expect(sources).toHaveLength(2);
+    expect(path.dirname(path.dirname(sources[0]))).toBe(transactions);
+    expect(path.dirname(sources[1])).toBe(root);
+    expect(fs.existsSync(sources[1])).toBe(false);
+    expect(fs.readdirSync(transactions)).toEqual([]);
+    expect(fs.readdirSync(path.join(root, '.uapkg')).sort()).toEqual(['integration-ownership.json', 'state']);
+  });
+  it('removes abandoned staging and its registered destination-volume temporary while leaving active work alone', () => {
+    const transactions = '.uapkg/state/transactions';
+    const id = '12345678-1234-4234-8234-123456789abc';
+    const dead = 'integration-2147483647-' + id;
+    const active = 'integration-' + process.pid + '-' + id;
+    write(transactions + '/' + dead + '/pending', 'staging');
+    write(transactions + '/' + dead + '/fallback.json', JSON.stringify(moduleFile));
+    write(transactions + '/' + active + '/pending', 'active staging');
+    const fallback = path.join(path.dirname(moduleFile), '.uapkg-' + dead + '.tmp');
+    write(fallback, 'unpublished content');
+    write(moduleFile, source);
+    run();
+    expect(exists(transactions + '/' + dead)).toBe(false);
+    expect(exists(fallback)).toBe(false);
+    expect(read(transactions + '/' + active + '/pending')).toBe('active staging');
+    expect(read(moduleFile)).toBe(source);
+  });
   it('preflights a read-only target before applying other writable edits', () => {
     write(project, '{"Modules":[{"Name":"Game"}]}');
     write(moduleFile, source);
@@ -276,10 +351,9 @@ describe('transaction recovery', () => {
       fs.chmodSync(path.join(root, moduleFile), 0o666);
     }
   });
-  it('rolls forward a previously interrupted edit and refuses to overwrite unrelated edits', () => {
+  it('recovers an interrupted edit and refuses to overwrite unrelated edits', () => {
     write(project, '{"Before":true}');
     write(moduleFile, 'first');
-    const journal = '.uapkg/integration-transaction.json';
     const record = JSON.stringify({
       version: 1,
       pid: 0,
@@ -289,20 +363,32 @@ describe('transaction recovery', () => {
       ],
     });
     write(journal, record);
+    const digest = createHash('sha256').update(record).digest('hex');
+    const claim = path.join(path.dirname(journal), 'integration-recovery-' + digest + '-0.json');
+    write(claim, JSON.stringify(process.pid));
+    expect(() => run()).toThrow(/Another process is recovering/);
+    expect(read(project)).toBe('{"Before":true}');
+    const unrelated = path.join(path.dirname(journal), 'integration-recovery-' + '1'.repeat(64) + '-0.json');
+    write(unrelated, JSON.stringify(process.pid));
+    write(claim, '2147483647');
     run();
     expect(read(project)).toBe('{"After":true}');
     expect(exists(journal)).toBe(false);
+    expect(exists(claim)).toBe(false);
+    expect(exists(unrelated)).toBe(true);
     write(journal, record);
+    write(claim, '2147483647');
     write(project, '{"User":true}');
     expect(() => run()).toThrow(/changed during the transaction/);
     expect(read(project)).toBe('{"User":true}');
     expect(exists(journal)).toBe(true);
+    expect(exists(claim)).toBe(true);
   });
   it('rejects a journal pointing into an installed package', () => {
     const file = 'Plugins/Child/Child.uplugin';
     write(file, '{}');
     write(
-      '.uapkg/integration-transaction.json',
+      journal,
       JSON.stringify({ version: 1, pid: 0, changes: [{ file, before: '{}', after: '{"Changed":true}' }] }),
     );
     expect(() => run()).toThrow(/Invalid integration transaction target/);

@@ -3,7 +3,11 @@ import { link, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vite-plus/test';
-import { projectStateDirectory } from '../src/core/ProjectStateDirectory.ts';
+import {
+  projectStateDirectory,
+  projectTransactionsDirectory,
+  projectTransactionsDirectorySync,
+} from '../src/paths/ProjectStateDirectory.ts';
 
 let temp: string, workspace: string;
 beforeEach(async () => {
@@ -26,16 +30,33 @@ it('writes a self-ignoring rule on use and keeps project files visible to Git', 
       env: { ...process.env, GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_NOSYSTEM: '1' },
     });
   git('init', '--template=', '-q');
-  const visible = ['uapkg.json', 'uapkg.lock', 'patches/mesh.patch', '.uapkg/config.json', '.uapkg/integration.ts'];
-  const hidden = ['.uapkg/state/.gitignore', '.uapkg/state/links/mesh/link.json', '.uapkg/state/installed/mesh.json'];
+  const visible = [
+    'uapkg.json',
+    'uapkg.lock',
+    'patches/mesh.patch',
+    '.uapkg/config.json',
+    '.uapkg/integration.ts',
+    '.uapkg/integration-ownership.json',
+  ];
+  const hidden = [
+    '.uapkg/state/.gitignore',
+    '.uapkg/state/links/mesh/link.json',
+    '.uapkg/state/installed/mesh.json',
+    '.uapkg/state/transactions/test/journal.json',
+    '.uapkg/state/lifecycle-work/test/output',
+  ];
   const state = await projectStateDirectory(workspace, 'read');
   await projectStateDirectory(workspace, 'backfill');
   expect(await readdir(workspace)).toEqual(['.git']);
   await Promise.all(Array.from({ length: 8 }, () => projectStateDirectory(workspace, 'write')));
   await Promise.all(
-    ['patches', '.uapkg/state/links/mesh', '.uapkg/state/installed'].map((dir) =>
-      mkdir(join(workspace, dir), { recursive: true }),
-    ),
+    [
+      'patches',
+      '.uapkg/state/links/mesh',
+      '.uapkg/state/installed',
+      '.uapkg/state/transactions/test',
+      '.uapkg/state/lifecycle-work/test',
+    ].map((dir) => mkdir(join(workspace, dir), { recursive: true })),
   );
   for (const file of [...visible, ...hidden.slice(1)]) await writeFile(join(workspace, file), '{}');
   expect(
@@ -50,6 +71,20 @@ it('writes a self-ignoring rule on use and keeps project files visible to Git', 
   await projectStateDirectory(workspace, 'backfill');
   await projectStateDirectory(workspace, 'backfill');
   expect(await readFile(join(state, '.gitignore'), 'utf8')).toBe(custom + '\n*\n');
+});
+
+it('looks for transactions without creating state and rejects a redirected transaction directory', async () => {
+  const transactions = join(workspace, '.uapkg', 'state', 'transactions');
+  expect(await projectTransactionsDirectory(workspace, false)).toBe(transactions);
+  expect(projectTransactionsDirectorySync(workspace, false)).toBe(transactions);
+  expect(await readdir(workspace)).toEqual([]);
+  const outside = join(temp, 'outside');
+  await mkdir(outside);
+  await projectStateDirectory(workspace, 'write');
+  await symlink(outside, transactions, 'junction');
+  await expect(projectTransactionsDirectory(workspace, true)).rejects.toThrow('Rename it');
+  expect(() => projectTransactionsDirectorySync(workspace, true)).toThrow('Rename it');
+  expect(await readdir(outside)).toEqual([]);
 });
 
 it('refuses linked state directories or ignore files without changing their targets', async () => {

@@ -231,7 +231,7 @@ export async function removeSavedPatch(
     raw.lockfileVersion = Object.values(raw.packages).some((item) => item.patch) ? PATCHED_LOCKFILE_VERSION : 1;
     edits.push({ name: 'uapkg.lock', expected: lockText, contents: JSON.stringify(raw, null, 2) + '\n' });
   }
-  const commit = async (record: () => Promise<void>) => {
+  const commit = async (record: () => Promise<void>, receiptPackage?: string) => {
     const [currentManifest, currentLock] = await Promise.all([
       projectText(root.cwd, 'uapkg.json'),
       projectText(root.cwd, 'uapkg.lock'),
@@ -240,7 +240,7 @@ export async function removeSavedPatch(
       throw new Error(
         `The project manifest or lockfile changed during patch removal. Retry "uapkg patch remove ${name}".`,
       );
-    const written = await new ManifestInstallWriter().writeCapture(root.cwd, edits, record);
+    const written = await new ManifestInstallWriter().writeCapture(root.cwd, edits, record, receiptPackage);
     if (!written.ok) throw new Error(written.diagnostics.map((item) => item.message).join('\n'));
   };
   let reverted = false;
@@ -286,7 +286,7 @@ export async function removeSavedPatch(
           onDiscardEdit: dryRun ? (file) => discardedEdits.push(file) : undefined,
           onChange: scope ? (path, action) => installedChanges.push({ path, action }) : undefined,
         },
-        commit,
+        (record) => commit(record, name),
       );
     }
   }

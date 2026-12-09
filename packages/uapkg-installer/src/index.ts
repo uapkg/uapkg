@@ -38,6 +38,7 @@ export { describeSwitchEffects, switchRequiresForce } from '#installer/core/Plug
 export { observePluginLink, type ObservedPluginLink } from '#installer/core/ObservedPluginLink.ts';
 export { checkoutDescriptor, lockedPlugin, pluginInstallPath } from '#installer/core/LocalPluginCheckout.ts';
 export { packageFiles } from '#installer/core/ManagedPluginTree.ts';
+export { recoverPluginTransactions } from '#installer/core/PluginTransaction.ts';
 export { installedWithPatch, patchRemovalInstallPath } from '#installer/core/VerifiedReleaseStore.ts';
 export { IntegrityVerifier } from '#installer/core/IntegrityVerifier.ts';
 export {

@@ -7,7 +7,7 @@ import type { VerifiedRelease } from '@uapkg/installer';
 import { reconcileIntegration } from '@uapkg/integration';
 import { ManifestSchema } from '@uapkg/package-manifest-schema';
 import { expect, it, vi } from 'vite-plus/test';
-import { runWorkspaceLifecycle, type WorkspaceLifecycleOptions } from '../src/index.ts';
+import { getLifecycleWorkDir, runWorkspaceLifecycle, type WorkspaceLifecycleOptions } from '../src/index.ts';
 
 it('runs a shared leaf once, propagates integration failure through empty intermediaries and resumes safely', async () => {
   const temp = await mkdtemp(path.join(os.tmpdir(), 'uapkg-diamond-'));
@@ -44,13 +44,10 @@ it('runs a shared leaf once, propagates integration failure through empty interm
         `import fs from 'node:fs'; import path from 'node:path'; export default ({workspaceRoot})=>fs.appendFileSync(path.join(workspaceRoot,'events'),'${name}\\n');`,
       );
       if (['leaf', 'parent', 'unrelated'].includes(name)) {
-        const condition =
-          name === 'leaf'
-            ? "if (!fs.existsSync(path.resolve('../../..','retry-ok'))) throw new Error('fixture failure');"
-            : '';
+        const condition = name === 'leaf' ? "if (!fs.existsSync('retry-ok')) throw new Error('fixture failure');" : '';
         await writeFile(
           path.join(source, '.uapkg/integration.mjs'),
-          `import fs from 'node:fs'; import path from 'node:path'; ${condition} export default {setupProject:{plugins:['${name}Host']}};`,
+          `import fs from 'node:fs'; ${condition} export default {setupProject:{plugins:['${name}Host']}};`,
         );
       }
       releases.push({
@@ -96,7 +93,8 @@ it('runs a shared leaf once, propagates integration failure through empty interm
     expect(await enabled()).toEqual(['Previous', 'parent', 'unrelatedHost']);
     const events = await readFile(path.join(workspaceRoot, 'events'), 'utf8');
     expect(events.trim().split('\n')).toEqual(['leaf', 'left', 'right', 'parent', 'unrelated']);
-    await writeFile(path.join(workspaceRoot, 'retry-ok'), '');
+    const leaf = releases.find((release) => release.packageName === 'leaf')!;
+    await writeFile(path.join(getLifecycleWorkDir(workspaceRoot, leaf), 'retry-ok'), '');
     expect(
       await runWorkspaceLifecycle({
         ...options,

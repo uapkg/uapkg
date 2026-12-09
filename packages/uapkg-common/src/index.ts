@@ -23,6 +23,14 @@ export { stableStringify } from '#common/json/stableStringify.ts';
 export { normalizeUrl } from '#common/normalize/normalizeUrl.ts';
 // Paths
 export { normalizePath, toForwardSlash } from '#common/paths/forwardSlash.ts';
+export {
+  installedReceiptPath,
+  projectStateDirectory,
+  projectStateDirectorySync,
+  projectTransactionsDirectory,
+  projectTransactionsDirectorySync,
+  stateDirectoryExists,
+} from '#common/paths/ProjectStateDirectory.ts';
 // Runtime profile
 export { useForce, withForce } from '#common/runtime/CommandForce.ts';
 export {

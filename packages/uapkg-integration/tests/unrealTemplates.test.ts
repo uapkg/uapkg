@@ -80,7 +80,7 @@ it.skipIf(!engine)(
         return { owner, definition: { setupModules: [edit], setupTargets: [edit] } };
       });
       expect(run(integrations).changedFiles.sort()).toEqual(
-        [...originals.keys(), 'uapkg.integration-ownership.json'].sort(),
+        [...originals.keys(), '.uapkg/integration-ownership.json'].sort(),
       );
       for (const file of originals.keys()) {
         const edited = readFileSync(path.join(root, file), 'utf8');

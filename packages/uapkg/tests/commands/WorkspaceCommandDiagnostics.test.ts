@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vite-plus/test';
@@ -33,6 +33,9 @@ it.each([
 
 it('reports an already unlinked plugin successfully even without a lockfile', async () => {
   expect((await fixtureCli(project, ['unlink', 'mesh'])).trim()).toBe('mesh is already unlinked.');
+  expect(await readdir(join(project, '.uapkg'))).toEqual(['state']);
+  expect(await readdir(join(project, '.uapkg', 'state', 'locks'))).toEqual([]);
+  expect(await readFile(join(project, '.uapkg', 'state', '.gitignore'), 'utf8')).toBe('*\n');
   const result = JSON.parse(await fixtureCli(project, ['unlink', 'mesh', '--json']));
   expect(result).toMatchObject({ status: 'ok', command: 'unlink', diagnostics: [], data: { packageName: 'mesh' } });
 });
@@ -81,4 +84,17 @@ it('reads patch status --diff without creating project state', async () => {
   const result = JSON.parse(await fixtureCli(project, ['patch', 'status', 'mesh', '--diff', '--json'], 1));
   expect(result.diagnostics[0]).toMatchObject({ code: 'PLUGIN_PATCH_FAILED', data: { action: 'status' } });
   expect(await readdir(project)).toEqual(['uapkg.json']);
+});
+
+it('reports a blocked recovery before update planning in JSON output', async () => {
+  const state = join(project, '.uapkg', 'state');
+  await mkdir(state, { recursive: true });
+  await writeFile(join(state, 'transactions'), 'local contents');
+  const result = JSON.parse(await fixtureCli(project, ['update', '--json'], 1));
+  expect(result).toMatchObject({
+    command: 'update',
+    status: 'error',
+    diagnostics: [{ code: 'WORKSPACE_RECOVERY_FAILED', message: expect.stringContaining('transactions') }],
+  });
+  expect(await readFile(join(state, 'transactions'), 'utf8')).toBe('local contents');
 });

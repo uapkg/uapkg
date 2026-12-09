@@ -1,8 +1,10 @@
 import { dirname, join, resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { DiagnosticBag } from '@uapkg/diagnostics';
-import { withForce } from '@uapkg/common';
+import { projectStateDirectory, stateDirectoryExists, withForce } from '@uapkg/common';
 import { PackageNameSchema } from '@uapkg/common-schema';
+import { recoverPluginTransactions } from '@uapkg/installer';
+import { recoverManifestTransactions } from '@uapkg/package-manifest';
 import type { Recorder } from '@uapkg/session';
 import { FileRegistryGrantLock } from '#cli/control-plane/RegistryGrantLock.ts';
 import { PermissionsCommand } from '#cli/commands/PermissionsCommand.ts';
@@ -40,14 +42,14 @@ function workspaceCommandContext(line: UAPKGCommandLine) {
   return {
     command: line.command,
     heading: ['uapkg', line.command, action, packageName].filter(Boolean).join(' '),
-    json: line.command === 'patch' ? line.json : line.outputFormat === 'json',
+    json: line.command === 'patch' ? line.json === true : line.outputFormat === 'json',
     data: { ...(packageName ? { packageName } : {}), ...(action ? { action } : {}) },
   };
 }
 
 function reportWorkspaceFailure(
   root: CompositionRoot,
-  context: NonNullable<ReturnType<typeof workspaceCommandContext>>,
+  context: { command: string; json: boolean; data?: Record<string, string> },
   code: string,
   error: unknown,
 ): number {
@@ -125,8 +127,27 @@ export class UAPKGApplication {
         !('dryRun' in commandLine && commandLine.dryRun) &&
         !(commandLine.command === 'permissions' && commandLine.action === 'list')
       ) {
-        const lock = new FileRegistryGrantLock(join(root.cwd, '.uapkg', 'locks'));
-        return await lock.withLock('workspace', 'install', () => this.dispatch(commandLine, root));
+        const directory = join(await projectStateDirectory(root.cwd, 'write'), 'locks');
+        // Reject an existing link. The lock writer creates a missing directory with private permissions.
+        await stateDirectoryExists(directory, false);
+        const lock = new FileRegistryGrantLock(directory, {
+          timeoutMessage: 'Timed out waiting for another uapkg command to finish in this workspace.',
+        });
+        return await lock.withLock('workspace', 'install', async () => {
+          try {
+            await recoverManifestTransactions(root.cwd);
+            await recoverPluginTransactions(root.cwd);
+          } catch (error) {
+            const output = context ?? {
+              command: commandLine.command,
+              json:
+                ('outputFormat' in commandLine && commandLine.outputFormat === 'json') ||
+                ('json' in commandLine && commandLine.json === true),
+            };
+            return reportWorkspaceFailure(root, output, 'WORKSPACE_RECOVERY_FAILED', error);
+          }
+          return this.dispatch(commandLine, root);
+        });
       }
       return await this.dispatch(commandLine, root);
     } catch (error) {

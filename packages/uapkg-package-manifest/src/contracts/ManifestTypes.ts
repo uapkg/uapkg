@@ -72,6 +72,8 @@ export interface ManifestInstallReport {
 }
 
 export interface ManifestInstallOptions extends ResolverOptions {
+  /** Report an interrupted write without running recovery during a preview. */
+  readonly preview?: boolean;
   readonly deferGitWrites?: boolean;
   /** The manifest as it was before `add`, `update`, or `remove` changed its dependencies. */
   readonly originalManifest?: Manifest;

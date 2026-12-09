@@ -122,6 +122,29 @@ describe('PackService', () => {
       fs.rmSync(unpacked, { recursive: true, force: true });
     }
   });
+  it('excludes project state even from declared lifecycle inputs', async () => {
+    const root = createTempDir();
+    try {
+      writeBasicPluginFixture(root);
+      fs.mkdirSync(path.join(root, '.uapkg/state'), { recursive: true });
+      fs.writeFileSync(path.join(root, '.uapkg/state/integration-transaction.json'), '{}');
+      fs.writeFileSync(
+        path.join(root, '.uapkg/integration.mjs'),
+        "import journal from './state/integration-transaction.json'; export default { journal };",
+      );
+      expect(await new PackService().pack({ cwd: root, dryRun: true })).toMatchObject({
+        ok: false,
+        diagnostics: [
+          {
+            code: 'PACK_LIFECYCLE_INVALID',
+            message: expect.stringContaining('.uapkg/state/integration-transaction.json'),
+          },
+        ],
+      });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
   it('provisions an explicit runtime only for an executing prepack, and reports a failed prepack before writing', async () => {
     const root = createTempDir();
     try {
@@ -168,7 +191,7 @@ describe('PackService', () => {
       fs.mkdirSync(path.join(root, 'Plugins/nested'), { recursive: true });
       fs.writeFileSync(path.join(root, 'uapkg.lock'), JSON.stringify({ packages: { nested: {} } }));
       fs.writeFileSync(path.join(root, 'Plugins/nested/Nested.uplugin'), '{}');
-      fs.writeFileSync(path.join(root, 'uapkg.integration-ownership.json'), '{}');
+      fs.writeFileSync(path.join(root, '.uapkg/integration-ownership.json'), '{}');
       fs.writeFileSync(path.join(root, '.uapkg/config.json'), '{}');
       fs.writeFileSync(path.join(root, '.uapkg/helper.ts'), 'export const value: number = 3;');
       fs.writeFileSync(
@@ -189,7 +212,7 @@ describe('PackService', () => {
         expect.arrayContaining(['.uapkg/helper.ts', '.uapkg/integration.mjs', 'generated.txt']),
       );
       expect(result.value.files).not.toContain('Plugins/nested/Nested.uplugin');
-      expect(result.value.files).not.toContain('uapkg.integration-ownership.json');
+      expect(result.value.files).not.toContain('.uapkg/integration-ownership.json');
       expect(result.value.files).not.toContain('.uapkg/config.json');
       expect(fs.readFileSync(path.join(root, 'generated.txt'), 'utf8')).toBe('x');
       fs.unlinkSync(path.join(root, 'Plugin.uplugin'));

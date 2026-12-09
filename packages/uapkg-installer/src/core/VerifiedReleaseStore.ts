@@ -15,7 +15,12 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { resolveActiveUapkgProfileRoot } from '@uapkg/common';
+import {
+  installedReceiptPath,
+  projectStateDirectory,
+  resolveActiveUapkgProfileRoot,
+  stateDirectoryExists,
+} from '@uapkg/common';
 import {
   InstallPathSchema,
   PackageNameSchema,
@@ -26,7 +31,6 @@ import {
 } from '@uapkg/common-schema';
 import { acquireGitSource, gitSnapshotIntegrity } from '@uapkg/package-manifest';
 import { isOwnedFiles, packageFiles, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
-import { projectStateDirectory, stateDirectoryExists } from '#installer/core/ProjectStateDirectory.ts';
 import { workspaceInstallEntry } from '#installer/core/WorkspaceInstallPath.ts';
 import type { LockDependency } from '@uapkg/package-manifest-schema';
 import { extract } from 'tar';
@@ -38,10 +42,7 @@ async function digest(file: string): Promise<string> {
   return 'sha256:' + hash.digest('hex');
 }
 
-export function installedReceiptPath(workspace: string, packageName: string): string {
-  const key = createHash('sha256').update(packageName).digest('hex');
-  return join(workspace, '.uapkg', 'state', 'installed', key + '.json');
-}
+export { installedReceiptPath };
 
 async function physicalLocation(workspace: string, target: string, expectedIdentity?: string): Promise<string> {
   const info = await lstat(target, { bigint: true });

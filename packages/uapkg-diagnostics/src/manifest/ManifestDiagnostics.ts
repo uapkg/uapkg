@@ -42,7 +42,7 @@ export type LockfileOutOfSyncDiagnostic = DiagnosticBase<
     }[];
     readonly totalIssues: number;
     readonly additionalIssues: number;
-    readonly logFilePath: string;
+    readonly logFilePath?: string;
   }
 >;
 
@@ -152,18 +152,25 @@ export function createLockfileOutOfSyncDiagnostic(
     readonly packageName?: string;
   }[],
   totalIssues: number,
-  logFilePath: string,
+  logFilePath?: string,
 ): LockfileOutOfSyncDiagnostic {
+  const summary = 'Lockfile is out of sync with the current manifest and registry state.';
   return {
     level: 'error',
     code: 'LOCKFILE_OUT_OF_SYNC',
-    message: 'Lockfile is out of sync with the current manifest and registry state.',
+    message: logFilePath
+      ? `${summary} View the full error list at: ${logFilePath}`
+      : [
+          summary,
+          'The full report could not be saved.',
+          ...issues.map((issue) => `[${issue.code}] ${issue.message}`),
+        ].join('\n'),
     hint: 'Run `uapkg install` or `uapkg update` to regenerate the lockfile before using `--frozen`.',
     data: {
       issues,
       totalIssues,
       additionalIssues: Math.max(0, totalIssues - issues.length),
-      logFilePath,
+      ...(logFilePath && { logFilePath }),
     },
   };
 }

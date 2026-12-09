@@ -1,4 +1,3 @@
-import { join } from 'node:path';
 import { DEFAULT_PACKAGE_MINIMUM_RELEASE_AGE } from '@uapkg/common';
 import { type PackageName, PackageNameSchema, VersionRangeSchema } from '@uapkg/common-schema';
 import type { ConfigInstance } from '@uapkg/config';
@@ -7,7 +6,9 @@ import {
   createForbiddenOverridesDiagnostic,
   createIntegrityMismatchDiagnostic,
   createLockfileOutOfSyncDiagnostic,
+  createManifestWriteErrorDiagnostic,
   DiagnosticBag,
+  fail,
   ok,
   type Result,
 } from '@uapkg/diagnostics';
@@ -24,7 +25,7 @@ import { LockfileSyncIssueWriter } from '#package-manifest/io/LockfileSyncIssueW
 import { LockfileWriter } from '#package-manifest/io/LockfileWriter.ts';
 import { ManifestReader } from '#package-manifest/io/ManifestReader.ts';
 import { ManifestWriter } from '#package-manifest/io/ManifestWriter.ts';
-import { ManifestInstallWriter } from '#package-manifest/io/ManifestInstallWriter.ts';
+import { ManifestInstallWriter, recoverManifestTransactions } from '#package-manifest/io/ManifestInstallWriter.ts';
 import { LockfileSync } from '#package-manifest/resolver/LockfileSync.ts';
 import { resolveProjectPatchLock } from '#package-manifest/patch/ProjectPatchLock.ts';
 import { Resolver } from '#package-manifest/resolver/Resolver.ts';
@@ -169,7 +170,20 @@ export class PackageManifest {
 
   /** Select package versions using the requested manifest and the existing lockfile before saving any changes. */
   async installWithReport(options: ManifestInstallOptions = {}): Promise<Result<ManifestInstallReport>> {
+    const recovery = await this.recoverBeforeMutation(options.preview);
+    if (!recovery.ok) return recovery;
     return this.planInstall(options);
+  }
+
+  private async recoverBeforeMutation(preview = false): Promise<Result<void>> {
+    try {
+      await recoverManifestTransactions(this.manifestRoot, preview);
+      return ok(undefined);
+    } catch (error) {
+      return fail([
+        createManifestWriteErrorDiagnostic(this.manifestRoot, error instanceof Error ? error.message : String(error)),
+      ]);
+    }
   }
 
   /** Resolve once without writing files. The caller commits these bytes with the plugin activation. */
@@ -358,6 +372,8 @@ export class PackageManifest {
 
   /** Add or replace a dependency and persist `uapkg.json`. */
   async addDependency(name: string, dep: Dependency, options: AddDependencyOptions = {}): Promise<Result<Manifest>> {
+    const recovery = await this.recoverBeforeMutation();
+    if (!recovery.ok) return recovery;
     const readResult = await this.readManifest();
     if (!readResult.ok) return readResult;
     const next = this.mutator.addDependency(readResult.value, name, dep, options);
@@ -368,6 +384,8 @@ export class PackageManifest {
 
   /** Remove a dependency from every bucket and persist `uapkg.json`. */
   async removeDependency(name: string): Promise<Result<Manifest>> {
+    const recovery = await this.recoverBeforeMutation();
+    if (!recovery.ok) return recovery;
     const bag = new DiagnosticBag();
     const readResult = await this.readManifest();
     if (!readResult.ok) return readResult;
@@ -463,11 +481,13 @@ export class PackageManifest {
       return bag.toFailure();
     }
 
-    let logPath = join(this.manifestRoot, '.uapkg', 'logs', 'lockfile-sync.log');
     const logResult = await this.lockfileSyncIssueWriter.write(this.manifestRoot, issues);
-    if (logResult.ok) logPath = logResult.value;
     bag.mergeArray(logResult.diagnostics);
-    bag.add(createLockfileOutOfSyncDiagnostic(issues.slice(0, 3), issues.length, logPath));
+    bag.add(
+      logResult.ok
+        ? createLockfileOutOfSyncDiagnostic(issues.slice(0, 3), issues.length, logResult.value)
+        : createLockfileOutOfSyncDiagnostic(issues, issues.length),
+    );
 
     return bag.toFailure();
   }

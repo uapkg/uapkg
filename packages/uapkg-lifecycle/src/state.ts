@@ -36,7 +36,7 @@ function releaseKey(identity: LifecycleReleaseIdentity): string {
 }
 
 export function getLifecycleWorkDir(workspaceRoot: string, identity: LifecycleReleaseIdentity): string {
-  return path.join(workspaceRoot, '.uapkg', 'lifecycle-work', releaseKey(identity));
+  return path.join(workspaceRoot, '.uapkg', 'state', 'lifecycle-work', releaseKey(identity));
 }
 
 function errorCode(error: unknown): string | undefined {

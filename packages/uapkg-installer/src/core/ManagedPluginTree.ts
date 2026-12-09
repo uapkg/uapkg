@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { constants, copyFile, lstat, mkdir, mkdtemp, readdir, rename, rm, rmdir, unlink } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { lstat, readdir } from 'node:fs/promises';
+import { dirname, join, posix } from 'node:path';
+import { updatePluginFiles } from '#installer/core/PluginTransaction.ts';
 
 export type OwnedFiles = Record<string, string>;
 
@@ -108,12 +109,12 @@ export async function assertCleanPluginTree(target: string, owned: OwnedFiles): 
 }
 
 export class PluginTreeConflict extends Error {
-  constructor(
-    target: string,
-    readonly paths: string[],
-    readonly canDiscard: boolean,
-  ) {
+  readonly paths: string[];
+  readonly canDiscard: boolean;
+  constructor(target: string, paths: string[], canDiscard: boolean) {
     super('Local files would be overwritten or removed at ' + target + ': ' + paths.join(', '));
+    this.paths = paths;
+    this.canDiscard = canDiscard;
   }
 }
 
@@ -130,6 +131,7 @@ export async function changePluginTree(
     checkChangedPath?: (path: string) => void;
     onChange?: (path: string, action: 'delete' | 'write') => void;
   },
+  context?: { workspace: string; packageName: string },
 ): Promise<OwnedFiles> {
   const after = source ? await packageFiles(source) : (Object.create(null) as OwnedFiles);
   const disk = await scan(target, false);
@@ -202,89 +204,35 @@ export async function changePluginTree(
   if (conflicts.length) throw new PluginTreeConflict(target, conflicts.sort(), canDiscard);
   for (const key of changed) options?.onChange?.(key, Object.hasOwn(after, key) ? 'write' : 'delete');
   if (options?.dryRun) return after;
-  await mkdir(dirname(target), { recursive: true });
-  const backup = await mkdtemp(join(dirname(target), '.uapkg-update-'));
-  const moved: string[] = [],
-    created: string[] = [],
-    createdDirectories: string[] = [],
-    removedDirectories: string[] = [];
-  let recovered = true;
-  async function ensureDirectory(directory: string): Promise<void> {
-    if (directory === dirname(target)) return;
-    await ensureDirectory(dirname(directory));
-    try {
-      await mkdir(directory);
-      createdDirectories.push(directory);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !(await lstat(directory)).isDirectory()) throw error;
+  const incoming: OwnedFiles = Object.create(null);
+  const createdDirectories = new Set<string>();
+  for (const key of changed) {
+    if (!Object.hasOwn(after, key)) continue;
+    incoming[key] = after[key];
+    for (let parent = posix.dirname(key); parent !== '.'; parent = posix.dirname(parent)) {
+      if (disk.get(parent) !== 'directory') createdDirectories.add(parent);
     }
   }
-  try {
-    // First move all removed/replaced owned files aside. This makes parent
-    // file -> directory transitions possible independent of inventory order.
-    for (const key of changed) {
-      const path = join(target, key);
-      if (disk.get(key) === 'file') {
-        const saved = join(backup, key);
-        await mkdir(dirname(saved), { recursive: true });
-        await rename(path, saved);
-        moved.push(key);
-        if ((await hash(saved)) !== observed.get(key)) throw new Error('Local file changed during update: ' + path);
-      }
-    }
-    // rmdir fails closed if a local entry appeared after the initial scan.
-    for (const key of [...replaceDirectories].sort((a, b) => b.length - a.length)) {
-      await rmdir(join(target, key));
-      removedDirectories.push(key);
-    }
-    if (source) {
-      await ensureDirectory(target);
-      for (const key of changed) {
-        if (!Object.hasOwn(after, key)) continue;
-        const path = join(target, key);
-        await ensureDirectory(dirname(path));
-        await copyFile(join(source, key), path, constants.COPYFILE_EXCL);
-        created.push(key);
-      }
-    }
-    await commit?.(after);
-  } catch (err) {
-    try {
-      for (const key of created.reverse()) {
-        if ((await hash(join(target, key))) !== after[key]) throw new Error('File edited during update: ' + key);
-        await unlink(join(target, key));
-      }
-      for (const directory of createdDirectories.reverse()) await rmdir(directory);
-      for (const key of removedDirectories.reverse()) await mkdir(join(target, key));
-      for (const key of moved.reverse()) {
-        // Never replace a file created by a user during recovery.
-        await mkdir(dirname(join(target, key)), { recursive: true });
-        await copyFile(join(backup, key), join(target, key), constants.COPYFILE_EXCL);
-      }
-    } catch (restoreError) {
-      recovered = false;
-      throw new Error('Restore local files from ' + backup + ': ' + String(restoreError), { cause: err });
-    }
-    throw err;
-  } finally {
-    if (recovered) await rm(backup, { recursive: true, force: true });
-  }
-  for (const key of [...disk.keys()].reverse()) {
-    if (
-      disk.get(key) === 'directory' &&
-      !Object.keys(after).some((file) => key === file || key.startsWith(file + '/')) &&
-      changed.some((path) => path.startsWith(key + '/'))
-    )
-      await removeEmpty(join(target, key));
-  }
-  if (!source) await removeEmpty(target);
+  const pruneDirectories = [...disk.keys()]
+    .reverse()
+    .filter(
+      (key) =>
+        disk.get(key) === 'directory' &&
+        !Object.keys(after).some((file) => key === file || key.startsWith(file + '/')) &&
+        changed.some((path) => path.startsWith(key + '/')),
+    );
+  await updatePluginFiles({
+    workspace: context?.workspace ?? dirname(target),
+    target,
+    packageName: context?.packageName,
+    source,
+    original: Object.fromEntries(observed),
+    incoming,
+    after,
+    removedDirectories: [...replaceDirectories],
+    createdDirectories: [...createdDirectories],
+    pruneDirectories,
+    commit,
+  });
   return after;
-}
-
-async function removeEmpty(path: string) {
-  try {
-    await rmdir(path);
-  } catch (err) {
-    if (!['ENOENT', 'ENOTDIR', 'ENOTEMPTY', 'EEXIST'].includes((err as NodeJS.ErrnoException).code ?? '')) throw err;
-  }
 }

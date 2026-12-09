@@ -111,6 +111,21 @@ describe('lifecycle', () => {
       workspaceRoot: root,
       workDir,
     });
+    expect(path.dirname(workDir)).toBe(path.join(root, '.uapkg', 'state', 'lifecycle-work'));
+    expect(await fs.readFile(path.join(root, '.uapkg', 'state', '.gitignore'), 'utf8')).toBe('*\n');
+    const outside = await fixture();
+    await fs.rename(workDir, workDir + '-saved');
+    await fs.symlink(outside, workDir, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(
+      runLifecycleEntry({
+        kind: 'postinstall',
+        packageRoot: root,
+        workspaceRoot: root,
+        workDir,
+        entry: '.uapkg/lifecycle/postinstall.mjs',
+      }),
+    ).rejects.toThrow(/file or link occupies/i);
+    await expect(fs.stat(path.join(outside, 'context.json'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('keeps the source location of a bundled TS helper when reading an authored sibling asset', async () => {

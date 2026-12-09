@@ -127,11 +127,26 @@ For a personal link, run `uapkg unlink mesh-tools` before staging `uapkg.json`.
 Committing `overrides.mesh-tools.local` makes every developer's install look for the
 plugin folder at that same project-relative path.
 
-uapkg creates `.uapkg/state/.gitignore` to keep installation receipts, local checkout
-paths and link recovery data out of Git. Run `uapkg install` to add the rule to existing
+uapkg keeps installation receipts, local checkout paths, workspace locks, lifecycle
+work directories and recovery records under `.uapkg/state/`. It creates `.uapkg/state/.gitignore`
+to keep these files out of Git. Run `uapkg install` to add the rule to existing
 state. If Git already tracks those files, `git rm -r --cached -- .uapkg/state` stages
 their removal from Git and keeps them on disk. Files such as `.uapkg/config.json` and
 `.uapkg/integration.ts` can still be shared.
+
+Commit `.uapkg/integration-ownership.json` with the Unreal descriptor or source edits
+uapkg manages. This lets another checkout remove those edits while preserving the
+project's own plugin settings and source code.
+
+uapkg extracts package archives in the system temporary directory. During an update,
+it stages changes and rollback copies under `.uapkg/state/transactions/`. Files on
+another volume can require staging on that volume for an atomic replacement. If an
+update is interrupted, rerun it. If recovery finds a conflicting edit, uapkg keeps
+the backup and reports the conflict.
+
+When uapkg writes a lockfile-sync report, the diagnostic includes its path. The active
+user profile's `logs/` directory (normally `~/.uapkg/logs/`) keeps the 100 most recent
+reports across projects. If the report cannot be written, the diagnostic lists every issue.
 
 If Git shows the linked plugin as untracked, add its repository-relative
 path to your clone's `.git/info/exclude`, for example `/Plugins/mesh-tools` when the

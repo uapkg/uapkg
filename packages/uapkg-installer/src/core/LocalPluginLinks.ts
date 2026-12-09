@@ -15,7 +15,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
-import { formatCliPathArgument } from '@uapkg/common';
+import { formatCliPathArgument, projectStateDirectory, stateDirectoryExists } from '@uapkg/common';
 import { InstallPathSchema, type PackageName } from '@uapkg/common-schema';
 import { ManifestInstallWriter, patchTreePath, readProjectPatch } from '@uapkg/package-manifest';
 import type { ProjectManifest } from '@uapkg/package-manifest-schema';
@@ -46,7 +46,6 @@ import {
   isPatchBinary,
 } from '#installer/patch/CapturePluginPatch.ts';
 import { installedReceiptPath, VerifiedReleaseStore } from '#installer/core/VerifiedReleaseStore.ts';
-import { projectStateDirectory, stateDirectoryExists } from '#installer/core/ProjectStateDirectory.ts';
 import { workspaceInstallEntry, workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
 
 type OperationTarget = Omit<LocalPluginTarget, 'lockfile'> & {
@@ -114,7 +113,7 @@ function checkGameEdits(edits: unknown): asserts edits is GameEdit[] {
     if (
       edit.name !== 'uapkg.json' &&
       edit.name !== 'uapkg.lock' &&
-      edit.name !== 'uapkg.integration-ownership.json' &&
+      edit.name !== '.uapkg/integration-ownership.json' &&
       !/^[^/\\:\0]+\.uproject$/i.test(edit.name)
     ) {
       throw new Error(

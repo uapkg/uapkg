@@ -52,7 +52,9 @@ function formatLockfileOutOfSync(d: Diagnostic): string {
   if (data.additionalIssues > 0) {
     lines.push(`  There are ${data.additionalIssues} additional errors.`);
   }
-  lines.push(`  View the full error list at: ${data.logFilePath}`);
+  lines.push(
+    data.logFilePath ? `  View the full error list at: ${data.logFilePath}` : '  The full report could not be saved.',
+  );
   if (d.hint) lines.push(`  → ${d.hint}`);
   return lines.join('\n');
 }

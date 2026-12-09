@@ -29,12 +29,9 @@ export function excludedPackagePaths(root: string, manifest: PackManifest): (fil
     '.git',
     'node_modules',
     'uapkg.lock',
-    'uapkg.integration-ownership.json',
+    '.uapkg/integration-ownership.json',
     '.uapkg/config.json',
     '.uapkg/state',
-    '.uapkg/locks',
-    '.uapkg/lifecycle-work',
-    '.uapkg/integration-transaction.json',
   ]);
   for (const bucket of [manifest.dependencies, manifest.devDependencies, manifest.peerDependencies]) {
     for (const [name, declaration] of Object.entries(bucket ?? {})) {

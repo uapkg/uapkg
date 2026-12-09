@@ -34,6 +34,7 @@
   },
   "dependencies": {
     "@lumis-sh/wasm-csharp": "0.26.7",
+    "@uapkg/common": "workspace:^",
     "web-tree-sitter": "0.26.10",
     "zod": "4.3.6"
   },

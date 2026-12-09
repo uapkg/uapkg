@@ -314,6 +314,9 @@ importers:
       '@lumis-sh/wasm-csharp':
         specifier: 0.26.7
         version: 0.26.7
+      '@uapkg/common':
+        specifier: workspace:^
+        version: link:../uapkg-common
       web-tree-sitter:
         specifier: 0.26.10
         version: 0.26.10

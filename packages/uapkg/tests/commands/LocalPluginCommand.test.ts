@@ -336,8 +336,9 @@ it('shows how force changes the registry source selected for the same version', 
 it('leaves an unfinished host integration transaction intact during a preview', async () => {
   const project = join(workspace, 'uapkg.json');
   const original = await readFile(project);
-  await mkdir(join(workspace, '.uapkg'));
-  const journal = join(workspace, '.uapkg', 'integration-transaction.json');
+  const state = join(workspace, '.uapkg', 'state');
+  await mkdir(state, { recursive: true });
+  const journal = join(state, 'integration-transaction.json');
   await write(journal, { version: 1, pid: 0, changes: [{ file: 'newfile.txt', before: null, after: 'pending edit' }] });
   const txn = await readFile(journal);
   expect(
@@ -345,7 +346,8 @@ it('leaves an unfinished host integration transaction intact during a preview', 
   ).toBe(1);
   expect(await readFile(journal)).toEqual(txn);
   expect(await readFile(project)).toEqual(original);
-  expect(await readdir(join(workspace, '.uapkg'))).toEqual(['integration-transaction.json']);
+  expect(await readdir(join(workspace, '.uapkg'))).toEqual(['state']);
+  expect(await readdir(state)).toEqual(['integration-transaction.json']);
 });
 
 it('enables a directly linked descriptor before any ordinary install and retains existing plugins', async () => {
@@ -358,7 +360,7 @@ it('enables a directly linked descriptor before any ordinary install and retains
     local: '../checkout',
   });
   expect((await lstat(join(workspace, 'Plugins/mesh'))).isSymbolicLink()).toBe(true);
-  const ledger = await readFile(join(workspace, 'uapkg.integration-ownership.json'), 'utf8');
+  const ledger = await readFile(join(workspace, '.uapkg/integration-ownership.json'), 'utf8');
   expect(JSON.parse(ledger).plugins).toContainEqual(
     expect.objectContaining({ name: 'Mesh', owners: ['dependency/' + '3'.repeat(64) + '/mesh'] }),
   );
@@ -384,7 +386,7 @@ it('enables a directly linked descriptor before any ordinary install and retains
   );
   expect(await new LocalPluginCommand(root, { command: 'unlink', packageName: 'mesh' }).execute()).toBe(0);
   expect((await lstat(join(workspace, 'Plugins/mesh'))).isDirectory()).toBe(true);
-  expect(await readFile(join(workspace, 'uapkg.integration-ownership.json'), 'utf8')).toBe(ledger);
+  expect(await readFile(join(workspace, '.uapkg/integration-ownership.json'), 'utf8')).toBe(ledger);
 });
 
 it('preserves unrelated declaration fields and rolls back a missing lock when host activation fails', async () => {
