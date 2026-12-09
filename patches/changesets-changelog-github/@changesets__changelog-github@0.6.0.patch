@@ -1,27 +1,34 @@
 diff --git a/dist/changesets-changelog-github.cjs.js b/dist/changesets-changelog-github.cjs.js
-index 31492b8766a104c2b011c8a3cbec91072b2c7328..766cf06cbfa6a7d8f9ea649c2a6ee2a186335183 100644
+index 31492b8766a104c2b011c8a3cbec91072b2c7328..1691b26c4ace49fb37dc43a21bb63baef325bd1a 100644
 --- a/dist/changesets-changelog-github.cjs.js
 +++ b/dist/changesets-changelog-github.cjs.js
-@@ -76,7 +76,8 @@ const changelogFunctions = {
+@@ -76,8 +76,9 @@ const changelogFunctions = {
      if (!options.repo) {
        throw new Error('Please provide a repo to this changelog generator like this:\n"changelog": ["@changesets/changelog-github", { "repo": "org/repo" }]');
      }
 -    if (dependenciesUpdated.length === 0) return "";
+-    const changesetLink = `- Updated dependencies [${(await Promise.all(changesets.map(async cs => {
 +    const listedDependencies = dependenciesUpdated.filter(dependency => !dependency.name.startsWith("@uapkg/"));
 +    if (listedDependencies.length === 0) return "";
-     const changesetLink = `- Updated dependencies [${(await Promise.all(changesets.map(async cs => {
++    const commitLinks = (await Promise.all(changesets.map(async cs => {
        if (cs.commit) {
          let {
-@@ -88,7 +89,7 @@ const changelogFunctions = {
+           links
+@@ -87,9 +88,10 @@ const changelogFunctions = {
+         });
          return links.commit;
        }
-     }))).filter(_ => _).join(", ")}]:`;
+-    }))).filter(_ => _).join(", ")}]:`;
 -    const updatedDepenenciesList = dependenciesUpdated.map(dependency => `  - ${dependency.name}@${dependency.newVersion}`);
+-    return [changesetLink, ...updatedDepenenciesList].join("\n");
++    }))).filter(_ => _).join(", ");
 +    const updatedDepenenciesList = listedDependencies.map(dependency => `  - ${dependency.name}@${dependency.newVersion}`);
-     return [changesetLink, ...updatedDepenenciesList].join("\n");
++    const heading = commitLinks ? `- Updated dependencies [${commitLinks}]:` : "- Updated dependencies:";
++    return [heading, ...updatedDepenenciesList].join("\n");
    },
    getReleaseLine: async (changeset, type, options) => {
-@@ -145,8 +146,9 @@ const changelogFunctions = {
+     const {
+@@ -145,8 +147,9 @@ const changelogFunctions = {
          user: null
        };
      })();
@@ -34,29 +41,36 @@ index 31492b8766a104c2b011c8a3cbec91072b2c7328..766cf06cbfa6a7d8f9ea649c2a6ee2a1
        serverUrl: GITHUB_SERVER_URL,
        repo: options.repo
 diff --git a/dist/changesets-changelog-github.esm.js b/dist/changesets-changelog-github.esm.js
-index b43c4b4617bcdc94d1d9ec7cc75e1a92c776808a..7db74e5ca9af808286330feffa5f602e908ac437 100644
+index b43c4b4617bcdc94d1d9ec7cc75e1a92c776808a..e3d80a789d8b5150f066a830281713c409f6d2db 100644
 --- a/dist/changesets-changelog-github.esm.js
 +++ b/dist/changesets-changelog-github.esm.js
-@@ -72,7 +72,8 @@ const changelogFunctions = {
+@@ -72,8 +72,9 @@ const changelogFunctions = {
      if (!options.repo) {
        throw new Error('Please provide a repo to this changelog generator like this:\n"changelog": ["@changesets/changelog-github", { "repo": "org/repo" }]');
      }
 -    if (dependenciesUpdated.length === 0) return "";
+-    const changesetLink = `- Updated dependencies [${(await Promise.all(changesets.map(async cs => {
 +    const listedDependencies = dependenciesUpdated.filter(dependency => !dependency.name.startsWith("@uapkg/"));
 +    if (listedDependencies.length === 0) return "";
-     const changesetLink = `- Updated dependencies [${(await Promise.all(changesets.map(async cs => {
++    const commitLinks = (await Promise.all(changesets.map(async cs => {
        if (cs.commit) {
          let {
-@@ -84,7 +85,7 @@ const changelogFunctions = {
+           links
+@@ -83,9 +84,10 @@ const changelogFunctions = {
+         });
          return links.commit;
        }
-     }))).filter(_ => _).join(", ")}]:`;
+-    }))).filter(_ => _).join(", ")}]:`;
 -    const updatedDepenenciesList = dependenciesUpdated.map(dependency => `  - ${dependency.name}@${dependency.newVersion}`);
+-    return [changesetLink, ...updatedDepenenciesList].join("\n");
++    }))).filter(_ => _).join(", ");
 +    const updatedDepenenciesList = listedDependencies.map(dependency => `  - ${dependency.name}@${dependency.newVersion}`);
-     return [changesetLink, ...updatedDepenenciesList].join("\n");
++    const heading = commitLinks ? `- Updated dependencies [${commitLinks}]:` : "- Updated dependencies:";
++    return [heading, ...updatedDepenenciesList].join("\n");
    },
    getReleaseLine: async (changeset, type, options) => {
-@@ -141,8 +142,9 @@ const changelogFunctions = {
+     const {
+@@ -141,8 +143,9 @@ const changelogFunctions = {
          user: null
        };
      })();
@@ -69,10 +83,10 @@ index b43c4b4617bcdc94d1d9ec7cc75e1a92c776808a..7db74e5ca9af808286330feffa5f602e
        serverUrl: GITHUB_SERVER_URL,
        repo: options.repo
 diff --git a/src/index.ts b/src/index.ts
-index 3785257fcfc6d95f2a66d7b9e9a0d6bc6cf78a6f..00f53b84576631b15600a5f5515a114db75a3213 100644
+index 3785257fcfc6d95f2a66d7b9e9a0d6bc6cf78a6f..039bf91484edac0b85c62d6dd44ef42f1c62d574 100644
 --- a/src/index.ts
 +++ b/src/index.ts
-@@ -35,7 +35,10 @@ const changelogFunctions: ChangelogFunctions = {
+@@ -35,9 +35,12 @@ const changelogFunctions: ChangelogFunctions = {
          'Please provide a repo to this changelog generator like this:\n"changelog": ["@changesets/changelog-github", { "repo": "org/repo" }]'
        );
      }
@@ -82,18 +96,30 @@ index 3785257fcfc6d95f2a66d7b9e9a0d6bc6cf78a6f..00f53b84576631b15600a5f5515a114d
 +    );
 +    if (listedDependencies.length === 0) return "";
  
-     const changesetLink = `- Updated dependencies [${(
+-    const changesetLink = `- Updated dependencies [${(
++    const commitLinks = (
        await Promise.all(
-@@ -53,7 +56,7 @@ const changelogFunctions: ChangelogFunctions = {
+         changesets.map(async (cs) => {
+           if (cs.commit) {
+@@ -51,13 +54,14 @@ const changelogFunctions: ChangelogFunctions = {
+       )
+     )
        .filter((_) => _)
-       .join(", ")}]:`;
+-      .join(", ")}]:`;
++      .join(", ");
  
 -    const updatedDepenenciesList = dependenciesUpdated.map(
 +    const updatedDepenenciesList = listedDependencies.map(
        (dependency) => `  - ${dependency.name}@${dependency.newVersion}`
      );
  
-@@ -122,18 +125,19 @@ const changelogFunctions: ChangelogFunctions = {
+-    return [changesetLink, ...updatedDepenenciesList].join("\n");
++    const heading = commitLinks ? `- Updated dependencies [${commitLinks}]:` : "- Updated dependencies:";
++    return [heading, ...updatedDepenenciesList].join("\n");
+   },
+   getReleaseLine: async (changeset, type, options) => {
+     const { GITHUB_SERVER_URL } = readEnv();
+@@ -122,18 +126,19 @@ const changelogFunctions: ChangelogFunctions = {
      })();
  
      const users = usersFromSummary.length

@@ -7,7 +7,9 @@ add compatibility layers solely to preserve semantic versioning.
 Run `vp run change` with a code change and select the affected release target:
 
 - The `@uapkg/*` packages form the fixed CLI/library family. Selecting any member
-  versions the whole family together.
+  versions the whole family together. The CLI binary release notes combine the
+  family's changelog entries for that version. A shared entry appears once, under
+  its highest bump level.
 - `uapkg-launcher` represents the entire launcher Cargo workspace, including
   `uapkg-slim-config`. Select it for changes to any launcher crate. Its private
   `launcher/package.json` supplies the Changesets version; individual crates do not

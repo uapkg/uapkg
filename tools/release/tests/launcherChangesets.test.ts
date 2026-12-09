@@ -99,7 +99,7 @@ describe('launcher Changesets integration', () => {
 
     const launcherNotes = readReleaseNotes('launcher', '0.3.4', root);
     expect(launcherNotes).toContain('Update configuration.');
-    expect(launcherNotes).toContain('Updated dependencies []:\n  - @uapkg-tools/helper@1.0.1');
+    expect(launcherNotes).toContain('Updated dependencies:\n  - @uapkg-tools/helper@1.0.1');
     expect(launcherNotes).not.toContain('@uapkg/config');
     expect(readFileSync(path.join(root, 'packages/cli/CHANGELOG.md'), 'utf8').trim()).toBe('# @uapkg/cli\n\n## 1.7.1');
   });

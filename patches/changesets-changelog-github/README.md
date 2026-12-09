@@ -9,7 +9,8 @@ The formatter also lists dependency version bumps. Because the `@uapkg/`
 packages are versioned together, a single change can produce a long list of
 internal bumps. The patch filters that scope from “Updated dependencies”.
 Packages outside the scope keep their original order and formatting. When all
-entries are internal, the formatter omits the whole dependency list.
+entries are internal, the formatter omits the whole dependency list. When entries
+remain, the label includes bracketed commit links only if there are links to show.
 
 ## When upgrading Changesets
 
