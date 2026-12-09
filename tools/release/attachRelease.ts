@@ -16,7 +16,7 @@ import {
   type ReleaseProduct,
 } from './ReleaseContract.ts';
 import { signRelease, writeChecksums } from './publishRelease.ts';
-import { formatReleaseHeading, readReleaseNotes } from './ReleaseNotes.ts';
+import { formatReleaseBody, readReleaseNotes } from './ReleaseNotes.ts';
 
 export interface RemoteRelease {
   tagName: string;
@@ -100,7 +100,6 @@ export function createAttachmentAdapter(
       } else {
         tags = history.stdout.trim().split(/\r?\n/);
       }
-      const heading = formatReleaseHeading(repository, product, version, tags);
       checked(
         'gh',
         [
@@ -117,7 +116,7 @@ export function createAttachmentAdapter(
           '-',
           ...(parse(version)!.prerelease.length ? ['--latest=false', '--prerelease'] : ['--latest=true']),
         ],
-        changelog ? `${heading}\n\n${changelog}` : heading,
+        formatReleaseBody(repository, product, version, tags, changelog),
       );
       const release = getRelease(tag);
       if (!release) throw new Error('Created release is unavailable.');

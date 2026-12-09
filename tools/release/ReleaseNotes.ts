@@ -4,11 +4,12 @@ import { Lexer, type MarkedToken } from 'marked';
 import { maxSatisfying, parse, valid } from 'semver';
 import { RELEASE_TAG_PREFIXES, type ReleaseProduct } from './ReleaseContract.ts';
 
-export function formatReleaseHeading(
+export function formatReleaseBody(
   repository: string,
   product: ReleaseProduct,
   version: string,
   publishedTags: string[],
+  changelog: string,
 ): string {
   const prefix = RELEASE_TAG_PREFIXES[product];
   const stableVersions = publishedTags
@@ -19,7 +20,9 @@ export function formatReleaseHeading(
   const label = previous
     ? `[${version}](https://github.com/${repository}/compare/${encodeURIComponent(prefix + previous)}...${encodeURIComponent(prefix + version)})`
     : version;
-  return `## uapkg ${product} ${label} (${new Date().toISOString().slice(0, 10)})`;
+  const heading = `## uapkg ${product} ${label} (${new Date().toISOString().slice(0, 10)})`;
+  const footer = `[View on releases.uapkg.dev](https://releases.uapkg.dev/${product}/${encodeURIComponent(version)}/)`;
+  return [heading, changelog, footer].filter(Boolean).join('\n\n');
 }
 
 function versionBlocks(changelog: string, version: string): MarkedToken[] | undefined {

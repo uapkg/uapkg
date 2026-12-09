@@ -84,7 +84,7 @@ describe('immutable independent release attachment', () => {
     ['launcher', '2.11.0', false, 'uapkg-launcher@2.10.1'],
     ['launcher', '1.0.0-beta.1', true, 'uapkg-launcher@0.9.9'],
     ['launcher', '0.9.0', false, null],
-  ] as const)('publishes the heading and flags for %s %s', (product, version, prerelease, previous) => {
+  ] as const)('publishes the release body and flags for %s %s', (product, version, prerelease, previous) => {
     const tag = releaseTag(product, version);
     const root = temporary();
     const directory = path.join(root, product === 'cli' ? 'packages/uapkg' : 'launcher');
@@ -122,7 +122,8 @@ describe('immutable independent release attachment', () => {
     const versionText = previous
       ? `[${version}](https://github.com/uapkg/uapkg/compare/${encodeURIComponent(previous)}...${encodeURIComponent(tag)})`
       : version;
-    expect(input).toBe(`## uapkg ${product} ${versionText} (2026-11-17)\n\n${body}`);
+    const footer = `[View on releases.uapkg.dev](https://releases.uapkg.dev/${product}/${encodeURIComponent(version)}/)`;
+    expect(input).toBe(`## uapkg ${product} ${versionText} (2026-11-17)\n\n${body}\n\n${footer}`);
   });
   it('preserves fenced version examples, dependency-only notes, and Markdown indentation', () => {
     const root = temporary();
@@ -141,7 +142,7 @@ describe('immutable independent release attachment', () => {
     writeFileSync(path.join(directory, 'CHANGELOG.md'), ['## 1.0.0', '', ...body, '', ''].join('\r\n'));
     expect(readReleaseNotes('launcher', '1.0.0', root)).toBe(body.join('\n'));
   });
-  it('requires a matching changelog version and emits just the heading for a release with no visible notes', () => {
+  it('requires a matching changelog version and includes the footer even when the notes are empty', () => {
     const root = temporary();
     const directory = path.join(root, 'packages/uapkg');
     mkdirSync(directory, { recursive: true });
@@ -160,7 +161,7 @@ describe('immutable independent release attachment', () => {
     expect(execute).toHaveBeenCalledWith(
       'gh',
       expect.arrayContaining(['release', 'create', tag, '--notes-file', '-']),
-      '## uapkg cli 1.0.1 (2026-11-17)',
+      '## uapkg cli 1.0.1 (2026-11-17)\n\n[View on releases.uapkg.dev](https://releases.uapkg.dev/cli/1.0.1/)',
     );
   });
   it('warns and publishes an unlinked heading if GitHub release history is unavailable', () => {
@@ -179,7 +180,7 @@ describe('immutable independent release attachment', () => {
     expect(execute).toHaveBeenCalledWith(
       'gh',
       expect.arrayContaining(['release', 'create', tag]),
-      '## uapkg launcher 1.0.1 (2026-11-17)\n\n- Update the launcher.',
+      '## uapkg launcher 1.0.1 (2026-11-17)\n\n- Update the launcher.\n\n[View on releases.uapkg.dev](https://releases.uapkg.dev/launcher/1.0.1/)',
     );
   });
   it.each(['cli', 'launcher'] as const)('publishes %s without npm and retries without replacements', (product) => {
