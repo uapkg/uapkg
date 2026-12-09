@@ -61,6 +61,24 @@ function fixture(product: ReleaseProduct = 'cli') {
   return { directory, version, product, artifacts, remote, uploads, adapter };
 }
 describe('immutable independent release attachment', () => {
+  it.each([
+    ['cli', '2.0.0', false],
+    ['cli', '2.1.0-alpha.1', true],
+    ['launcher', '1.0.0', false],
+    ['launcher', '1.1.0-beta.1', true],
+  ] as const)('sets GitHub release flags for %s %s', (product, version, prerelease) => {
+    const tag = releaseTag(product, version);
+    const execute = vi.fn((_command: string, _args: string[]) => ({
+      status: 0,
+      stdout: JSON.stringify({ tag_name: tag, draft: false, published_at: '2026-11-01T12:34:56Z', assets: [] }),
+      stderr: '',
+    }));
+    createAttachmentAdapter('uapkg/uapkg', 'public-key', 'a'.repeat(40), execute).createRelease(product, version);
+    const [command, args] = execute.mock.calls[0]!;
+    expect([command, ...args.slice(0, 3)]).toEqual(['gh', 'release', 'create', tag]);
+    expect(args.filter((arg) => arg.startsWith('--latest'))).toEqual([`--latest=${!prerelease}`]);
+    expect(args.includes('--prerelease')).toBe(prerelease);
+  });
   it.each(['cli', 'launcher'] as const)('publishes %s without npm and retries without replacements', (product) => {
     const test = fixture(product);
     // Release staging may contain reports. Only the platform archives and signed checksums are public assets.

@@ -90,11 +90,10 @@ export function createAttachmentAdapter(
         '--target',
         revision,
         '--title',
-        `UAPKG ${product} ${version}`,
+        `uapkg ${product} ${version}`,
         '--notes',
         `Independent ${product} release. Verify SHASUMS256.txt with the UAPKG artifact signing key.`,
-        '--latest=false',
-        ...(parse(version)!.prerelease.length ? ['--prerelease'] : []),
+        ...(parse(version)!.prerelease.length ? ['--latest=false', '--prerelease'] : ['--latest=true']),
       ]);
       const release = getRelease(tag);
       if (!release) throw new Error('Created release is unavailable.');
