@@ -22,7 +22,10 @@ export class LockfileReader {
   }
 
   /** Keep the original bytes for a compare-and-write after plugin installation. */
-  async readSnapshot(manifestRoot: string): Promise<Result<{ lockfile: Lockfile | null; contents: string | null }>> {
+  async readSnapshot(
+    manifestRoot: string,
+    { warnIfMissing = true } = {},
+  ): Promise<Result<{ lockfile: Lockfile | null; contents: string | null }>> {
     const bag = new DiagnosticBag();
     const filePath = join(manifestRoot, LOCKFILE_FILENAME);
 
@@ -31,7 +34,7 @@ export class LockfileReader {
       raw = await readFile(filePath, 'utf-8');
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        bag.add(createLockfileMissingDiagnostic(filePath));
+        if (warnIfMissing) bag.add(createLockfileMissingDiagnostic(filePath));
         return bag.toResult({ lockfile: null, contents: null });
       }
       bag.add(createManifestReadErrorDiagnostic(filePath, String(err)));

@@ -2,7 +2,7 @@ import fs, { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { INTERNAL_PROFILE_HOME_ENV } from '@uapkg/common';
-import { ok } from '@uapkg/diagnostics';
+import { createPackageNotFoundDiagnostic, fail, ok } from '@uapkg/diagnostics';
 import { LockfileSchema, ManifestSchema } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -34,19 +34,23 @@ describe('lockfile resolution through PackageManifest', () => {
   let directory: string;
   let profile: string;
   let pm: PackageManifest;
+  let available: Set<string>;
   beforeEach(async () => {
     sandbox = await mkdtemp(join(tmpdir(), 'uapkg-lock-resolution-'));
     directory = join(sandbox, 'game');
     profile = join(sandbox, 'profile');
     await fs.mkdir(directory);
     vi.stubEnv(INTERNAL_PROFILE_HOME_ENV, profile);
+    available = new Set(['mesh']);
     const registry = {
       id: 'c'.repeat(64),
-      getPackageManifest: async () =>
-        ok({
-          name: 'mesh',
+      getPackageManifest: async (name: string) => {
+        if (!available.has(name)) return fail([createPackageNotFoundDiagnostic(name, 'default')]);
+        return ok({
+          name,
           versions: { '1.0.0': published(123), '1.0.1': published(now - 1800), '1.0.2': published(now - 900) },
-        }),
+        });
+      },
     };
     pm = new PackageManifest({
       manifestRoot: directory,
@@ -60,6 +64,30 @@ describe('lockfile resolution through PackageManifest', () => {
     vi.unstubAllEnvs();
     await rm(sandbox, { recursive: true, force: true });
   });
+
+  it.each([false, true])(
+    'writes a complete lock only after the missing package becomes available (existing lock: %s)',
+    async (hasLock) => {
+      const lockPath = join(directory, 'uapkg.lock');
+      if (!hasLock) await rm(lockPath);
+      await writeFile(
+        join(directory, 'uapkg.json'),
+        JSON.stringify({ ...project, dependencies: { ...project.dependencies, terrain: '^1.0.0' } }),
+      );
+
+      const options = { nowMs: now * 1000 };
+      expect(await pm.install(options)).toMatchObject({
+        ok: false,
+        diagnostics: [{ code: 'PACKAGE_NOT_FOUND', data: { packageName: 'terrain' } }],
+      });
+      if (hasLock) expect(await readFile(lockPath, 'utf8')).toBe(JSON.stringify(lock));
+      else await expect(readFile(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      available.add('terrain');
+      expect(await pm.install(options)).toMatchObject({ ok: true, diagnostics: [] });
+      expect(Object.keys(JSON.parse(await readFile(lockPath, 'utf8')).packages).sort()).toEqual(['mesh', 'terrain']);
+    },
+  );
 
   it('reports the saved profile log, or every sync issue when logging fails', async () => {
     const extras = ['extra-a', 'extra-b', 'extra-c', 'extra-d'];

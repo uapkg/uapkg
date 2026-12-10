@@ -267,7 +267,7 @@ export class PackageManifest {
     const lockSnapshot =
       options.previousLockfile !== undefined && !relaxedPatches
         ? ok({ lockfile: options.previousLockfile, contents: undefined })
-        : await this.lockReader.readSnapshot(this.manifestRoot);
+        : await this.lockReader.readSnapshot(this.manifestRoot, { warnIfMissing: false });
     bag.mergeArray(lockSnapshot.diagnostics);
     if (!lockSnapshot.ok) return bag.toFailure();
     const previous = lockSnapshot.value.lockfile;
