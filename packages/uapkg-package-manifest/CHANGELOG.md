@@ -1,5 +1,11 @@
 # @uapkg/package-manifest
 
+## 1.9.7
+
+### Patch Changes
+
+- [`0b8383e`](https://github.com/uapkg/uapkg/commit/0b8383e692dc1fe1304c4bb78f191b388adb489e) - Suppress the missing-lockfile warning during a normal first install. If a required package cannot be resolved, the install reports the resolution error and preserves any existing lockfile.
+
 ## 1.9.6
 
 ### Patch Changes

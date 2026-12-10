@@ -1,5 +1,7 @@
 # @uapkg/node-version-manager
 
+## 1.9.7
+
 ## 1.9.6
 
 ## 1.9.5
