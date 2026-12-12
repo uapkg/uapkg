@@ -1,5 +1,11 @@
 # @uapkg/lifecycle
 
+## 1.9.8
+
+### Patch Changes
+
+- [`b6b3795`](https://github.com/uapkg/uapkg/commit/b6b3795b972432018396d7cfcfc50958571c2a0d) - Resolve CLI `latest` requests against the signed release index and the configured minimum release age, including first installation and repeated launcher setup. The launcher explains cooldown selections on stdout when routine notices are enabled. Use `--min-release-age=0` to bypass the cooldown for one command, or supply a duration such as `12h` to override the release age for both CLI and package selection.
+
 ## 1.9.7
 
 ## 1.9.6

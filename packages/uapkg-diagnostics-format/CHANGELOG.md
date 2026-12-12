@@ -1,5 +1,7 @@
 # @uapkg/diagnostics-format
 
+## 1.9.8
+
 ## 1.9.7
 
 ## 1.9.6
