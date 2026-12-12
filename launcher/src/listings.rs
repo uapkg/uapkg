@@ -56,11 +56,17 @@ pub(crate) fn local(context: &ContextPaths, invocation: &Invocation, cwd: &Path)
     let mut selected: Vec<SelectedVersion> = Vec::new();
     for (role, requested) in selections {
         let Some(requested) = requested else { continue };
-        let resolution = catalog::cached_selection(
+        let minimum_age = if role == "global default" && requested == "latest" {
+            context.settings()?.minimum_release_age
+        } else {
+            settings.minimum_release_age
+        };
+        let resolution = catalog::cached_cli_selection(
             context,
-            "cli",
             requested,
-            matches!(role, "project pin" | "cli override"),
+            matches!(role, "project pin" | "cli override")
+                || invocation.minimum_release_age_arg().is_some(),
+            invocation.minimum_release_age(minimum_age),
         )?;
         let resolved = resolution.is_some();
         let version = resolution.map_or_else(|| requested.to_owned(), |value| value.version);
@@ -203,7 +209,7 @@ fn sorted_versions(versions: Vec<String>) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{catalog::Release, storage::atomic_json};
+    use crate::{catalog::Release, engines::cache_engine_fixture, storage::atomic_json};
     use std::{collections::BTreeMap, ffi::OsString, fs};
 
     fn index(versions: impl IntoIterator<Item = String>) -> Index {
@@ -262,21 +268,6 @@ mod tests {
             )
             .unwrap();
         }
-    }
-
-    fn installed(context: &ContextPaths, version: &str) {
-        let target = platform().unwrap();
-        let root = context.cache_dir(version, target).unwrap();
-        atomic_json(
-            &root.join("engine.json"),
-            &serde_json::json!({"schemaVersion":1,"version":version,"platform":target,"kind":"sea","executable":"cli"}),
-        ).unwrap();
-        atomic_json(
-            &root.join(".installed.json"),
-            &serde_json::json!({"schemaVersion":1,"version":version,"platform":target}),
-        )
-        .unwrap();
-        fs::write(root.join("cli"), b"test executable").unwrap();
     }
 
     #[test]
@@ -475,8 +466,8 @@ mod tests {
             &serde_json::json!({"kind":"project","uapkgVersion":"2.1.0-beta"}),
         )
         .unwrap();
-        installed(&context, "1.9.0");
-        installed(&context, "2.0.0");
+        cache_engine_fixture(&context, "1.9.0");
+        cache_engine_fixture(&context, "2.0.0");
         assert_eq!(
             local(
                 &context,
@@ -491,19 +482,54 @@ mod tests {
     }
 
     #[test]
-    fn local_latest_pins_and_overrides_show_the_published_target() {
+    fn local_reevaluates_default_latest_when_its_activated_engine_is_missing() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let context = context(root.path());
+        let tracking = context.home.join("catalog/cli/resolutions.json");
+        atomic_json(&tracking, &serde_json::json!({"active":{"latest":"1.6.0"}}))?;
+        atomic_json(
+            &context.home.join("config.json"),
+            &serde_json::json!({"launcher":{"defaultCliVersion":"latest","autoUpdate":{"minimumReleaseAge":"0"}}}),
+        )?;
+        let list = || {
+            local(
+                &context,
+                &invocation(&["version", "list", "--offline"]),
+                root.path(),
+            )
+        };
+        let before = fs::read(&tracking)?;
+        assert_eq!(
+            list()?,
+            format!("latest (global default, unresolved)\n\n{LOCAL_FOOTER}\n")
+        );
+
+        catalog::cache_moderated_fixture(&context, "cli");
+        assert_eq!(
+            list()?,
+            format!(
+                "1.7.0 (global default, not installed) (used as alias `latest`)\n\n{LOCAL_FOOTER}\n"
+            )
+        );
+        assert_eq!(fs::read(tracking)?, before);
+        assert!(!context.home.join("engines").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn local_latest_pins_and_overrides_show_the_eligible_target() {
         let root = tempfile::tempdir().unwrap();
         let context = context(root.path());
         let cwd = root.path().join("project");
-        published(&context);
+        catalog::cache_moderated_fixture(&context, "cli");
         atomic_json(
             &context.home.join("config.json"),
-            &serde_json::json!({"launcher":{"defaultCliVersion":"latest"}}),
+            &serde_json::json!({"launcher":{"defaultCliVersion":"latest","autoUpdate":{"minimumReleaseAge":"0"}}}),
         )
         .unwrap();
         atomic_json(
             &context.home.join("catalog/cli/resolutions.json"),
-            &serde_json::json!({"active":{"latest":"1.9.0"}}),
+            &serde_json::json!({"active":{"latest":"1.6.0"}}),
         )
         .unwrap();
         atomic_json(
@@ -511,7 +537,7 @@ mod tests {
             &serde_json::json!({"kind":"project","uapkgVersion":"latest"}),
         )
         .unwrap();
-        installed(&context, "1.9.0");
+        cache_engine_fixture(&context, "1.6.0");
         let tracking = context.home.join("catalog/cli/resolutions.json");
         let before = fs::read(&tracking).unwrap();
         assert_eq!(
@@ -522,10 +548,53 @@ mod tests {
             )
             .unwrap(),
             format!(
-                "1.9.0 (global default, installed) (used as alias `latest`)\n2.0.0 (project pin, cli override, not installed) (project pin uses alias `latest`; cli override uses alias `latest`)\n\n{LOCAL_FOOTER}\n"
+                "1.6.0 (global default, installed) (used as alias `latest`)\n1.7.0 (project pin, cli override, not installed) (project pin uses alias `latest`; cli override uses alias `latest`)\n\n{LOCAL_FOOTER}\n"
             )
         );
         assert_eq!(fs::read(tracking).unwrap(), before);
+    }
+
+    #[test]
+    fn local_lists_global_and_project_latest_with_their_own_cooldowns() {
+        let root = tempfile::tempdir().unwrap();
+        let context = context(root.path());
+        let cwd = root.path().join("project");
+        catalog::cache_moderated_fixture(&context, "cli");
+        atomic_json(
+            &context.home.join("config.json"),
+            &serde_json::json!({"launcher":{"autoUpdate":{"minimumReleaseAge":"0"}}}),
+        )
+        .unwrap();
+        atomic_json(
+            &cwd.join(".uapkg/config.json"),
+            &serde_json::json!({"launcher":{"autoUpdate":{"minimumReleaseAge":"999999999999999999999d"}}}),
+        ).unwrap();
+        atomic_json(
+            &cwd.join("uapkg.json"),
+            &serde_json::json!({"kind":"project","uapkgVersion":"latest"}),
+        )
+        .unwrap();
+        assert_eq!(
+            local(
+                &context,
+                &invocation(&["version", "list", "--cli-version=latest"]),
+                &cwd
+            )
+            .unwrap(),
+            format!(
+                "1.7.0 (global default, not installed) (used as alias `latest`)\nlatest (project pin, cli override, unresolved)\n\n{LOCAL_FOOTER}\n"
+            )
+        );
+        let overridden = local(
+            &context,
+            &invocation(&["version", "list", "--min-release-age=0"]),
+            &cwd,
+        )
+        .unwrap();
+        assert!(
+            overridden.contains("1.7.0 (global default, project pin, not installed)"),
+            "{overridden}"
+        );
     }
 
     #[test]
@@ -544,7 +613,12 @@ mod tests {
             &serde_json::json!({"kind":"project","uapkgVersion":"2.0.0-alpha"}),
         )
         .unwrap();
-        installed(&context, "2.0.0");
+        cache_engine_fixture(&context, "2.0.0");
+        atomic_json(
+            &context.home.join("catalog/cli/resolutions.json"),
+            &serde_json::json!({"active":{"latest":"2.0.0"}}),
+        )
+        .unwrap();
         assert_eq!(
             local(
                 &context,
@@ -568,7 +642,7 @@ mod tests {
             &serde_json::json!({"launcher":{"defaultCliVersion":"2.0.0-alpha.1"}}),
         )
         .unwrap();
-        installed(&context, "2.0.0-alpha.1");
+        cache_engine_fixture(&context, "2.0.0-alpha.1");
         assert_eq!(
             local(&context, &invocation(&["version", "list"]), root.path()).unwrap(),
             format!("2.0.0 (global default, not installed)\n\n2.0.0-alpha.1\n\n{LOCAL_FOOTER}\n")

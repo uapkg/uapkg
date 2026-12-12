@@ -8,6 +8,25 @@ use std::{
 pub enum Notice {
     Info(String),
     Warning(String),
+    /// A one-time explanation of the selected CLI, subject to routine notice visibility.
+    Selection(String),
+}
+
+pub(crate) fn emit_selection(notices: &mut Vec<Notice>, show: bool) {
+    write_selection(notices, show, &mut io::stdout().lock());
+}
+
+fn write_selection(notices: &mut Vec<Notice>, show: bool, out: &mut impl Write) {
+    notices.retain(|notice| {
+        let Notice::Selection(message) = notice else {
+            return true;
+        };
+        if show {
+            let _ = writeln!(out, "uapkg: {message}");
+            let _ = out.flush();
+        }
+        false
+    });
 }
 
 pub(crate) fn warnings_only(notices: &mut Vec<Notice>) {
@@ -37,7 +56,7 @@ fn write_to(notices: &[Notice], out: &mut impl Write, err: &mut impl Write, sepa
     let mut has_warning = false;
     for notice in notices {
         match notice {
-            Notice::Info(message) => {
+            Notice::Info(message) | Notice::Selection(message) => {
                 has_info = true;
                 let _ = writeln!(out, "uapkg: {message}");
             }
@@ -68,6 +87,7 @@ pub(crate) fn apply(command: &mut Command, notices: &[Notice]) {
         match notice {
             Notice::Info(message) => updates.push(message),
             Notice::Warning(message) => warnings.push(message),
+            Notice::Selection(_) => {}
         }
     }
     // Older CLIs print the original variable to stderr. Only warnings belong there.
@@ -88,16 +108,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn selection_explanations_print_once_when_visible_and_are_consumed_when_quiet() {
+        for (show, expected) in [(true, "uapkg: waiting for 1.9.5\n"), (false, "")] {
+            let mut notices = vec![
+                Notice::Info("available".into()),
+                Notice::Selection("waiting for 1.9.5".into()),
+                Notice::Warning("recovery".into()),
+            ];
+            let mut out = Vec::new();
+            write_selection(&mut notices, show, &mut out);
+            write_selection(&mut notices, true, &mut out);
+            assert_eq!(out, expected.as_bytes());
+            assert_eq!(
+                notices,
+                [
+                    Notice::Info("available".into()),
+                    Notice::Warning("recovery".into())
+                ]
+            );
+        }
+    }
+
+    #[test]
     fn output_preserves_order_and_separates_only_streams_with_notices() {
         let notices = [
             Notice::Info("available".into()),
             Notice::Warning("recovery".into()),
+            Notice::Selection("selected CLI 1.9.4".into()),
             Notice::Info("install instructions".into()),
         ];
         let mut out = Vec::new();
         let mut err = Vec::new();
         write_to(&notices, &mut out, &mut err, true);
-        assert_eq!(out, b"uapkg: available\nuapkg: install instructions\n\n");
+        assert_eq!(
+            out,
+            b"uapkg: available\nuapkg: selected CLI 1.9.4\nuapkg: install instructions\n\n"
+        );
         assert_eq!(err, b"uapkg: recovery\n\n");
 
         out.clear();

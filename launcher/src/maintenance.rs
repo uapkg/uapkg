@@ -247,43 +247,48 @@ fn maintain_cli_selected(
         resolution.version = active;
     }
     let latest = index.aliases.get("latest")?;
+    let published_version = exact_version(latest).ok()?;
     let current = exact_version(&resolution.version).ok()?;
-    if !exact_version(latest).ok()?.cmp_precedence(&current).is_gt() {
+    if !published_version.cmp_precedence(&current).is_gt() {
         return None;
     }
 
-    if can_install
-        && let Some(next) = automatic_candidate(
-            index,
-            "latest",
-            &resolution.version,
-            platform().ok()?,
-            minimum_age,
-            now,
-        )
-    {
+    let platform = platform().ok()?;
+    let mut available = automatic_candidate(
+        index,
+        "latest",
+        &resolution.version,
+        platform,
+        minimum_age,
+        now,
+    );
+    let mut prepared = None;
+    if can_install && let Some(next) = available {
         let update = Resolution {
             requested: "latest".into(),
             version: next.into(),
             messages: vec![],
+            cli_latest: Some(catalog::CliLatest::Automatic {
+                previous: resolution.version.clone(),
+            }),
         };
         match install(next, index).and_then(|installed| {
             catalog::activate(context, "cli", &update)?;
             Ok(installed)
         }) {
             Ok(installed) => {
-                let previous = resolution.version.clone();
-                resolution.version = catalog::active_version(context, "cli", "latest")
-                    .ok()
-                    .flatten()
-                    .unwrap_or(update.version);
-                if resolution.version != previous {
-                    notices::status(format_args!(
-                        "uapkg: CLI updated {previous} -> {}.",
-                        resolution.version
-                    ));
+                let active = catalog::active_version(context, "cli", "latest").ok()??;
+                let previous = std::mem::replace(&mut resolution.version, active);
+                if resolution.version != next {
+                    // A different selection won while this download was in flight.
+                    return None;
                 }
-                return (installed.engine.version == resolution.version).then_some(installed);
+                notices::status(format_args!("uapkg: CLI updated {previous} -> {next}."));
+                prepared = (installed.engine.version == resolution.version).then_some(installed);
+                available = None;
+                if next == latest {
+                    return prepared;
+                }
             }
             Err(error) if transfer::timed_out(&error) => {
                 report_update_timeout("CLI", next, &resolution.version);
@@ -294,14 +299,29 @@ fn maintain_cli_selected(
             ))),
         }
     }
-    resolution.messages.extend([
-        Notice::Info(format!(
-            "A new UAPKG CLI update is available. {} -> {latest}",
+    let published = index.release(latest)?;
+    let notice = if !published.files.iter().any(|file| file == platform) {
+        format!("The published latest CLI {latest} is unavailable for {platform}.")
+    } else if !minimum_age.eligible(&published.date, now) {
+        format!(
+            "The published latest CLI {latest} is within the current minimum release age. This command uses CLI {}. To install it now, run `uapkg version install latest --min-release-age=0`.",
             resolution.version
-        )),
-        Notice::Info("Use `uapkg version install latest` to install it.".into()),
-    ]);
-    None
+        )
+    } else {
+        format!(
+            "A new UAPKG CLI update is available. {} -> {latest}. Run `uapkg version install latest` to update the global latest selection.",
+            resolution.version
+        )
+    };
+    resolution.messages.push(Notice::Info(notice));
+    if let Some(next) = available
+        && next != latest
+    {
+        resolution.messages.push(Notice::Info(format!(
+            "The newest CLI eligible under the current settings is {next}."
+        )));
+    }
+    prepared
 }
 
 pub(crate) fn report_update_timeout(product: &str, available: &str, current: &str) {
@@ -388,6 +408,7 @@ mod tests {
             requested: "latest".into(),
             version: "1.9.0".into(),
             messages: vec![],
+            cli_latest: None,
         };
         let mut index: Index =
             serde_json::from_str(include_str!("../../tools/release/fixtures/index.json")).unwrap();
@@ -400,6 +421,21 @@ mod tests {
         index.validate("cli").unwrap();
         catalog::activate(&context, "cli", &active).unwrap();
         (context, active, index)
+    }
+
+    fn installed_fixture(root: &Path, version: &str) -> Result<InstalledEngine> {
+        Ok(InstalledEngine {
+            root: root.join(version),
+            engine: crate::model::Engine {
+                schema_version: 1,
+                version: version.into(),
+                platform: platform()?.into(),
+                kind: "sea".into(),
+                executable: "uapkg".into(),
+                args: vec![],
+                extra_fields: ExtraFields::new(),
+            },
+        })
     }
 
     #[test]
@@ -573,18 +609,7 @@ mod tests {
                     catalog::active_version(&context, "cli", "latest")?.as_deref(),
                     Some("1.9.0")
                 );
-                Ok(InstalledEngine {
-                    root: directory.path().join(version),
-                    engine: crate::model::Engine {
-                        schema_version: 1,
-                        version: version.into(),
-                        platform: platform()?.into(),
-                        kind: "sea".into(),
-                        executable: "uapkg".into(),
-                        args: vec![],
-                        extra_fields: ExtraFields::new(),
-                    },
-                })
+                installed_fixture(directory.path(), version)
             },
         )
         .unwrap();
@@ -599,11 +624,46 @@ mod tests {
                 requested: "latest".into(),
                 version: "1.9.0".into(),
                 messages: vec![],
+                cli_latest: None,
             },
         )?;
         assert_eq!(
             catalog::active_version(&context, "cli", "latest")?.as_deref(),
             Some("2.0.0")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_pending_automatic_download_defers_to_a_concurrent_explicit_downgrade() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let (context, mut active, index) = cli_fixture(directory.path());
+        let prepared = maintain_cli_with(
+            &context,
+            &mut active,
+            true,
+            || Ok(index),
+            |next, _| {
+                assert_eq!(next, "2.0.0");
+                let explicit = Resolution {
+                    requested: "latest".into(),
+                    version: "1.8.0".into(),
+                    messages: vec![],
+                    cli_latest: Some(catalog::CliLatest::Selected {
+                        previous: Some("1.9.0".into()),
+                    }),
+                };
+                catalog::activate(&context, "cli", &explicit)?;
+                installed_fixture(directory.path(), next)
+            },
+        );
+        // Preparation opens the winning version when maintenance returns no prepared engine.
+        assert!(prepared.is_none());
+        assert_eq!(active.version, "1.8.0");
+        assert!(active.messages.is_empty());
+        assert_eq!(
+            catalog::active_version(&context, "cli", "latest")?.as_deref(),
+            Some("1.8.0")
         );
         Ok(())
     }
@@ -627,27 +687,33 @@ mod tests {
             extra_fields: ExtraFields::new(),
         });
         let now = Some("2026-11-18T12:00:00Z".parse().unwrap());
+        let age = MinimumReleaseAge::parse("3d");
+        assert!(
+            maintain_cli_selected(
+                &context,
+                &mut active,
+                false,
+                &index,
+                age,
+                now,
+                |_, _| panic!("Automatic installation is disabled")
+            )
+            .is_none()
+        );
+        assert!(active.messages.contains(&Notice::Info(
+            "The newest CLI eligible under the current settings is 1.10.0.".into()
+        )));
+        active.messages.clear();
         let installed = maintain_cli_selected(
             &context,
             &mut active,
             true,
             &index,
-            MinimumReleaseAge::parse("3d"),
+            age,
             now,
             |version, _| {
                 assert_eq!(version, "1.10.0");
-                Ok(InstalledEngine {
-                    root: directory.path().join(version),
-                    engine: crate::model::Engine {
-                        schema_version: 1,
-                        version: version.into(),
-                        platform: platform()?.into(),
-                        kind: "sea".into(),
-                        executable: "uapkg".into(),
-                        args: vec![],
-                        extra_fields: ExtraFields::new(),
-                    },
-                })
+                installed_fixture(directory.path(), version)
             },
         )
         .unwrap();
@@ -655,13 +721,16 @@ mod tests {
         assert_eq!(active.version, "1.10.0");
         assert_eq!(active.requested, "latest");
         assert_eq!(index.aliases["latest"], "2.0.0");
+        let holdback = Notice::Info("The published latest CLI 2.0.0 is within the current minimum release age. This command uses CLI 1.10.0. To install it now, run `uapkg version install latest --min-release-age=0`.".into());
+        assert_eq!(active.messages, [holdback]);
+        let after_upgrade = std::mem::take(&mut active.messages);
         assert!(
             maintain_cli_selected(
                 &context,
                 &mut active,
                 true,
                 &index,
-                MinimumReleaseAge::parse("3d"),
+                age,
                 now,
                 |_, _| panic!(
                     "A young latest must not replace the already installed eligible version"
@@ -670,15 +739,7 @@ mod tests {
             .is_none()
         );
         assert_eq!(active.version, "1.10.0");
-        assert!(active.messages.iter().any(
-            |notice| matches!(notice, Notice::Info(text) if text.contains("1.10.0 -> 2.0.0"))
-        ));
-        assert!(
-            !active
-                .messages
-                .iter()
-                .any(|notice| matches!(notice, Notice::Warning(_)))
-        );
+        assert_eq!(active.messages, after_upgrade);
         Ok(())
     }
 }

@@ -15,6 +15,7 @@ export {
 export { orderedReleases, sameRelease, releaseCapabilities } from '#lifecycle/schedule.ts';
 export {
   runWorkspaceLifecycle,
+  formatRetryCommand,
   readReleaseEntries,
   type WorkspaceLifecycleOptions,
   type RetryTarget,

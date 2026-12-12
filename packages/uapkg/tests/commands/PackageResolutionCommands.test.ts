@@ -300,7 +300,7 @@ describe('package resolution command integration', () => {
       path: 'Plugins/Custom',
     });
     expect(request.overrideCommand).toContain(
-      'uapkg update example@^2.0.0 --recursive --force --dry-run --json --ignore-release-age',
+      'uapkg update example@^2.0.0 --recursive --force --dry-run --json --min-release-age=0',
     );
     expect(f.installer.execute).toHaveBeenCalledWith(
       expect.anything(),
@@ -422,8 +422,8 @@ describe('package resolution command integration', () => {
       expect(output).toContain(`${count} held back`);
       if (count > 0) {
         expect(output).toContain('eligible in 1h');
-        expect(output).toContain('uapkg update example --recursive --ignore-release-age');
-      } else expect(output).not.toContain('--ignore-release-age');
+        expect(output).toContain('uapkg update example --recursive --min-release-age=0');
+      } else expect(output).not.toContain('--min-release-age=0');
       expect(f.json.emit).not.toHaveBeenCalled();
     },
   );

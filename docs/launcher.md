@@ -20,8 +20,12 @@ If setup updates PATH, open a new terminal and run `uapkg --version`. Use
 
 Choose the defaults or customize the installation interactively. If your default CLI
 is pinned, the setup summary identifies the source, such as a configuration file or
-`--cli-version`. It also shows which version `latest` selects when known and labels
-cached release information. For unattended
+`--cli-version`. When available, the preview also shows the published `latest`
+for comparison and identifies cached release information. Each online setup
+checks the signed release index. If the global selector is `latest`, setup
+selects the newest stable CLI for this platform that meets the global minimum
+release age, even when automatic CLI updates are disabled. Rerunning setup can
+therefore select a newer release as it ages into eligibility. For unattended
 use, pass `--yes` directly to the Windows executable or after `sh -s --` on Unix.
 `--install-dir <directory>` changes the executable directory independently of the
 profile. `--cli-version <selector>` sets the global CLI selection, and
@@ -105,6 +109,7 @@ or project pin.
 ```sh
 uapkg version install 1.6.0
 uapkg version install latest
+uapkg launcher setup --min-release-age=0
 uapkg version default latest
 uapkg version current
 uapkg version list
@@ -113,8 +118,9 @@ uapkg install --cli-version 2.0.0-alpha
 uapkg install --offline
 ```
 
-Launcher options can appear before or after the command. `--cli-version=value`
-also works. A standalone `--` ends launcher option parsing and preserves all
+Launcher options can appear before or after the command. Both
+`--min-release-age 12h` and `--min-release-age=12h` work, as does
+`--cli-version=value`. A standalone `--` ends launcher option parsing and preserves all
 following arguments. `uapkg --version` reports the CLI version;
 `uapkg launcher --version` reports the launcher version.
 `uapkg launcher --platform` reports its compiled distribution identifier.
@@ -157,9 +163,22 @@ files warn and contribute no values. Configuration is read-only in the launcher;
 all `uapkg config` commands continue to run in the TypeScript CLI. Manifest
 validation and project version pins retain their existing behavior.
 
-`latest` remembers the exact version installed in the cache. The configured default
-continues to read `latest` after updates. Exact global versions and project
-selectors retain their own version selection rules.
+The global selector, published releases, and activated versions are recorded separately.
+
+| File under `~/.uapkg`                  | What it records                                                                                                                  |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `config.json`                          | The requested selector, such as `latest`.                                                                                        |
+| `catalog/cli/index.json.verified.json` | The signed copy of the published `index.json`, including release dates and the stable release labeled `latest` by the publisher. |
+| `catalog/cli/resolutions.json`         | The exact version last activated for each tracked selector after a successful install.                                           |
+
+A regular command can use the healthy CLI already activated for the default
+between automatic update checks. Setup with `latest` and explicit CLI `latest` requests
+resolve against the index and the minimum release age each time. For example,
+if `1.9.5` was published today and `1.9.4` is the newest stable release at
+least three days old, a three-day cooldown selects `1.9.4`. Once `1.9.5`
+reaches three days of age, the same setup command can select it. If you
+lengthen the cooldown, a fresh `latest` request can select an earlier version
+even when a newer CLI was already installed.
 
 ## List CLI versions
 
@@ -199,7 +218,9 @@ identify the role that uses each alias:
 `uapkg version list available` shows up to 15 highest CLI versions available for
 the current platform from the verified release index, sorted by SemVer from
 newest to oldest. It includes prereleases, excludes versions with published
-replacement mappings, and shows aliases associated with each listed version.
+replacement mappings, and shows the published aliases associated with each
+listed version. The `latest` label in this listing can identify a release that
+is still inside the cooldown.
 It does not show installation status or selection roles.
 
 ```text
@@ -238,8 +259,11 @@ for where update and preview promotion notices appear. Project manifests keep th
 `--offline` (or `UAPKG_OFFLINE=1`) prohibits launcher network requests. The
 launcher forwards this setting to lifecycle Node selection and provisioning.
 An explicitly selected Node runtime needs a verified cached distribution.
-Installed exact stable CLIs run locally. Preview and alias selection uses the last verified
-metadata and remembered resolution when the site is unavailable. Metadata does
+Installed exact stable CLIs run locally. A fresh selection of CLI `latest` uses
+the verified cached index and the same release-age rules as online selection.
+If the index is missing or no version qualifies, use an exact installed version
+or reconnect to obtain current metadata. Preview selection can use cached
+metadata and remembered resolutions when the site is unavailable. Metadata does
 not expire because a local clock crosses a retirement deadline. If known metadata
 requires a replacement that is not installed, the launcher fails instead of
 running the retired or flagged release. Known yank and quarantine statuses also
@@ -316,9 +340,11 @@ statuses for both products to enforce yanks and quarantines. Offline runs use
 verified cached metadata. Development bindings and identity-only launcher probes
 skip published-release checks.
 
-Yanked and quarantined versions are excluded from execution and resolution. A
-flagged stable CLI falls back to the greatest lower healthy stable available for
-the platform. A flagged preview falls back within its base version and alpha/beta
+Yanked and quarantined versions are excluded from execution and resolution.
+If the active CLI for `latest` is flagged, the launcher reevaluates `latest`
+under the minimum release age. A flagged exact stable CLI falls back to the
+greatest lower healthy stable available for the platform. A flagged preview
+falls back within its base version and alpha/beta
 stage, after applying existing preview-retirement mappings. Configured selectors
 and project pins are unchanged. Resolution fails if no eligible predecessor
 exists. Yanked caches are retained; quarantined versions are removed from managed
@@ -336,7 +362,8 @@ These commands use normal configuration scope: local inside a project and global
 outside one. Add `--global` to edit the profile's policy from inside a project.
 Local and intermediary policies override the global values.
 
-Automatic CLI upgrades and launcher self-updates share a minimum release age:
+The same minimum release age applies to CLI `latest` selection, automatic CLI
+upgrades, and automatic launcher self-updates:
 
 ```json
 {
@@ -353,24 +380,43 @@ The default is `3d`. Use integer weeks (`w`), days (`d`), hours (`h`), minutes
 Days are exactly 24 hours and weeks are seven days. Values are strings of 1–64
 characters; spaces, fractions, signs, duplicate units, months, and years are not
 supported. `"0"`, `"0s"`, and other zero-valued durations disable the cooldown.
-Positive durations beyond the launcher's supported range allow no automatic
-update. The minimum age does not change the daily check interval.
+Positive durations beyond the launcher's supported range make every release
+ineligible for age-based selection. The daily check interval is independent
+of the minimum age.
 
 An automatic update selects the highest healthy release newer than the installed
 version that meets the minimum age, within its published channel. The launcher
-keeps using the installed version until an eligible update is available and never
-downgrades it because of the cooldown. Availability notices still refer to the
-actual published alias target. Explicit installs, `--cli-version`, project pins
-(including aliases), and initial installation bypass the age check. Required
-release-safety recovery remains independent.
+keeps using the installed version until an eligible update is available. A fresh
+CLI `latest` selection also applies the age check on first install, during setup,
+with `version install latest` or `version default latest`, and when a project
+or `--cli-version` requests `latest`. When the cooldown selects an earlier
+version, online setup and `version install latest` explain the selection on
+stdout. The explanation follows the usual notice rules. For example,
+`--version`, `--json`, `--debug-info`, and offline runs suppress it.
+
+Use `uapkg launcher setup --min-release-age=0` to install the published
+`latest` immediately. If your global selector is `latest`, it stays `latest`.
+Setup records the version it installs as the active CLI. Ordinary commands
+can reuse it, and the next setup uses your saved cooldown again.
+
+The flag also accepts a duration. For example, `uapkg update --min-release-age=12h`
+uses a 12-hour window for both CLI selection and package resolution for that
+invocation. The saved settings are `launcher.autoUpdate.minimumReleaseAge` and
+`packages.resolution.minimumReleaseAge`, respectively. An ordinary CLI command
+can use the override while leaving the previous default CLI activation in place.
+Package operations require
+a CLI engine that supports the new flag. Older engines that support
+`--ignore-release-age` can use that option to bypass the package cooldown.
+
+Exact versions remain subject to moderation. Preview selectors continue to
+follow the published preview and retirement rules.
 
 Release indexes retain full RFC 3339 publication timestamps, including fractional
 seconds. Historical date-only values mean midnight UTC. Eligibility is inclusive:
 the release is old enough when its elapsed age reaches the configured duration.
 Missing, invalid, or future publication timestamps exclude a release from
-automatic updates while the cooldown is enabled; they do not block otherwise
-valid explicit or initial installation. Aliases always keep their published
-meaning.
+automatic updates and fresh CLI `latest` selections while the cooldown is
+enabled.
 
 Use `uapkg config get <key>` to see the effective value. Both settings default to
 `true`. They require CLI 1.7.1 or later. To edit these settings while using an

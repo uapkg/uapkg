@@ -627,6 +627,22 @@ pub fn execute(
 }
 
 #[cfg(test)]
+pub(crate) fn cache_engine_fixture(context: &ContextPaths, version: &str) {
+    let target = platform().unwrap();
+    let root = context.cache_dir(version, target).unwrap();
+    atomic_json(
+        &root.join("engine.json"),
+        &serde_json::json!({"schemaVersion":1,"version":version,"platform":target,"kind":"sea","executable":"cli"}),
+    ).unwrap();
+    atomic_json(
+        &root.join(".installed.json"),
+        &serde_json::json!({"schemaVersion":1,"version":version,"platform":target}),
+    )
+    .unwrap();
+    fs::write(root.join("cli"), b"test executable").unwrap();
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::{

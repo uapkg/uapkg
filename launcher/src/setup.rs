@@ -4,7 +4,7 @@ mod input;
 mod receipt;
 
 use crate::{
-    archive, catalog, engines, github, model, setup_path,
+    archive, catalog, engines, github, model, notices, setup_path,
     storage::{self, ContextPaths},
     transfer::Transfer,
 };
@@ -42,6 +42,9 @@ pub(crate) fn dispatch(args: &[OsString]) -> Option<Result<i32>> {
         let mut options = vec![];
         if parsed.offline {
             options.push("--offline".into());
+        }
+        if let Some(age) = parsed.minimum_release_age_arg() {
+            options.extend(["--min-release-age".into(), age.into()]);
         }
         if let Some(version) = parsed.override_version {
             options.extend(["--cli-version".into(), version.into()]);
@@ -371,13 +374,10 @@ fn run(action: Action, args: &[OsString], from_browser: bool) -> Result<i32> {
         );
         return Ok(0);
     }
-    // The preview predates locking. Recovery or another installer may have changed the global selector.
-    let default = context
-        .settings()?
-        .global_cli_version
-        .context("No global CLI default is configured.")?;
+    // Recovery or another installer may have changed the settings since the preview.
+    let settings = context.settings()?;
     install(
-        &context, &source, &options, &default, prior, owner, &journal,
+        &context, &source, &options, &settings, prior, owner, &journal,
     )?;
     Ok(0)
 }
@@ -456,11 +456,35 @@ fn repair_payload(
     Ok((replacement, owner.launcher_version.clone(), true))
 }
 
+fn select_cli(
+    context: &ContextPaths,
+    options: &Options,
+    settings: &model::Settings,
+) -> Result<catalog::Resolution> {
+    let selector = options
+        .version
+        .as_deref()
+        .or(settings.global_cli_version.as_deref())
+        .context("No global CLI default is configured.")?;
+    let transfer = Transfer::explicit();
+    catalog::index_with_transfer(context, "cli", options.offline, transfer)?;
+    catalog::resolve_cli(
+        context,
+        selector,
+        options.offline,
+        true,
+        options
+            .minimum_release_age
+            .unwrap_or(settings.minimum_release_age),
+        transfer,
+    )
+}
+
 fn install(
     context: &ContextPaths,
     source: &Path,
     options: &Options,
-    default: &str,
+    settings: &model::Settings,
     prior: Option<receipt::Records>,
     owner: Option<Ownership>,
     journal: &Path,
@@ -508,16 +532,9 @@ fn install(
     }
     crate::updater::health(&payload, &version)?;
     let after_hash = archive::sha256(&payload)?;
-    let selector = options.version.as_deref().unwrap_or(default);
-    catalog::index_with_transfer(context, "cli", options.offline, Transfer::explicit())?;
-    let resolution = catalog::resolve_with_transfer(
-        context,
-        "cli",
-        selector,
-        options.offline,
-        options.version.is_some(),
-        Transfer::explicit(),
-    )?;
+    let mut resolution = select_cli(context, options, settings)?;
+    notices::emit_selection(&mut resolution.messages, !options.offline);
+    notices::emit(&resolution.messages, false);
     let engine = engines::prepare_for_setup(context, &resolution.version, options.offline)?;
     let path = match owner.as_ref().and_then(|o| o.path.clone()) {
         Some(plan) => Some(plan),
@@ -564,8 +581,11 @@ fn install(
         path_delta: delta,
         retain_backup,
         activation: catalog::ActivationChange::capture(context, &resolution)?,
-        config: (options.version.is_some() && selector != default)
-            .then(|| config::Change::stage(context, &engine, selector))
+        config: options
+            .version
+            .as_deref()
+            .filter(|selector| Some(*selector) != settings.global_cli_version.as_deref())
+            .map(|selector| config::Change::stage(context, &engine, selector))
             .transpose()?,
     };
     let live_hash = receipt::regular(target)?
@@ -610,8 +630,9 @@ fn install(
         );
     }
     println!(
-        "Installed {} with default CLI {}.",
+        "Installed {}.\nGlobal CLI selector: {}\nSelected CLI version: {}",
         target.display(),
+        resolution.requested,
         resolution.version
     );
     if let Some(plan) = path
@@ -672,4 +693,58 @@ fn uninstall(
         return Err(error);
     }
     transaction.complete(context, journal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_reevaluates_latest_with_the_global_release_age() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = ContextPaths {
+            home: temp.path().to_owned(),
+            executable: temp.path().join(executable_name()),
+            receipt: None,
+        };
+        catalog::cache_moderated_fixture(&context, "cli");
+        storage::atomic_json(
+            &context.home.join("catalog/cli/resolutions.json"),
+            &serde_json::json!({"active": {"latest": "1.6.9"}}),
+        )
+        .unwrap();
+        let mut options =
+            input::parse(Action::Install, "bin".into(), &["--offline".into()]).unwrap();
+        let mut settings = context.settings().unwrap();
+        settings.auto_cli_update = false;
+        settings.minimum_release_age = crate::release_age::MinimumReleaseAge::parse("0");
+        let selected = select_cli(&context, &options, &settings).unwrap();
+        assert_eq!(selected.requested, "latest");
+        assert_eq!(selected.version, "1.7.0");
+        assert_eq!(
+            catalog::active_version(&context, "cli", "latest")
+                .unwrap()
+                .as_deref(),
+            Some("1.6.9")
+        );
+
+        settings.minimum_release_age = crate::release_age::MinimumReleaseAge::BeyondTimestampRange;
+        assert!(select_cli(&context, &options, &settings).is_err());
+        let override_options = input::parse(
+            Action::Install,
+            "bin".into(),
+            &["--min-release-age=0".into(), "--offline".into()],
+        )
+        .unwrap();
+        let selected = select_cli(&context, &override_options, &settings).unwrap();
+        assert_eq!(selected.requested, "latest");
+        assert_eq!(selected.version, "1.7.0");
+        options.version = Some("latest".into());
+        assert!(select_cli(&context, &options, &settings).is_err());
+        options.version = Some("1.7.0".into());
+        assert_eq!(
+            select_cli(&context, &options, &settings).unwrap().version,
+            "1.7.0"
+        );
+    }
 }

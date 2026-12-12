@@ -30,7 +30,7 @@
               "minLength": 1,
               "maxLength": 64,
               "pattern": "^(?:0|(?:[0-9]+w)?(?:[0-9]+d)?(?:[0-9]+h)?(?:[0-9]+m)?(?:[0-9]+s)?)(?![\\s\\S])",
-              "description": "Minimum release age for automatic updates. Supports weeks, days, hours, minutes, and seconds in descending order; 0 disables the cooldown.",
+              "description": "Minimum age for automatic updates and CLI releases selected by latest. Supports weeks, days, hours, minutes, and seconds in descending order. Use 0 to disable the cooldown.",
               "default": "3d"
             }
           },

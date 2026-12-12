@@ -78,6 +78,7 @@ export class RemoveCommand implements Command {
           'remove',
           [this.options.packageName, ...(this.options.outputFormat === 'json' ? ['--json'] : [])],
           this.options,
+          this.root.invocation,
         ),
       },
     });

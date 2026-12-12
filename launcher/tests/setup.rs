@@ -113,7 +113,7 @@ fn browser_setup_repair_and_uninstall_keep_the_profile_and_project_pin() {
     let config = home.join(".uapkg/config.json");
     fs::write(
         &config,
-        r#"{"launcher":{"defaultCliVersion":"latest","autoCLIUpdate":false},"telemetry":false}"#,
+        r#"{"launcher":{"defaultCliVersion":"latest","autoCLIUpdate":false,"autoUpdate":{"minimumReleaseAge":"3d"}},"telemetry":false}"#,
     )
     .unwrap();
     fs::create_dir_all(home.join(".uapkg/catalog/cli")).unwrap();
@@ -131,7 +131,25 @@ fn browser_setup_repair_and_uninstall_keep_the_profile_and_project_pin() {
     fs::create_dir(&other_bin).unwrap();
     let other = other_bin.join(target.file_name().unwrap());
     fs::hard_link(&source, &other).unwrap();
-    let output = sandboxed(&source, home, &install);
+    // This offline profile only has an activation record. It cannot establish
+    // a new selection for latest until it has a verified release index.
+    let missing_index = sandboxed(&source, home, &install);
+    assert!(!missing_index.status.success());
+    assert!(!target.exists());
+    assert_eq!(
+        fs::read_to_string(&resolution).unwrap(),
+        r#"{"active":{"latest":"1.2.3"}}"#
+    );
+
+    let output = sandboxed(
+        &source,
+        home,
+        &[
+            &install[..],
+            &["--cli-version", "1.2.3", "--min-release-age=0"],
+        ]
+        .concat(),
+    );
     let warning = String::from_utf8_lossy(&output.stderr);
     // Windows can supply a short temp path while setup reports the long path.
     for (prefix, suffix, expected) in [
@@ -156,7 +174,8 @@ fn browser_setup_repair_and_uninstall_keep_the_profile_and_project_pin() {
             "{warning}"
         );
     }
-    ok(output);
+    let summary = ok(output);
+    assert!(summary.contains("Global CLI selector: 1.2.3\nSelected CLI version: 1.2.3"));
     fs::remove_file(other).unwrap();
     let receipt = bin.join("uapkg-install.json");
     let sidecar = bin.join("uapkg-bootstrap.json");
@@ -180,7 +199,7 @@ fn browser_setup_repair_and_uninstall_keep_the_profile_and_project_pin() {
             .collect();
         let journal = home.join(format!(".uapkg/setup/{id}.json"));
         let before = fs::read_to_string(&config).unwrap();
-        let after = before.replace("latest", "9.8.7");
+        let after = before.replace("1.2.3", "9.8.7");
         let digest = &saved["bootstrap"]["launcherSha256"];
         fs::write(
             &journal,
@@ -248,6 +267,8 @@ fn browser_setup_repair_and_uninstall_keep_the_profile_and_project_pin() {
         &[
             "--offline",
             "launcher",
+            "--min-release-age",
+            "1w2d",
             "repair",
             "--yes",
             "--no-modify-path",
@@ -276,6 +297,10 @@ fn browser_setup_repair_and_uninstall_keep_the_profile_and_project_pin() {
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&after).unwrap()["telemetry"],
         false
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&after).unwrap()["launcher"]["autoUpdate"]["minimumReleaseAge"],
+        "3d"
     );
     assert!(
         fs::read_to_string(home.join("project/uapkg.json"))
@@ -312,9 +337,9 @@ fn identity_probes_and_setup_help_work_before_loading_any_profile() {
             .status
             .success()
     );
-    assert!(
-        ok(sandboxed(source, home, &["launcher", "setup", "--help"])).contains("--no-modify-path")
-    );
+    let help = ok(sandboxed(source, home, &["launcher", "setup", "--help"]));
+    assert!(help.contains("--no-modify-path"));
+    assert!(help.contains("--min-release-age <duration>"));
     assert!(ok(sandboxed(source, home, &["launcher", "repair", "--help"])).contains("--yes"));
     assert!(!home.join(".uapkg").exists());
 }

@@ -306,6 +306,13 @@ pub struct Resolver {
 }
 
 impl Resolver {
+    /// Check a command-line override against the same leaf schema as a config file.
+    pub fn accepts_value(&self, path: &str, candidate: &Value) -> bool {
+        path.split('.')
+            .try_fold(&self.root, |node, key| node.properties.get(key))
+            .is_some_and(|node| !node.object && node.validator.is_valid(candidate))
+    }
+
     /// Invalid embedded schemas are build defects, unlike invalid user config.
     pub fn new() -> Result<Self, String> {
         let schema: Value = serde_json::from_str(SCHEMA)

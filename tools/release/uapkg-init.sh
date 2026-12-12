@@ -9,6 +9,7 @@ Install uapkg for the current user.
   --yes               Install unattended
   --install-dir DIR   Choose the directory containing the launcher
   --cli-version VER   Select the initial default CLI version
+  --min-release-age DURATION  Override the CLI cooldown for this setup (e.g. 12h or 0)
   --no-modify-path    Leave shell configuration unchanged
   --adopt             Adopt a verified manual launcher at the chosen destination
   --adopt-version VER Verify an older manual launcher when using --adopt

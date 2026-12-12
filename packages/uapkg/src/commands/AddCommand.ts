@@ -168,6 +168,7 @@ export class AddCommand implements Command {
             ...(this.options.outputFormat === 'json' ? ['--json'] : []),
           ],
           this.options,
+          this.root.invocation,
         ),
       },
     });

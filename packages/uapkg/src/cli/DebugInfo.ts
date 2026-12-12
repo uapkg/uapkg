@@ -41,7 +41,7 @@ export function requestsDebugInfo(args: readonly string[]): boolean {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
     if (arg === '--') break;
-    if (arg === '--registry' || arg === '--config') {
+    if (arg === '--registry' || arg === '--config' || arg === '--min-release-age' || arg === '--minReleaseAge') {
       if (args[index + 1] === '--') break;
       index++;
       continue;

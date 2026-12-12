@@ -2,12 +2,38 @@ use crate::{
     github,
     model::{exact_version, read_json},
     notices::Notice,
+    release_age::MinimumReleaseAge,
     storage::{ContextPaths, ExtraFields, atomic_json, lock, preserve_json_fields},
     transfer::Transfer,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod cli_latest;
+
+// Local listings can include unresolved selectors alongside installed versions.
+// Invalid metadata and malformed local state still propagate as errors.
+enum Lookup {
+    Resolved(Resolution),
+    Unavailable(String),
+}
+
+impl Lookup {
+    fn required(self) -> Result<Resolution> {
+        match self {
+            Self::Resolved(value) => Ok(value),
+            Self::Unavailable(reason) => anyhow::bail!(reason),
+        }
+    }
+
+    fn optional(self) -> Option<Resolution> {
+        match self {
+            Self::Resolved(value) => Some(value),
+            Self::Unavailable(_) => None,
+        }
+    }
+}
 
 pub const PLATFORMS: &[&str] = &[
     "darwin-arm64",
@@ -452,10 +478,30 @@ pub(crate) struct Tracking {
     pub(crate) extra_fields: ExtraFields,
 }
 #[derive(Debug)]
+pub(crate) enum CliLatest {
+    Active,
+    /// The activation observed when resolving against the signed index.
+    Selected {
+        previous: Option<String>,
+    },
+    /// An automatic download belongs to the activation that triggered it.
+    Automatic {
+        previous: String,
+    },
+}
+
+#[derive(Debug)]
 pub struct Resolution {
     pub requested: String,
     pub version: String,
     pub messages: Vec<Notice>,
+    pub(crate) cli_latest: Option<CliLatest>,
+}
+
+impl Resolution {
+    pub(crate) fn reuses_active_cli(&self) -> bool {
+        matches!(self.cli_latest, Some(CliLatest::Active))
+    }
 }
 
 fn read_resolutions(path: &std::path::Path) -> Result<Resolutions> {
@@ -539,73 +585,81 @@ pub fn resolve(
     offline: bool,
     explicit: bool,
 ) -> Result<Resolution> {
-    resolve_with_transfer(
-        context,
-        product,
-        requested,
-        offline,
-        explicit,
-        Transfer::explicit().with_progress(false),
-    )
+    let transfer = Transfer::explicit().with_progress(false);
+    lookup(
+        context, product, requested, offline, explicit, None, transfer,
+    )?
+    .required()
 }
 
-pub(crate) fn resolve_with_transfer(
+pub(crate) fn resolve_cli(
     context: &ContextPaths,
-    product: &str,
     requested: &str,
     offline: bool,
     explicit: bool,
+    minimum_age: MinimumReleaseAge,
     transfer: Transfer,
 ) -> Result<Resolution> {
-    optional_resolution(context, product, requested, offline, explicit, transfer)?.with_context(|| format!("No verified resolution is cached for {product} {requested}. Connect to releases.uapkg.dev and retry."))
+    lookup(
+        context,
+        "cli",
+        requested,
+        offline,
+        explicit,
+        Some(minimum_age),
+        transfer,
+    )?
+    .required()
 }
 
+#[cfg(test)]
 pub(crate) fn cached_resolution(
     context: &ContextPaths,
     product: &str,
     requested: &str,
 ) -> Result<Option<Resolution>> {
-    optional_resolution(
-        context,
-        product,
-        requested,
-        true,
-        false,
-        Transfer::explicit().with_progress(false),
-    )
+    let transfer = Transfer::explicit().with_progress(false);
+    Ok(lookup(context, product, requested, true, false, None, transfer)?.optional())
 }
 
-pub(crate) fn cached_selection(
+pub(crate) fn cached_cli_selection(
     context: &ContextPaths,
-    product: &str,
     requested: &str,
     explicit: bool,
+    minimum_age: MinimumReleaseAge,
 ) -> Result<Option<Resolution>> {
-    if explicit {
-        optional_resolution(
-            context,
-            product,
-            requested,
-            true,
-            true,
-            Transfer::explicit().with_progress(false),
-        )
-    } else {
-        cached_resolution(context, product, requested)
-    }
+    let transfer = Transfer::explicit().with_progress(false);
+    Ok(lookup(
+        context,
+        "cli",
+        requested,
+        true,
+        explicit,
+        Some(minimum_age),
+        transfer,
+    )?
+    .optional())
 }
 
-fn optional_resolution(
+fn lookup(
     context: &ContextPaths,
     product: &str,
     requested: &str,
     offline: bool,
     explicit: bool,
+    minimum_age: Option<MinimumReleaseAge>,
     transfer: Transfer,
-) -> Result<Option<Resolution>> {
+) -> Result<Lookup> {
     github::product(product)?;
     let kind = selector(requested)?;
     let mut published = index(context, product, true)?;
+    if kind == Selector::Latest && product == "cli" {
+        let age = match minimum_age {
+            Some(age) => age,
+            None => context.settings()?.minimum_release_age,
+        };
+        return cli_latest::lookup(context, published, offline, explicit, age, transfer);
+    }
     if published.is_none() && !offline && kind != Selector::Exact {
         published = index_with_transfer(context, product, false, transfer)?;
     }
@@ -641,12 +695,14 @@ fn optional_resolution(
                         .cmp_precedence(&exact_version(active)?)
                         .is_gt()
                 {
-                    messages.push(Notice::Info(format!("A new {product} version is available: {active} -> {latest}. Run `uapkg {}` to update.", if product == "cli" { "version install latest" } else { "launcher-update" })));
+                    messages.push(Notice::Info(format!("A new launcher version is available: {active} -> {latest}. Run `uapkg launcher-update` to update.")));
                 }
                 active.clone()
             } else {
                 let Some(version) = latest.or(active) else {
-                    return Ok(None);
+                    return Ok(Lookup::Unavailable(format!(
+                        "No verified resolution is cached for {product} {requested}. Connect to releases.uapkg.dev and retry."
+                    )));
                 };
                 version
             }
@@ -664,10 +720,11 @@ fn optional_resolution(
     {
         messages.push(Notice::Info(format!("The requested {product} preview is now stable: {requested} -> {version}. Update the configured version selector.")));
     }
-    Ok(Some(Resolution {
+    Ok(Lookup::Resolved(Resolution {
         requested: requested.to_owned(),
         version,
         messages,
+        cli_latest: None,
     }))
 }
 pub fn activate(context: &ContextPaths, product: &str, resolution: &Resolution) -> Result<()> {
@@ -697,16 +754,23 @@ pub fn activate(context: &ContextPaths, product: &str, resolution: &Resolution) 
     if let Some(index) = &index {
         index.ensure_runnable(&resolution.version)?;
     }
-    if let Some(active) = state.active.get(&resolution.requested)
-        && (active == &resolution.version
-            || (product == "cli"
-                && resolution.requested == "latest"
-                && !candidate.cmp_precedence(&exact(active)?).is_gt()
-                && !index.as_ref().is_some_and(|index| {
-                    index
-                        .release(active)
-                        .is_some_and(|release| release.unavailable().is_some())
-                })))
+    let active = state.active.get(&resolution.requested);
+    if active == Some(&resolution.version)
+        || matches!(&resolution.cli_latest, Some(CliLatest::Automatic { previous }) if Some(previous) != active)
+    {
+        return Ok(());
+    }
+    // A fresh request may deliberately select an older version under today's
+    // policy. Otherwise protect an intervening healthy newer activation.
+    let replaces_observed = matches!(&resolution.cli_latest, Some(CliLatest::Selected { previous }) if previous.as_ref() == active);
+    if product == "cli"
+        && resolution.requested == "latest"
+        && !replaces_observed
+        && let Some(active) = active
+        && !candidate.cmp_precedence(&exact(active)?).is_gt()
+        && !index
+            .as_ref()
+            .is_some_and(|index| index.ensure_runnable(active).is_err())
     {
         return Ok(());
     }
@@ -889,13 +953,12 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
-            assert_eq!(
-                resolve(&context, "cli", requested, true, false)
-                    .unwrap_err()
-                    .to_string(),
-                format!(
-                    "No verified resolution is cached for cli {requested}. Connect to releases.uapkg.dev and retry."
-                )
+            let error = resolve(&context, "cli", requested, true, false)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(requested) && error.contains("releases.uapkg.dev"),
+                "{error}"
             );
         }
         for requested in ["1.2.3", "2.1.0-beta.1"] {
@@ -917,6 +980,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let context = context(directory.path());
         published(&context);
+        crate::engines::cache_engine_fixture(&context, "1.9.0");
         atomic_json(
             &context.home.join("catalog/cli/resolutions.json"),
             &serde_json::json!({"active":{"latest":"1.9.0","2.1.0-beta":"2.1.0-beta.1"}}),
@@ -1011,47 +1075,54 @@ mod tests {
     }
 
     #[test]
-    fn offline_latest_notifies_without_advancing_until_explicit_installation() {
+    fn offline_latest_reads_the_catalog_without_advancing_until_activation() {
         let directory = tempfile::tempdir().unwrap();
         let context = context(directory.path());
-        published(&context);
+        cache_moderated_fixture(&context, "cli");
+        crate::engines::cache_engine_fixture(&context, "1.6.0");
         activate(
             &context,
             "cli",
             &Resolution {
                 requested: "latest".into(),
-                version: "1.9.0".into(),
+                version: "1.6.0".into(),
+                cli_latest: None,
                 messages: vec![],
             },
         )
         .unwrap();
         let ordinary = resolve(&context, "cli", "latest", true, false).unwrap();
-        assert_eq!(ordinary.version, "1.9.0");
-        assert!(
-            matches!(&ordinary.messages[0], Notice::Info(text) if text.contains("1.9.0 -> 2.0.0"))
-        );
+        assert_eq!(ordinary.version, "1.6.0");
+        assert!(ordinary.messages.is_empty());
         let explicit = resolve(&context, "cli", "latest", true, true).unwrap();
-        assert_eq!(explicit.version, "2.0.0");
+        assert_eq!(explicit.version, "1.7.0");
         assert_eq!(
             resolve(&context, "cli", "latest", true, false)
                 .unwrap()
                 .version,
-            "1.9.0",
+            "1.6.0",
             "Selection alone must not activate an uninstalled update"
         );
+        crate::engines::cache_engine_fixture(&context, "1.7.0");
         activate(&context, "cli", &explicit).unwrap();
         assert_eq!(
             resolve(&context, "cli", "latest", true, false)
                 .unwrap()
                 .version,
-            "2.0.0"
+            "1.7.0"
         );
         fs::remove_file(context.home.join("catalog/cli/index.json.verified.json")).unwrap();
         assert_eq!(
             resolve(&context, "cli", "latest", true, false)
                 .unwrap()
                 .version,
-            "2.0.0"
+            "1.7.0"
+        );
+        let error = resolve(&context, "cli", "latest", true, true).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("requires a verified release index")
         );
     }
     #[test]
@@ -1174,7 +1245,8 @@ mod tests {
                 &Resolution {
                     requested: "latest".into(),
                     version: "1.7.2".into(),
-                    messages: vec![]
+                    cli_latest: None,
+                    messages: vec![],
                 }
             )
             .is_err()
@@ -1354,6 +1426,7 @@ mod tests {
             &Resolution {
                 requested: "latest".into(),
                 version: "2.0.0".into(),
+                cli_latest: None,
                 messages: vec![],
             },
         )
@@ -1378,7 +1451,8 @@ mod tests {
                 &Resolution {
                     requested: "latest".into(),
                     version: "2.0.0".into(),
-                    messages: vec![]
+                    cli_latest: None,
+                    messages: vec![],
                 }
             )
             .is_err()
@@ -1404,6 +1478,7 @@ mod tests {
                 &Resolution {
                     requested: requested.into(),
                     version: "2.0.0".into(),
+                    cli_latest: None,
                     messages: vec![],
                 },
             )
@@ -1425,6 +1500,7 @@ mod tests {
             &Resolution {
                 requested: "2.0.0".into(),
                 version: "2.0.0".into(),
+                cli_latest: None,
                 messages: vec![],
             },
         )
@@ -1440,6 +1516,7 @@ mod tests {
             &Resolution {
                 requested: "2.0.0".into(),
                 version: "2.0.0".into(),
+                cli_latest: None,
                 messages: vec![],
             },
         )

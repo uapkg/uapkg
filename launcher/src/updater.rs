@@ -690,6 +690,7 @@ fn enforce_policy_with(
             requested: "latest".into(),
             version: installed,
             messages: vec![],
+            cli_latest: None,
         },
     )?;
     Ok(true)

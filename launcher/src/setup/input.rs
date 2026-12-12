@@ -1,4 +1,4 @@
-use crate::{catalog, github, storage::ContextPaths};
+use crate::{catalog, github, release_age::MinimumReleaseAge, storage::ContextPaths};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     cell::LazyCell,
@@ -19,6 +19,7 @@ pub(super) struct Options {
     pub action: Action,
     pub directory: PathBuf,
     pub version: Option<String>,
+    pub minimum_release_age: Option<MinimumReleaseAge>,
     pub yes: bool,
     pub skip_path: bool,
     pub enable_path: bool,
@@ -52,6 +53,7 @@ pub(super) fn parse(action: Action, directory: PathBuf, args: &[OsString]) -> Re
         action,
         directory,
         version: None,
+        minimum_release_age: None,
         yes: false,
         skip_path: false,
         enable_path: false,
@@ -91,6 +93,18 @@ pub(super) fn parse(action: Action, directory: PathBuf, args: &[OsString]) -> Re
                 crate::catalog::selector(&version)?;
                 options.version = Some(version);
             }
+            ("--min-release-age" | "--minReleaseAge", _) if action != Action::Uninstall => {
+                ensure!(
+                    options.minimum_release_age.is_none(),
+                    "Specify --min-release-age only once."
+                );
+                let duration = value()?;
+                options.minimum_release_age = Some(MinimumReleaseAge::from_override(
+                    duration
+                        .to_str()
+                        .context("--min-release-age must use UTF-8.")?,
+                )?);
+            }
             ("--no-modify-path", None) if action != Action::Uninstall => options.skip_path = true,
             ("--adopt", None) if action == Action::Install => options.adopt = true,
             ("--adopt-version", _) if action == Action::Install => {
@@ -119,7 +133,7 @@ pub(super) fn help(action: Action) {
     println!("uapkg launcher {command} [--yes] [--install-dir <directory>]");
     if action != Action::Uninstall {
         println!(
-            "  --cli-version <selector>   Install and select a global CLI version\n  --no-modify-path           Skip PATH changes\n  --offline                  Use locally verified release state"
+            "  --cli-version <selector>     Install and select a global CLI version\n  --min-release-age <duration>  Set the minimum CLI release age for this run (0 disables the cooldown)\n  --no-modify-path             Skip PATH changes\n  --offline                    Use locally verified release state"
         );
     }
     if action == Action::Install {
@@ -203,7 +217,7 @@ fn latest_note(context: &ContextPaths, offline: bool) -> Option<String> {
         match github::preview_index("cli") {
             Ok(index) => {
                 return Some(format!(
-                    "current latest is {}",
+                    "published latest is {}",
                     index.target("latest").ok()?
                 ));
             }
@@ -212,7 +226,10 @@ fn latest_note(context: &ContextPaths, offline: bool) -> Option<String> {
         }
     }
     let index = catalog::index(context, "cli", true).ok()??;
-    Some(format!("cached latest is {}", index.target("latest").ok()?))
+    Some(format!(
+        "cached index lists {} as latest",
+        index.target("latest").ok()?
+    ))
 }
 
 pub(super) fn confirm(
@@ -271,7 +288,7 @@ fn choose_install_options(
     loop {
         let selected = options.version.as_deref().unwrap_or(default);
         writeln!(output, "\n{verb} UAPKG in {}", options.directory.display())?;
-        write!(output, "Default CLI: {selected}")?;
+        write!(output, "Global CLI selector: {selected}")?;
         if let Some(source) = &source {
             write!(output, " ({source}")?;
             if selected != "latest"
@@ -304,7 +321,7 @@ fn choose_install_options(
                     reader,
                     output,
                     &format!(
-                        "Default CLI version [{selected}] (Enter to keep. Use \"latest\" for the recommended version):"
+                        "Global CLI selector [{selected}] (Enter to keep. Use \"latest\" for the newest eligible stable CLI):"
                     ),
                 )?;
                 if !version.is_empty() {
@@ -358,20 +375,53 @@ mod tests {
     }
 
     #[test]
+    fn release_age_accepts_both_spellings_on_setup_and_repair() {
+        for action in [Action::Install, Action::Repair] {
+            for args in [
+                vec!["--min-release-age=1w2d".into()],
+                vec!["--min-release-age".into(), "1w2d".into()],
+            ] {
+                assert_eq!(
+                    parse(action, "bin".into(), &args)
+                        .unwrap()
+                        .minimum_release_age,
+                    Some(MinimumReleaseAge::parse("1w2d"))
+                );
+            }
+            for args in [
+                vec!["--min-release-age=".into()],
+                vec!["--min-release-age".into(), "--yes".into()],
+                vec!["--min-release-age=-1d".into()],
+                vec!["--min-release-age=0".into(), "--min-release-age=2d".into()],
+            ] {
+                assert!(parse(action, "bin".into(), &args).is_err(), "{args:?}");
+            }
+        }
+        assert!(
+            parse(
+                Action::Uninstall,
+                "bin".into(),
+                &["--min-release-age=0".into()]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn preview_explains_a_configured_default_and_an_explicit_override() {
         let config = Path::new("profile/config.json");
         let mut options = parse(Action::Repair, "bin".into(), &[]).unwrap();
         let text = preview(&mut options, "1.7.0", Some(config), "2\n\n\n\n1\n", || {
-            Some("current latest is 1.8.1".into())
+            Some("published latest is 1.8.1".into())
         });
         assert_eq!(
             text.matches(
-                "Default CLI: 1.7.0 (set by profile/config.json; current latest is 1.8.1)"
+                "Global CLI selector: 1.7.0 (set by profile/config.json; published latest is 1.8.1)"
             )
             .count(),
             2
         );
-        assert!(text.contains(r#"Default CLI version [1.7.0] (Enter to keep. Use "latest" for the recommended version):"#));
+        assert!(text.contains(r#"Global CLI selector [1.7.0] (Enter to keep. Use "latest" for the newest eligible stable CLI):"#));
         assert!(options.version.is_none());
 
         let mut options = parse(
@@ -381,11 +431,11 @@ mod tests {
         )
         .unwrap();
         let text = preview(&mut options, "1.7.0", Some(config), "1\n", || {
-            Some("current latest is 1.8.1".into())
+            Some("published latest is 1.8.1".into())
         });
-        assert!(
-            text.contains("Default CLI: 1.8.1 (set by --cli-version; current latest is 1.8.1)")
-        );
+        assert!(text.contains(
+            "Global CLI selector: 1.8.1 (set by --cli-version; published latest is 1.8.1)"
+        ));
         assert!(!text.contains("profile/config.json"));
     }
 
@@ -395,7 +445,7 @@ mod tests {
         let text = preview(&mut options, "latest", None, "1\n", || {
             panic!("unexpected lookup")
         });
-        assert!(text.contains("Default CLI: latest\n"));
+        assert!(text.contains("Global CLI selector: latest\n"));
         assert!(options.version.is_none());
 
         let text = preview(
@@ -405,8 +455,8 @@ mod tests {
             "2\n\n1.7.0\n\n2\n\nlatest\n\n1\n",
             || None,
         );
-        assert!(text.contains("Default CLI: 1.7.0 (selected in Customize)"));
-        assert!(text.contains("Default CLI: latest (selected in Customize)"));
+        assert!(text.contains("Global CLI selector: 1.7.0 (selected in Customize)"));
+        assert!(text.contains("Global CLI selector: latest (selected in Customize)"));
         assert_eq!(options.version.as_deref(), Some("latest"));
 
         let mut options = parse(Action::Install, "bin".into(), &[]).unwrap();
@@ -417,7 +467,7 @@ mod tests {
             "1\n",
             || panic!("unexpected lookup"),
         );
-        assert!(text.contains("Default CLI: latest (set by config.json)"));
+        assert!(text.contains("Global CLI selector: latest (set by config.json)"));
     }
 
     #[test]
@@ -433,7 +483,7 @@ mod tests {
         catalog::cache_moderated_fixture(&context, "cli");
         assert_eq!(
             latest_note(&context, true).as_deref(),
-            Some("cached latest is 1.7.0")
+            Some("cached index lists 1.7.0 as latest")
         );
         let cache = context.home.join("catalog/cli/index.json.verified.json");
         let tampered = std::fs::read_to_string(&cache)

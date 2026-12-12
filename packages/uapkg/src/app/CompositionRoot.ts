@@ -12,6 +12,7 @@ import { JsonReporter } from '#cli/reporting/JsonReporter.ts';
 
 export interface CompositionRootOptions {
   readonly cwd: string;
+  readonly minimumReleaseAge?: string;
   readonly invocation?: readonly string[];
   readonly session?: Recorder;
   readonly errorHeading?: string;
@@ -88,6 +89,7 @@ export class CompositionRoot {
         manifestRoot: this.options.cwd,
         registryCore: this.registryCore,
         configInstance: this.config,
+        minimumReleaseAge: this.options.minimumReleaseAge,
       });
     }
     return this._packageManifest;

@@ -36,9 +36,9 @@ export interface WorkspaceLifecycleOptions {
   };
 }
 
-function shellCommand(args: readonly string[]): string {
+export function formatRetryCommand(args: readonly string[]): string {
   const quote = (value: string) => {
-    if (/^[A-Za-z0-9_@./:+-]+$/.test(value)) return value;
+    if (/^[A-Za-z0-9_@./:^=+-]+$/.test(value)) return value;
     const escaped = process.platform === 'win32' ? value.replaceAll("'", "''") : value.replaceAll("'", "'\\''");
     return "'" + escaped + "'";
   };
@@ -48,7 +48,7 @@ function shellCommand(args: readonly string[]): string {
 function failed(err: unknown, packageName?: string, capability?: string, registry?: string): Diagnostic {
   const retryCommand =
     packageName && registry && capability
-      ? shellCommand(['lifecycle', 'retry', packageName, '--registry', registry, '--capability', capability])
+      ? formatRetryCommand(['lifecycle', 'retry', packageName, '--registry', registry, '--capability', capability])
       : undefined;
   return {
     code: 'LIFECYCLE_FAILED',
@@ -83,7 +83,7 @@ export async function runWorkspaceLifecycle(input: WorkspaceLifecycleOptions): P
   const integrations: { owner: string; definition: IntegrationDefinition }[] = [];
   const retainOwners = new Set<string>();
   const ready: DiscoveredRelease[] = [];
-  const retryCommand = shellCommand(input.invocation);
+  const retryCommand = formatRetryCommand(input.invocation);
   const authoredNode = manifest.lifecycle?.runtime?.node;
   if (input.refresh && !input.ignoreScripts && authoredNode) {
     try {
@@ -111,7 +111,7 @@ export async function runWorkspaceLifecycle(input: WorkspaceLifecycleOptions): P
     if (input.ignoreScripts || !allowed) {
       if (kind === 'integration' && input.ignoreScripts) retainOwners.add(node.owner);
       if (!input.ignoreScripts) {
-        const approveCommand = shellCommand([
+        const approveCommand = formatRetryCommand([
           'permissions',
           'approve',
           release.packageName,

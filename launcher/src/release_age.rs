@@ -1,6 +1,7 @@
-//! Optional update policy; selectors and required acquisition never use this filter.
+//! Release-age selection for CLI `latest` and automatic updates.
 use crate::catalog::{Index, Selector, selector};
-use jiff::{SignedDuration, SpanRelativeTo, Timestamp, fmt::friendly::SpanParser};
+use anyhow::{Result, ensure};
+use jiff::{SignedDuration, Timestamp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MinimumReleaseAge {
@@ -9,38 +10,61 @@ pub enum MinimumReleaseAge {
 }
 
 impl MinimumReleaseAge {
-    /// Input has already passed the shared compact-duration schema. Jiff accepts
-    /// additional spellings, but those are deliberately not configuration syntax.
+    pub(crate) const ZERO: Self = Self::Finite(SignedDuration::ZERO);
+
+    pub(crate) fn from_override(value: &str) -> Result<Self> {
+        let valid = crate::storage::config_resolver()?.accepts_value(
+            "launcher.autoUpdate.minimumReleaseAge",
+            &serde_json::Value::String(value.into()),
+        );
+        ensure!(
+            valid,
+            "--min-release-age expects 0 or a duration such as 1d12h, using w, d, h, m, s in descending order."
+        );
+        let parsed = Self::parse(value);
+        // The package resolver represents whole milliseconds in a JavaScript number.
+        const MAX_SAFE_MILLISECONDS: i128 = (1 << 53) - 1;
+        ensure!(
+            matches!(parsed, Self::Finite(duration) if duration.as_millis() <= MAX_SAFE_MILLISECONDS),
+            "--min-release-age is too large. Use a shorter duration."
+        );
+        Ok(parsed)
+    }
+
+    /// Both config and command-line input have passed the compact-duration schema.
     pub(crate) fn parse(value: &str) -> Self {
         if value == "0" {
-            return Self::Finite(SignedDuration::ZERO);
+            return Self::ZERO;
         }
-        // Strip leading zeroes before parsing so long zero-valued components do
-        // not overflow a parser's numeric accumulator.
-        let mut normalized = String::new();
-        for component in value.split_inclusive(|c: char| c.is_ascii_alphabetic()) {
-            let (number, unit) = component.split_at(component.len().saturating_sub(1));
-            let number = number.trim_start_matches('0');
-            normalized.push_str(if number.is_empty() { "0" } else { number });
-            normalized.push_str(unit);
-        }
-        SpanParser::new()
-            .parse_span(normalized)
-            .and_then(|span| span.to_duration(SpanRelativeTo::days_are_24_hours()))
-            .map(Self::Finite)
-            // A positive duration outside the supported range cannot be met by
-            // any representable release age. Never turn overflow into no delay.
+        let seconds = value
+            .split_inclusive(|c: char| c.is_ascii_alphabetic())
+            .try_fold(0i64, |total, component| {
+                let (number, unit) = component.split_at(component.len() - 1);
+                let scale = match unit {
+                    "w" => 7 * 86_400,
+                    "d" => 86_400,
+                    "h" => 3_600,
+                    "m" => 60,
+                    "s" => 1,
+                    _ => return None,
+                };
+                total.checked_add(number.parse::<i64>().ok()?.checked_mul(scale)?)
+            });
+        seconds
+            .map(|seconds| Self::Finite(SignedDuration::from_secs(seconds)))
             .unwrap_or(Self::BeyondTimestampRange)
     }
 
-    fn eligible(self, date: &str, now: Option<Timestamp>) -> bool {
-        match self {
-            Self::Finite(age) if age.is_zero() => true,
-            Self::Finite(age) => now
-                .zip(publication_time(date))
-                .is_some_and(|(now, released)| now.duration_since(released) >= age),
-            Self::BeyondTimestampRange => false,
-        }
+    pub(crate) fn eligible(self, date: &str, now: Option<Timestamp>) -> bool {
+        self == Self::ZERO
+            || now
+                .zip(self.eligible_at(date))
+                .is_some_and(|(now, threshold)| now >= threshold)
+    }
+
+    pub(crate) fn eligible_at(self, date: &str) -> Option<Timestamp> {
+        let Self::Finite(age) = self else { return None };
+        publication_time(date)?.checked_add(age).ok()
     }
 }
 
@@ -49,7 +73,7 @@ pub(crate) fn now() -> Option<Timestamp> {
 }
 
 /// Readers accept the timestamp contract and historical UTC calendar dates.
-/// Unsupported or malformed timestamps affect only optional update eligibility.
+/// A missing or malformed timestamp cannot satisfy a positive minimum age.
 pub(crate) fn publication_time(value: &str) -> Option<Timestamp> {
     let bytes = value.as_bytes();
     if bytes.len() < 10
@@ -102,17 +126,15 @@ pub(crate) fn publication_time(value: &str) -> Option<Timestamp> {
     value.parse().ok()
 }
 
-pub(crate) fn automatic_candidate<'a>(
+pub(crate) fn eligible_candidate<'a>(
     index: &'a Index,
     requested: &str,
-    current: &str,
     platform: &str,
     minimum_age: MinimumReleaseAge,
     now: Option<Timestamp>,
 ) -> Option<&'a str> {
     let channel = selector(requested).ok()?;
     let target = semver::Version::parse(index.aliases.get(requested)?).ok()?;
-    let current = semver::Version::parse(current).ok()?;
     index
         .releases
         .iter()
@@ -133,16 +155,29 @@ pub(crate) fn automatic_candidate<'a>(
                 }
                 Selector::Exact => false,
             };
-            (matches_channel
-                && version.cmp_precedence(&current).is_gt()
-                && !version.cmp_precedence(&target).is_gt())
-            .then_some((version, release))
+            (matches_channel && !version.cmp_precedence(&target).is_gt())
+                .then_some((version, release))
         })
         .max_by(|(left, a), (right, b)| {
             left.cmp_precedence(right)
+                .then_with(|| (left == &target).cmp(&(right == &target)))
                 .then_with(|| a.version.cmp(&b.version))
         })
         .map(|(_, release)| release.version.as_str())
+}
+
+pub(crate) fn automatic_candidate<'a>(
+    index: &'a Index,
+    requested: &str,
+    current: &str,
+    platform: &str,
+    minimum_age: MinimumReleaseAge,
+    now: Option<Timestamp>,
+) -> Option<&'a str> {
+    let next = eligible_candidate(index, requested, platform, minimum_age, now)?;
+    let version = semver::Version::parse(next).ok()?;
+    let current = semver::Version::parse(current).ok()?;
+    version.cmp_precedence(&current).is_gt().then_some(next)
 }
 
 #[cfg(test)]

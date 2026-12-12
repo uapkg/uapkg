@@ -14,6 +14,12 @@ pub type ExtraFields = serde_json::Map<String, serde_json::Value>;
 static CONFIG_RESOLVER: LazyLock<std::result::Result<Resolver, String>> =
     LazyLock::new(Resolver::new);
 
+pub(crate) fn config_resolver() -> Result<&'static Resolver> {
+    CONFIG_RESOLVER
+        .as_ref()
+        .map_err(|message| anyhow::anyhow!(message.clone()))
+}
+
 pub struct ContextPaths {
     pub home: PathBuf,
     pub executable: PathBuf,
@@ -97,10 +103,7 @@ impl ContextPaths {
     }
 
     pub fn settings_at(&self, cwd: &Path, scope: Scope) -> Result<Settings> {
-        let resolver = CONFIG_RESOLVER
-            .as_ref()
-            .map_err(|message| anyhow::anyhow!(message.clone()))?;
-        let resolved = resolver.resolve(&self.home, cwd, scope);
+        let resolved = config_resolver()?.resolve(&self.home, cwd, scope);
         for diagnostic in &resolved.diagnostics {
             eprintln!("uapkg: warning: {diagnostic}");
         }

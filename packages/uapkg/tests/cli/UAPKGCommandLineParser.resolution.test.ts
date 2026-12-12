@@ -2,8 +2,68 @@ import { describe, expect, it } from 'vite-plus/test';
 import { useForce, withForce } from '@uapkg/common';
 import { UAPKGCommandLineFactory } from '../../src/cli/UAPKGCommandLine.ts';
 import { UAPKGCommandLineParser } from '../../src/cli/parsing/UAPKGCommandLineParser.ts';
+import { releaseAgeOverrideCommand } from '../../src/commands/PackageOperation.ts';
 
 describe('package resolution command options', () => {
+  it.each([
+    [['--min-release-age', '2d12h', 'install'], '2d12h'],
+    [['add', 'mesh', '--min-release-age=0'], '0'],
+    [['update', '--min-release-age', '1s'], '1s'],
+    [['remove', 'mesh', '--min-release-age=12h'], '12h'],
+    [['--min-release-age=0', 'unlink', 'mesh'], '0'],
+  ] as const)('reads the one-run release age from %j', async (args, minimumReleaseAge) => {
+    await expect(new UAPKGCommandLineParser().parse(['node', 'uapkg', ...args])).resolves.toMatchObject({
+      minimumReleaseAge,
+    });
+  });
+
+  it.each([
+    ['--min-release-age'],
+    ['--min-release-age='],
+    ['--min-release-age=-1d'],
+    ['--min-release-age', '2h1d'],
+    ['--min-release-age=999999999999999w'],
+    ['--min-release-age=2d', '--min-release-age=0'],
+  ])('rejects invalid or duplicate release age options %j', async (...args) => {
+    await expect(new UAPKGCommandLineParser().parse(['node', 'uapkg', 'install', ...args])).rejects.toThrow();
+  });
+
+  it('leaves arguments after the separator out of release age selection', async () => {
+    const parsed = await new UAPKGCommandLineParser().parse(['node', 'uapkg', 'install', '--', '--min-release-age=0']);
+    expect(parsed.minimumReleaseAge).toBeUndefined();
+  });
+
+  it('preserves unrelated flags and passthrough arguments when suggesting an override', () => {
+    const argv = [
+      '--cli-version=latest',
+      '--min-release-age',
+      '2d',
+      'update',
+      'mesh',
+      '--offline',
+      '--json',
+      '--',
+      '--min-release-age=2d',
+    ];
+    expect(releaseAgeOverrideCommand('update', [], {}, argv)).toBe(
+      'uapkg --cli-version=latest update mesh --offline --json --min-release-age=0 -- --min-release-age=2d',
+    );
+    expect(
+      releaseAgeOverrideCommand('install', [], {}, ['install', '--min-release-age=4d', '--ignore-release-age']),
+    ).toBe('uapkg install --min-release-age=0');
+    expect(
+      releaseAgeOverrideCommand('add', [], {}, [
+        'add',
+        'mesh',
+        '--registry',
+        '--min-release-age',
+        '--ignoreReleaseAge',
+        'false',
+        '--minReleaseAge=12h',
+      ]),
+    ).toBe('uapkg add mesh --registry --min-release-age --min-release-age=0');
+  });
+
   it('recognizes the global force flag before and after a nested command', async () => {
     const parse = (...args: string[]) => new UAPKGCommandLineParser().parse(['node', 'uapkg', ...args]);
     for (const args of [

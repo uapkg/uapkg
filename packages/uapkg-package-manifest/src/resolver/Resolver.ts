@@ -146,7 +146,7 @@ export class Resolver {
               ranges: [...new Set(demand.requirements.map((requirement) => requirement.range))],
               minimumReleaseAge,
               candidates: await search.blockedReleases(demand),
-              overrideCommand: options.overrideCommand ?? 'uapkg install --ignore-release-age',
+              overrideCommand: options.overrideCommand ?? 'uapkg install --min-release-age=0',
             },
             minimumAgeMs / 1000,
           ),

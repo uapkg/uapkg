@@ -1,4 +1,4 @@
-use crate::catalog::selector;
+use crate::{catalog::selector, release_age::MinimumReleaseAge};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     ffi::OsString,
@@ -19,6 +19,7 @@ pub struct Invocation {
     pub command: Option<String>,
     pub command_index: Option<usize>,
     pub override_version: Option<String>,
+    minimum_release_age_override: Option<(String, MinimumReleaseAge)>,
     pub offline: bool,
     /// Offsets into the delegated argv and only the launcher switches removed there.
     pub retry_flags: Vec<(usize, Vec<String>)>,
@@ -29,7 +30,14 @@ pub struct Invocation {
 pub(crate) fn cli_option_takes_value(text: &str) -> bool {
     matches!(
         text,
-        "--registry" | "--config" | "--branch" | "--commit" | "--subdirectory" | "--name"
+        "--registry"
+            | "--config"
+            | "--branch"
+            | "--commit"
+            | "--subdirectory"
+            | "--name"
+            | "--min-release-age"
+            | "--minReleaseAge"
     )
 }
 
@@ -38,6 +46,8 @@ impl Invocation {
         let mut args = Vec::new();
         let mut retry_flags = Vec::new();
         let mut override_version = None;
+        let mut minimum_release_age_override = None;
+        let mut release_age_tokens = None;
         let mut iter = input.into_iter();
         let mut option_value = false;
         let mut offline = std::env::var_os("UAPKG_OFFLINE").is_some_and(|value| value == "1");
@@ -56,6 +66,36 @@ impl Invocation {
             if text == "--offline" {
                 offline = true;
                 retry_flags.push((args.len(), vec![text.to_owned()]));
+                continue;
+            }
+            let (name, inline) = text
+                .split_once('=')
+                .map_or((text, None), |(name, value)| (name, Some(value)));
+            if matches!(name, "--min-release-age" | "--minReleaseAge") {
+                ensure!(
+                    minimum_release_age_override.is_none(),
+                    "Specify --min-release-age only once."
+                );
+                let start = args.len();
+                let value = if let Some(value) = inline {
+                    let value = value.to_owned();
+                    args.push(arg);
+                    value
+                } else {
+                    let value = iter
+                        .next()
+                        .context("--min-release-age requires a duration.")?
+                        .into_string()
+                        .map_err(|_| {
+                            anyhow::anyhow!("--min-release-age requires a UTF-8 duration.")
+                        })?;
+                    args.push(arg);
+                    args.push(OsString::from(&value));
+                    value
+                };
+                let age = MinimumReleaseAge::from_override(&value)?;
+                minimum_release_age_override = Some((value, age));
+                release_age_tokens = Some(start..args.len());
                 continue;
             }
             if text == "--cli-version" || text.starts_with("--cli-version=") {
@@ -109,14 +149,47 @@ impl Invocation {
             }
         }
         let command = command_index.and_then(|index| args[index].to_str().map(str::to_owned));
+        // Package resolvers consume the same option. Keep its original spelling
+        // and position for them. Older CLIs can still run unrelated commands.
+        if let Some(range) = release_age_tokens
+            && (!matches!(
+                command.as_deref(),
+                Some("add" | "install" | "update" | "remove" | "link" | "unlink")
+            ) || crate::diagnostics::requested(&args))
+        {
+            if let Some(index) = &mut command_index
+                && *index >= range.end
+            {
+                *index -= range.len();
+            }
+            for (offset, _) in &mut retry_flags {
+                if *offset >= range.end {
+                    *offset -= range.len();
+                }
+            }
+            args.drain(range);
+        }
         Ok(Self {
             args,
             command,
             command_index,
             override_version,
+            minimum_release_age_override,
             offline,
             retry_flags,
         })
+    }
+
+    pub(crate) fn minimum_release_age_arg(&self) -> Option<&str> {
+        self.minimum_release_age_override
+            .as_ref()
+            .map(|(value, _)| value.as_str())
+    }
+
+    pub(crate) fn minimum_release_age(&self, configured: MinimumReleaseAge) -> MinimumReleaseAge {
+        self.minimum_release_age_override
+            .as_ref()
+            .map_or(configured, |(_, age)| *age)
     }
 
     pub fn scope(&self) -> Scope {
@@ -293,6 +366,92 @@ pub fn select(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimum_release_age_is_shared_only_with_package_resolvers() -> Result<()> {
+        let parse = |args: &[&str]| Invocation::parse(args.iter().map(OsString::from).collect());
+        for name in ["add", "install", "update", "remove", "link", "unlink"] {
+            let parsed = parse(&[
+                "--offline",
+                "--min-release-age",
+                "1d",
+                "--cli-version=latest",
+                name,
+                "--",
+                "--min-release-age=3d",
+            ])?;
+            assert_eq!(parsed.command.as_deref(), Some(name));
+            assert_eq!(parsed.minimum_release_age_arg(), Some("1d"));
+            assert_eq!(
+                parsed.minimum_release_age(MinimumReleaseAge::ZERO),
+                MinimumReleaseAge::parse("1d")
+            );
+            assert_eq!(
+                parsed.args,
+                [
+                    "--min-release-age",
+                    "1d",
+                    name,
+                    "--",
+                    "--min-release-age=3d"
+                ]
+                .map(OsString::from)
+            );
+            assert_eq!(
+                parsed.retry_flags,
+                [
+                    (0, vec!["--offline".into()]),
+                    (2, vec!["--cli-version=latest".into()])
+                ]
+            );
+        }
+        for (args, expected) in [
+            (
+                vec!["--min-release-age", "0", "version", "current"],
+                vec!["version", "current"],
+            ),
+            (
+                vec!["version", "install", "latest", "--min-release-age=0"],
+                vec!["version", "install", "latest"],
+            ),
+            (vec!["--version", "--min-release-age=0"], vec!["--version"]),
+            (vec!["--minReleaseAge", "0", "--version"], vec!["--version"]),
+            (
+                vec!["install", "--min-release-age=0", "--debug-info"],
+                vec!["install", "--debug-info"],
+            ),
+            (vec!["whoami", "--min-release-age=0"], vec!["whoami"]),
+        ] {
+            let parsed = parse(&args)?;
+            assert_eq!(parsed.minimum_release_age_arg(), Some("0"));
+            assert_eq!(
+                parsed.args,
+                expected.iter().map(OsString::from).collect::<Vec<_>>()
+            );
+            if parsed.command.as_deref() == Some("version") {
+                assert_eq!(parsed.command_args()?, &expected[1..]);
+            }
+        }
+        for args in [
+            vec!["add", "--name", "--min-release-age=1d"],
+            vec!["install", "--", "--min-release-age=1d"],
+        ] {
+            let parsed = parse(&args)?;
+            assert!(parsed.minimum_release_age_arg().is_none());
+            assert_eq!(
+                parsed.args,
+                args.iter().map(OsString::from).collect::<Vec<_>>()
+            );
+        }
+        for args in [
+            vec!["install", "--min-release-age"],
+            vec!["--minReleaseAge=1d", "install", "--min-release-age", "2d"],
+            vec!["--min-release-age=bad", "whoami"],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn git_option_values_do_not_change_launcher_routing() -> Result<()> {

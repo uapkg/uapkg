@@ -15,7 +15,9 @@ installing it globally with npm does not install the launcher.
 UAPKG waits three days before automatically selecting a newly published plugin version.
 To change the window, run `uapkg config set packages.resolution.minimumReleaseAge 12h --global`.
 Durations accept weeks, days, hours, minutes, and seconds in descending order (for example, `1d12h`).
-Use `0` to disable the cooldown.
+For a single command, use `--min-release-age=12h` to change the window or
+`--min-release-age=0` to disable it. When the native launcher selects a CLI for
+that command, the same override applies to its release-age check.
 
 `uapkg add mesh` selects the highest stable version that meets the minimum age and works with
 your project's other plugins. The same cooldown applies to dependencies introduced by Mesh.
@@ -31,7 +33,7 @@ their exclusively new dependencies, run
 `uapkg update mesh` updates Mesh and changes other locked dependencies only as required.
 Use `uapkg update mesh --recursive` to check its dependencies for optional upgrades, or
 `uapkg update` to check the whole project. The update summary lists releases held back
-by age. Add `--ignore-release-age` to bypass the cooldown for that command.
+by age. The existing `--ignore-release-age` option bypasses the package cooldown.
 
 UAPKG enables direct Unreal dependencies in the writable project or plugin descriptor.
 Package-authored host integration and postinstall hooks require permission by default.

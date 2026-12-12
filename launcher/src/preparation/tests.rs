@@ -56,7 +56,8 @@ fn invocation(args: &[&str], offline: bool) -> Result<Invocation> {
 }
 
 fn settings(context: &ContextPaths, default: Option<&str>) -> Result<Settings> {
-    let mut value = json!({"launcher":{},"unrelated":"preserved"});
+    let mut value =
+        json!({"launcher":{"autoUpdate":{"minimumReleaseAge":"0"}},"unrelated":"preserved"});
     if let Some(default) = default {
         value["launcher"]["defaultCliVersion"] = json!(default);
     }
@@ -274,6 +275,7 @@ fn installed_latest_does_not_rediscover_a_missing_catalog_after_a_daily_check() 
             requested: "latest".into(),
             version: "1.9.0".into(),
             messages: vec![],
+            cli_latest: None,
         },
     )?;
     assert!(catalog::index(&context, "cli", true)?.is_none());
@@ -283,16 +285,47 @@ fn installed_latest_does_not_rediscover_a_missing_catalog_after_a_daily_check() 
         &settings,
         directory.path(),
         |selector, offline, explicit| {
-            assert!(
-                offline,
-                "A second catalog request would bypass the shared update deadline"
-            );
+            assert!(!offline);
             catalog::resolve(&context, "cli", selector, offline, explicit)
         },
         |_| None,
         |version, _, _| Ok(engines::installed(&context, version)?.unwrap()),
     )?;
     assert_eq!(prepared.installed.engine.version, "1.9.0");
+    assert!(catalog::index(&context, "cli", true)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn reusing_an_installed_default_does_not_overwrite_a_concurrent_selection() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let context = context(directory.path());
+    let settings = settings(&context, Some("latest"))?;
+    let installed = engines::install_cached(&context, "1.9.5", false, |stage| {
+        stage_engine(stage, "1.9.5")
+    })?;
+    let state = context.home.join("catalog/cli/resolutions.json");
+    atomic_json(&state, &json!({"active":{"latest":"1.9.5"}}))?;
+    let prepared = prepare_with(
+        &context,
+        &invocation(&["--version"], true)?,
+        &settings,
+        directory.path(),
+        |selector, offline, explicit| {
+            catalog::resolve(&context, "cli", selector, offline, explicit)
+        },
+        |_| panic!("Version output must skip automatic maintenance"),
+        |_, _, _| {
+            // A concurrent explicit selection finishes while this invocation opens its engine.
+            atomic_json(&state, &json!({"active":{"latest":"1.9.4"}}))?;
+            Ok(installed)
+        },
+    )?;
+    assert_eq!(prepared.installed.engine.version, "1.9.5");
+    assert_eq!(
+        catalog::active_version(&context, "cli", "latest")?.as_deref(),
+        Some("1.9.4")
+    );
     Ok(())
 }
 
@@ -301,7 +334,7 @@ fn diagnostics_bootstrap_latest_when_the_remembered_engine_is_missing() -> Resul
     let directory = tempfile::tempdir()?;
     let context = context(directory.path());
     let settings = settings(&context, Some("latest"))?;
-    published(&context)?;
+    catalog::cache_moderated_fixture(&context, "cli");
     catalog::activate(
         &context,
         "cli",
@@ -309,6 +342,7 @@ fn diagnostics_bootstrap_latest_when_the_remembered_engine_is_missing() -> Resul
             requested: "latest".into(),
             version: "1.9.0".into(),
             messages: vec![],
+            cli_latest: None,
         },
     )?;
     let installed = engines::install_cached(&context, "1.9.0", false, |stage| {
@@ -325,17 +359,17 @@ fn diagnostics_bootstrap_latest_when_the_remembered_engine_is_missing() -> Resul
         |requested, _, explicit| catalog::resolve(&context, "cli", requested, true, explicit),
         |_| panic!("Diagnostics must skip optional updates"),
         |version, offline, _| {
-            assert_eq!(version, "2.0.0");
+            assert_eq!(version, "1.7.0");
             assert!(!offline);
             engines::install_cached(&context, version, offline, |stage| {
                 stage_engine(stage, version)
             })
         },
     )?;
-    assert_eq!(prepared.installed.engine.version, "2.0.0");
+    assert_eq!(prepared.installed.engine.version, "1.7.0");
     assert_eq!(
         catalog::active_version(&context, "cli", "latest")?.as_deref(),
-        Some("2.0.0")
+        Some("1.7.0")
     );
     assert!(!maintenance::cli_directory(&context).exists());
     Ok(())
@@ -344,19 +378,19 @@ fn diagnostics_bootstrap_latest_when_the_remembered_engine_is_missing() -> Resul
 #[test]
 fn explicit_latest_selections_bypass_the_installed_default() -> Result<()> {
     for (args, pin, expected, maintenance_expected) in [
-        (vec!["install"], None, "1.9.0", true),
-        (vec!["--debug-info"], None, "1.9.0", false),
+        (vec!["install"], None, "1.6.0", true),
+        (vec!["--debug-info"], None, "1.6.0", false),
         (
             vec!["install", "--cli-version=latest"],
             None,
-            "2.0.0",
+            "1.7.0",
             false,
         ),
-        (vec!["install"], Some("latest"), "2.0.0", false),
+        (vec!["install"], Some("latest"), "1.7.0", false),
         (
             vec!["install", "--debug-info"],
             Some("latest"),
-            "2.0.0",
+            "1.7.0",
             false,
         ),
     ] {
@@ -364,17 +398,18 @@ fn explicit_latest_selections_bypass_the_installed_default() -> Result<()> {
         let context = context(directory.path());
         let settings = settings(&context, Some("latest"))?;
         let cwd = project(directory.path(), pin)?;
-        published(&context)?;
-        engines::install_cached(&context, "1.9.0", false, |stage| {
-            stage_engine(stage, "1.9.0")
+        catalog::cache_moderated_fixture(&context, "cli");
+        engines::install_cached(&context, "1.6.0", false, |stage| {
+            stage_engine(stage, "1.6.0")
         })?;
         catalog::activate(
             &context,
             "cli",
             &Resolution {
                 requested: "latest".into(),
-                version: "1.9.0".into(),
+                version: "1.6.0".into(),
                 messages: vec![],
+                cli_latest: None,
             },
         )?;
         let invocation = invocation(&args, false)?;
@@ -385,7 +420,7 @@ fn explicit_latest_selections_bypass_the_installed_default() -> Result<()> {
             &settings,
             &cwd,
             |requested, _, explicit| {
-                assert_eq!(explicit, expected == "2.0.0", "{args:?}");
+                assert_eq!(explicit, expected == "1.7.0", "{args:?}");
                 catalog::resolve(&context, "cli", requested, true, explicit)
             },
             |_| {
@@ -403,7 +438,7 @@ fn explicit_latest_selections_bypass_the_installed_default() -> Result<()> {
         assert_eq!(maintained.get(), maintenance_expected, "{args:?}");
         assert_eq!(
             catalog::index(&context, "cli", true)?.unwrap().aliases["latest"],
-            "2.0.0"
+            "1.7.0"
         );
     }
     Ok(())
@@ -415,7 +450,7 @@ fn initial_bootstrap_ignores_stale_tracking_and_disabled_automatic_updates() -> 
     let context = context(directory.path());
     let mut settings = settings(&context, Some("latest"))?;
     settings.auto_cli_update = false;
-    published(&context)?;
+    catalog::cache_moderated_fixture(&context, "cli");
     catalog::activate(
         &context,
         "cli",
@@ -423,6 +458,7 @@ fn initial_bootstrap_ignores_stale_tracking_and_disabled_automatic_updates() -> 
             requested: "latest".into(),
             version: "1.9.0".into(),
             messages: vec![],
+            cli_latest: None,
         },
     )?;
     let invocation = invocation(&["install"], false)?;
@@ -432,18 +468,18 @@ fn initial_bootstrap_ignores_stale_tracking_and_disabled_automatic_updates() -> 
         &settings,
         directory.path(),
         |requested, _, explicit| {
-            assert!(explicit);
+            assert!(!explicit);
             catalog::resolve(&context, "cli", requested, true, explicit)
         },
         |_| panic!("Initial installation must not run automatic updates"),
         |version, offline, _| {
-            assert_eq!(version, "2.0.0");
+            assert_eq!(version, "1.7.0");
             engines::install_cached(&context, version, offline, |stage| {
                 stage_engine(stage, version)
             })
         },
     )?;
-    assert_eq!(prepared.installed.engine.version, "2.0.0");
+    assert_eq!(prepared.installed.engine.version, "1.7.0");
     // Required acquisition itself must never claim an optional update check.
     assert!(
         !maintenance::cli_directory(&context)
@@ -465,6 +501,7 @@ fn a_damaged_remembered_installation_is_reported_before_bootstrap() -> Result<()
             requested: "latest".into(),
             version: "1.9.0".into(),
             messages: vec![],
+            cli_latest: None,
         },
     )?;
     fs::create_dir_all(context.cache_dir("1.9.0", platform()?)?)?;
@@ -474,7 +511,7 @@ fn a_damaged_remembered_installation_is_reported_before_bootstrap() -> Result<()
         &invocation,
         &settings,
         directory.path(),
-        |_, _, _| panic!("A corrupt installation must be repaired before resolving"),
+        |selector, _, explicit| catalog::resolve(&context, "cli", selector, true, explicit),
         |_| panic!("A corrupt installation must not trigger an automatic update"),
         |_, _, _| panic!("A corrupt installation must not be silently replaced"),
     );
@@ -525,9 +562,86 @@ fn missing_quarantined_engines_still_follow_required_fallback() -> Result<()> {
 }
 
 #[test]
+fn overriding_the_release_age_runs_latest_once_without_changing_the_default_activation()
+-> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let context = context(directory.path());
+    let mut settings = settings(&context, Some("latest"))?;
+    settings.minimum_release_age = crate::release_age::MinimumReleaseAge::BeyondTimestampRange;
+    settings.auto_cli_update = false;
+    catalog::cache_moderated_fixture(&context, "cli");
+    for version in ["1.6.0", "1.7.0"] {
+        engines::cache_engine_fixture(&context, version);
+    }
+    let tracking = context.home.join("catalog/cli/resolutions.json");
+    atomic_json(&tracking, &json!({"active":{"latest":"1.6.0"}}))?;
+    let before = fs::read(&tracking)?;
+    for (args, expected) in [
+        (vec!["--version", "--min-release-age=0"], "1.7.0"),
+        (vec!["--version"], "1.6.0"),
+    ] {
+        let invocation = invocation(&args, true)?;
+        let prepared = super::prepare(
+            &context,
+            &invocation,
+            &settings,
+            directory.path(),
+            maintenance::RefreshState::Cached,
+            &UpdatePolicy::for_invocation(&invocation, false),
+            crate::transfer::Transfer::explicit(),
+        )?;
+        assert_eq!(prepared.installed.engine.version, expected);
+        assert_eq!(fs::read(&tracking)?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn delegated_latest_uses_the_effective_cooldown_on_quiet_commands() -> Result<()> {
+    for (args, pin) in [
+        (vec!["--debug-info"], None),
+        (vec!["--version", "--cli-version=latest"], None),
+        (vec!["install", "--json"], Some("latest")),
+    ] {
+        let directory = tempfile::tempdir()?;
+        let context = context(directory.path());
+        settings(&context, Some("latest"))?;
+        let cwd = project(directory.path(), pin)?;
+        atomic_json(
+            &cwd.join(".uapkg/config.json"),
+            &json!({"launcher":{"autoUpdate":{"minimumReleaseAge":"999999999999999999999d"}}}),
+        )?;
+        let effective = context.settings_at(&cwd, uapkg_slim_config::Scope::Effective)?;
+        catalog::cache_moderated_fixture(&context, "cli");
+        let invocation = invocation(&args, true)?;
+        let result = super::prepare(
+            &context,
+            &invocation,
+            &effective,
+            &cwd,
+            maintenance::RefreshState::Cached,
+            &UpdatePolicy::for_invocation(
+                &invocation,
+                crate::diagnostics::requested(&invocation.args),
+            ),
+            crate::transfer::Transfer::explicit(),
+        );
+        let error = result
+            .err()
+            .expect("latest must respect the project cooldown");
+        assert!(
+            error.to_string().contains("--min-release-age=0"),
+            "{error:#}"
+        );
+        assert!(catalog::active_version(&context, "cli", "latest")?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn diagnostics_activate_aliases_only_after_a_successful_installation() -> Result<()> {
     for (args, default, pin, requested, expected) in [
-        (vec!["--debug-info"], "latest", None, "latest", "2.0.0"),
+        (vec!["--debug-info"], "latest", None, "latest", "1.7.0"),
         (
             vec!["install", "--debug-info"],
             "1.2.3",
@@ -540,14 +654,18 @@ fn diagnostics_activate_aliases_only_after_a_successful_installation() -> Result
             "1.2.3",
             None,
             "latest",
-            "2.0.0",
+            "1.7.0",
         ),
     ] {
         let directory = tempfile::tempdir()?;
         let context = context(directory.path());
         let settings = settings(&context, Some(default))?;
         let cwd = project(directory.path(), pin)?;
-        published(&context)?;
+        if requested == "latest" {
+            catalog::cache_moderated_fixture(&context, "cli");
+        } else {
+            published(&context)?;
+        }
         let invocation = invocation(&args, false)?;
         let prepared = prepare_with(
             &context,
@@ -596,6 +714,7 @@ fn failed_acquisition_preserves_selections_and_never_substitutes_a_cached_engine
             requested: "2.1.0-beta".into(),
             version: "2.1.0-beta.1".into(),
             messages: vec![],
+            cli_latest: None,
         },
     )?;
     engines::install_cached(&context, "1.2.3", false, |stage| {
@@ -708,7 +827,11 @@ fn offline_diagnostics_resolve_cached_policy_but_never_download_missing_engines(
         let context = context(directory.path());
         let settings = settings(&context, Some(default))?;
         let cwd = project(directory.path(), pin)?;
-        published(&context)?;
+        if default == "latest" {
+            catalog::cache_moderated_fixture(&context, "cli");
+        } else {
+            published(&context)?;
+        }
         let invocation = invocation(&args, true)?;
         let error = prepare_with(
             &context,

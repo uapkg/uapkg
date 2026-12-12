@@ -61,12 +61,18 @@ Quarantined archive URLs return `410`; original GitHub assets and signed checksu
 remain available.
 
 Selectors are exact stable/numbered alpha or beta versions, `latest`, and
-base-scoped alpha/beta aliases. Ordinary `latest` commands preserve the activated
-stable version. Explicit install/default commands advance it. Preview aliases
+base-scoped alpha/beta aliases. Ordinary commands can use the activated default
+CLI between update checks. Setup with `latest` and explicit CLI `latest` requests select
+the newest healthy stable release for the platform that meets
+`launcher.autoUpdate.minimumReleaseAge` in the verified index. Pass
+`--min-release-age=0` to use the published latest for one selection, or supply
+a duration such as `12h` for a different cooldown. An exact version
+can be selected during its cooldown. Preview aliases
 follow signed mappings; exact previews can change through a same-base stable
-replacement or status fallback. Status policy applies after those mappings: yanked and
-quarantined versions fall back to the greatest lower healthy version for the
-platform, staying stable or within a preview's base/stage. There is no client
+replacement or status fallback. If the active CLI for `latest` is yanked or
+quarantined, the launcher reevaluates `latest`. For a flagged exact version,
+the launcher selects the greatest lower healthy release on the platform, staying
+stable or within a preview's base/stage. There is no client
 retirement clock or metadata-age cutoff.
 
 `~/.uapkg/engines/<version>/<platform>/` contains the extracted engine and an atomic
@@ -86,7 +92,8 @@ checks remain enforced. Additional fields do not enable features in older reader
 Published launcher versions through `0.3.4` retain their original strict readers.
 
 The shared config owns `launcher.defaultCliVersion`, `launcher.autoLauncherUpdate`,
-and `launcher.autoCLIUpdate`. The private `uapkg-slim-config` crate reads them using
+`launcher.autoCLIUpdate`, and `launcher.autoUpdate.minimumReleaseAge`.
+The private `uapkg-slim-config` crate reads them using
 the same default, global, intermediary, and local layers as `@uapkg/config`. Its
 embedded JSON Schema and defaults are generated from that package, with no native
 schema copy. Invalid overrides warn and retain earlier valid values. The CLI

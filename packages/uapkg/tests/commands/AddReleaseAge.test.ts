@@ -8,6 +8,8 @@ import { getRegistryRepoPath } from '@uapkg/registry-core';
 import { getRegistryPackagePathSegments } from '@uapkg/registry-schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { CompositionRoot } from '../../src/app/CompositionRoot.ts';
+import { UAPKGApplication } from '../../src/app/UAPKGApplication.ts';
+import { UAPKGCommandLineParser } from '../../src/cli/parsing/UAPKGCommandLineParser.ts';
 import { AddCommand, type AddCommandOptions } from '../../src/commands/AddCommand.ts';
 
 const day = 86_400;
@@ -235,7 +237,27 @@ describe('add with a local registry and project files', () => {
     expect(JSON.parse(await readFile(join(project, 'uapkg.lock'), 'utf8')).packages.terrain.version).toBe('2.0.0');
   });
 
-  it('preserves both files on a cooldown failure and succeeds with the suggested override', async () => {
+  it.each([
+    ['2h', '1.4.9'],
+    ['0', '2.0.0'],
+  ])('uses --min-release-age=%s for this invocation with the saved config intact', async (age, expected) => {
+    await publish('terrain', { '1.4.9': release(2 * 3600), '2.0.0': release(3600) });
+    const config = join(project, '.uapkg/config.json');
+    const saved = await readFile(config, 'utf8');
+    const registry = root.registryCore;
+    vi.spyOn(CompositionRoot.prototype, 'registryCore', 'get').mockReturnValue(registry);
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const argv = ['add', 'terrain', '--registry', 'studio', '--dry-run', '--json', '--min-release-age=' + age];
+    const command = await new UAPKGCommandLineParser().parse(['node', 'uapkg', ...argv]);
+    expect(await new UAPKGApplication().run({ ...command, cwd: project }, argv)).toBe(0);
+    const report = JSON.parse(output.mock.calls.map(([chunk]) => String(chunk)).join(''));
+    expect(report.data.minimumReleaseAge).toBe(age);
+    expect(JSON.parse(await readFile(join(project, 'uapkg.lock'), 'utf8')).packages.terrain.version).toBe(expected);
+    expect(await readFile(config, 'utf8')).toBe(saved);
+    expect(root.config.get('packages.resolution.minimumReleaseAge')).toBe('3d');
+  });
+
+  it('preserves both files on a cooldown failure and succeeds with the legacy bypass', async () => {
     await publish('terrain', { '1.4.9': release(3600), '2.0.0': release(60) });
     const files = [join(project, 'uapkg.json'), join(project, 'uapkg.lock')];
     const before = await Promise.all(files.map((path) => readFile(path, 'utf8')));
@@ -247,7 +269,7 @@ describe('add with a local registry and project files', () => {
         {
           code: 'RELEASE_AGE_BLOCKED',
           message: expect.stringContaining(new Date((now - 3600 + 3 * day) * 1000).toISOString()),
-          data: { overrideCommand: 'uapkg add terrain --registry studio --dry-run --json --ignore-release-age' },
+          data: { overrideCommand: 'uapkg add terrain --registry studio --dry-run --json --min-release-age=0' },
         },
       ],
     });

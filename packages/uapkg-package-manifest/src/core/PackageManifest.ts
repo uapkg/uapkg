@@ -43,6 +43,8 @@ export interface PackageManifestOptions {
   readonly registryCore: RegistryCore;
   /** Optional `@uapkg/config` instance to share state. */
   readonly configInstance?: InstanceType<typeof ConfigInstance>;
+  /** Override the configured package release age for this instance. */
+  readonly minimumReleaseAge?: string;
 }
 
 interface PluginResolution {
@@ -69,6 +71,7 @@ function hasPackageChanges(diff: LockfileDiff): boolean {
 export class PackageManifest {
   private readonly manifestRoot: string;
   private readonly config?: InstanceType<typeof ConfigInstance>;
+  private readonly minimumReleaseAge?: string;
   private readonly registryCore: RegistryCore;
   private readonly reader = new ManifestReader();
   private readonly writer = new ManifestWriter();
@@ -88,6 +91,7 @@ export class PackageManifest {
     this.manifestRoot = options.manifestRoot;
     this.registryCore = options.registryCore;
     this.config = options.configInstance;
+    this.minimumReleaseAge = options.minimumReleaseAge;
     this.resolver = new Resolver(options.registryCore);
     this.outdated = new OutdatedChecker(options.registryCore);
     this.lockfileSyncValidator = new LockfileSyncValidator(
@@ -156,6 +160,7 @@ export class PackageManifest {
       overrides: manifest.kind === 'project' ? (manifest.overrides ?? options.overrides) : options.overrides,
       minimumReleaseAge:
         options.minimumReleaseAge ??
+        this.minimumReleaseAge ??
         (typeof configuredAge === 'string' ? configuredAge : DEFAULT_PACKAGE_MINIMUM_RELEASE_AGE),
       applyReleaseAgeToNewPackages: options.applyReleaseAgeToNewPackages ?? configuredAgeForNewPackages !== false,
       nowMs: options.nowMs ?? Date.now(),

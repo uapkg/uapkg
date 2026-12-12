@@ -74,6 +74,8 @@ describe('debug-info routing', () => {
     [['install', '--', '--debug-info'], false],
     [['--registry', '--debug-info'], false],
     [['--config', '--debug-info', 'install'], false],
+    [['--min-release-age', '--debug-info', 'install'], false],
+    [['--min-release-age', '0', '--debug-info'], true],
     [['--registry', '--', '--debug-info'], false],
     [['--config', '--', '--debug-info'], false],
     [['--debug-info', '--help'], false],

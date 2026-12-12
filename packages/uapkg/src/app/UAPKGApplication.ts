@@ -101,7 +101,12 @@ export class UAPKGApplication {
   ): Promise<number> {
     const context = workspaceCommandContext(commandLine);
     const gameCommand = context && context.command !== 'install';
-    const rootOptions = { invocation, session, errorHeading: context?.heading };
+    const rootOptions = {
+      invocation,
+      session,
+      errorHeading: context?.heading,
+      minimumReleaseAge: commandLine.minimumReleaseAge,
+    };
     let cwd = commandLine.cwd;
     if (gameCommand) {
       try {

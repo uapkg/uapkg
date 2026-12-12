@@ -275,11 +275,11 @@ fn local_list_merges_roles_and_names_only_the_roles_using_an_alias() {
     fixture_cache(&home, "1.7.2", platform().unwrap());
     write(
         &home.join("config.json"),
-        json!({"launcher":{"defaultCliVersion":"1.7.2"}}),
+        json!({"launcher":{"defaultCliVersion":"latest"}}),
     );
     write(
         &dir.path().join("uapkg.json"),
-        json!({"kind":"project","uapkgVersion":"latest"}),
+        json!({"kind":"project","uapkgVersion":"1.7.2"}),
     );
     write(
         &home.join("catalog/cli/resolutions.json"),
@@ -294,7 +294,7 @@ fn local_list_merges_roles_and_names_only_the_roles_using_an_alias() {
     assert_eq!(
         output,
         concat!(
-            "1.7.2 (global default, project pin, cli override, installed) (project pin uses alias `latest`)\n",
+            "1.7.2 (global default, project pin, cli override, installed) (global default uses alias `latest`)\n",
             "\nTo see the list of available versions, run `uapkg version list available`.\n"
         )
     );
@@ -474,6 +474,7 @@ fn two_project_pins_global_commands_unknown_commands_and_override_delegate_corre
                 "--offline",
                 "add",
                 "mesh",
+                "--min-release-age=1d",
                 "--cli-version=2.0.0",
                 "--json",
                 "--",
@@ -485,11 +486,19 @@ fn two_project_pins_global_commands_unknown_commands_and_override_delegate_corre
     );
     assert_eq!(
         retry["args"],
-        json!(["add", "mesh", "--json", "--", "--offline", "literal"])
+        json!([
+            "add",
+            "mesh",
+            "--min-release-age=1d",
+            "--json",
+            "--",
+            "--offline",
+            "literal"
+        ])
     );
     assert_eq!(
         retry["retryFlags"],
-        json!([[0, ["--offline"]], [2, ["--cli-version=2.0.0"]]])
+        json!([[0, ["--offline"]], [3, ["--cli-version=2.0.0"]]])
     );
     let retry = selected(
         run(

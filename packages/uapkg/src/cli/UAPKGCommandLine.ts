@@ -211,7 +211,7 @@ export interface RequestsCommandLine extends BaseCommandLine {
   outputFormat: UAPKGOutputFormat;
 }
 
-export type UAPKGCommandLine = ParsedCommand & { readonly force?: boolean };
+export type UAPKGCommandLine = ParsedCommand & { readonly force?: boolean; readonly minimumReleaseAge?: string };
 
 type ParsedCommand =
   | {

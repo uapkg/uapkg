@@ -28,13 +28,23 @@ pub(crate) fn prepare(
     transfer: Transfer,
 ) -> Result<PreparedCli> {
     let acquisition = Transfer::explicit().with_progress(update_policy.show);
+    let minimum_age = invocation.minimum_release_age(settings.minimum_release_age);
     prepare_with(
         context,
         invocation,
         settings,
         cwd,
         |version, offline, explicit| {
-            catalog::resolve_with_transfer(context, "cli", version, offline, explicit, acquisition)
+            let mut resolution = catalog::resolve_cli(
+                context,
+                version,
+                offline,
+                explicit,
+                minimum_age,
+                acquisition,
+            )?;
+            notices::emit_selection(&mut resolution.messages, update_policy.show);
+            Ok(resolution)
         },
         update_policy
             .check
@@ -44,7 +54,7 @@ pub(crate) fn prepare(
                     resolution,
                     settings.auto_cli_update,
                     refreshed,
-                    settings.minimum_release_age,
+                    minimum_age,
                     transfer,
                 )
             }),
@@ -70,37 +80,13 @@ fn prepare_with(
         scope => scope,
     };
     let mut selection = routing::select(invocation, scope, cwd, context.default_version(settings))?;
-    let default_latest = selection.uses_default_latest();
-    let active = if default_latest {
-        catalog::active_version(context, "cli", "latest")?
-    } else {
-        None
-    };
-    let required_fallback = match active.as_deref() {
-        Some(version) => catalog::index(context, "cli", true)?
-            .is_some_and(|index| index.ensure_runnable(version).is_err()),
-        None => false,
-    };
-    let known_active = !required_fallback
-        && active
-            .as_deref()
-            .map(|version| engines::installed(context, version))
-            .transpose()?
-            .flatten()
-            .is_some();
     let mut resolution = resolve(
         &selection.version,
-        // A healthy installed tracking version is runnable from cache. Daily
-        // maintenance owns its discovery and must not trigger a second lookup.
-        invocation.offline || known_active,
-        !default_latest || (!known_active && !required_fallback),
+        invocation.offline,
+        !selection.uses_default_latest() || invocation.minimum_release_age_arg().is_some(),
     )?;
-    if known_active {
-        // Optional stable-update reminders belong to maintenance; policy
-        // notices still apply to diagnostics and disabled automatic updates.
-        notices::warnings_only(&mut resolution.messages);
-    }
-    let updated = if known_active {
+    let reused = resolution.reuses_active_cli();
+    let updated = if reused {
         update.and_then(|maintain| maintain(&mut resolution))
     } else {
         None
@@ -114,7 +100,13 @@ fn prepare_with(
         )?,
     };
     selection.version.clone_from(&resolution.version);
-    catalog::activate(context, "cli", &resolution)?;
+    // A delegated command may run latest with a one-off release age. The
+    // default activation remains the one chosen under the configured policy.
+    let temporary_latest =
+        resolution.requested == "latest" && invocation.minimum_release_age_arg().is_some();
+    if !reused && !temporary_latest {
+        catalog::activate(context, "cli", &resolution)?;
+    }
     Ok(PreparedCli {
         selection,
         resolution,

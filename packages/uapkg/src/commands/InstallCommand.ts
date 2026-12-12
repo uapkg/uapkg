@@ -46,6 +46,7 @@ export class InstallCommand implements Command {
           ...(this.options.outputFormat === 'json' ? ['--json'] : []),
         ],
         this.options,
+        this.root.invocation,
       );
     const resolvePackages = () =>
       pm.installWithReport({

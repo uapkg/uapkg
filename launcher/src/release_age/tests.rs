@@ -53,6 +53,32 @@ fn compact_durations_use_fixed_days_and_weeks_and_preserve_zeroes() {
 }
 
 #[test]
+fn flag_uses_the_shared_duration_grammar_and_the_package_resolvers_range() {
+    for value in ["0", "0w0s", "0003d", "1d12h", "10000000w", "9007199254740s"] {
+        assert_eq!(
+            MinimumReleaseAge::from_override(value).unwrap(),
+            MinimumReleaseAge::parse(value)
+        );
+    }
+    for value in [
+        "",
+        "1",
+        "-1h",
+        "1h2d",
+        "2d2d",
+        "0\n",
+        "1.5h",
+        "9007199254741s",
+        &"0".repeat(65),
+    ] {
+        assert!(
+            MinimumReleaseAge::from_override(value).is_err(),
+            "{value:?}"
+        );
+    }
+}
+
+#[test]
 fn timestamps_accept_legacy_dates_fractional_seconds_and_offsets() {
     let expected = timestamp("2026-11-18T12:34:56.123456789Z");
     for value in [
@@ -123,6 +149,47 @@ fn greatest_eligible_stable_is_selected_without_redefining_aliases_or_downgradin
         automatic_candidate(&index, "latest", "1.0.0", "win-x64", age, now),
         None
     );
+}
+
+#[test]
+fn latest_advances_at_the_age_boundary_with_an_unchanged_index() {
+    let index = index();
+    let resolve = |at| {
+        eligible_candidate(
+            &index,
+            "latest",
+            "linux-x64",
+            MinimumReleaseAge::parse("3d"),
+            Some(timestamp(at)),
+        )
+    };
+    assert_eq!(resolve("2026-11-01T00:00:00Z"), None);
+    assert_eq!(resolve("2026-11-18T11:59:59.999Z"), Some("1.1.0"));
+    assert_eq!(resolve("2026-11-18T12:00:00Z"), Some("1.2.0"));
+    assert_eq!(resolve("2026-11-21T12:00:00Z"), Some("1.3.0"));
+    assert_eq!(index.aliases["latest"], "1.3.0");
+}
+
+#[test]
+fn equal_precedence_builds_prefer_the_eligible_published_alias_target() {
+    let mut index = index();
+    let mut alternative = index.release("1.3.0").unwrap().clone();
+    alternative.version = "1.3.0+other".into();
+    index.releases.push(alternative);
+    let candidate = |index: &Index| {
+        eligible_candidate(
+            index,
+            "latest",
+            "linux-x64",
+            MinimumReleaseAge::parse("0"),
+            None,
+        )
+        .unwrap()
+        .to_owned()
+    };
+    assert_eq!(candidate(&index), "1.3.0");
+    index.aliases.insert("latest".into(), "1.3.0+other".into());
+    assert_eq!(candidate(&index), "1.3.0+other");
 }
 
 #[test]

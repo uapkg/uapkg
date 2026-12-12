@@ -94,7 +94,7 @@ pub fn run(args: Vec<OsString>) -> Result<i32> {
             &context,
             settings.auto_launcher_update,
             policy.launcher,
-            settings.minimum_release_age,
+            invocation.minimum_release_age(settings.minimum_release_age),
             transfer,
         );
         if update.restart
@@ -112,7 +112,7 @@ pub fn run(args: Vec<OsString>) -> Result<i32> {
                 .any(|arg| arg == "--help" || arg == "-h"))
     {
         println!(
-            "Launcher commands: launcher, version, launcher-update. See `uapkg launcher --help`.\nLauncher options: --cli-version <version-selector>, --offline. Place them anywhere after uapkg, before --.\n"
+            "Launcher commands: launcher, version, launcher-update. See `uapkg launcher --help`.\nLauncher options: --cli-version <version-selector>, --offline, --min-release-age <duration>. Place them anywhere after uapkg, before --.\n"
         );
         std::io::stdout().flush()?;
     }
@@ -166,19 +166,20 @@ fn launcher_command(context: &ContextPaths, invocation: &Invocation, show: bool)
     match (invocation.command.as_deref(), args.as_slice()) {
         (Some("launcher"), ["--help"] | ["-h"] | []) => {
             println!(
-                "UAPKG launcher\n\n  launcher --version\n  launcher --platform\n  launcher --license\n  launcher setup|repair|uninstall [--help]\n  version install <version-selector>\n  version list [available]\n  version default [version-selector]\n  version current\n  launcher-update [launcher-version]\n\nSelectors: exact versions, latest, or a base-scoped preview such as 1.6.0-alpha.\n\nLauncher options may appear anywhere after uapkg, before --:\n  uapkg install --cli-version <version-selector>\n  uapkg --version --cli-version <version-selector>\n  uapkg version list --cli-version <version-selector>\n  uapkg install --offline\n\n--cli-version overrides CLI version selection.\n--offline requires cached launcher and lifecycle Node runtime artifacts.\nArguments after -- are passed to the CLI unchanged."
+                "UAPKG launcher\n\n  launcher --version\n  launcher --platform\n  launcher --license\n  launcher setup|repair|uninstall [--help]\n  version install <version-selector>\n  version list [available]\n  version default [version-selector]\n  version current\n  launcher-update [launcher-version]\n\nSelectors: exact versions, latest, or a base-scoped preview such as 1.6.0-alpha.\n\nLauncher options may appear anywhere after uapkg, before --:\n  uapkg install --cli-version <version-selector>\n  uapkg --version --cli-version <version-selector>\n  uapkg version list --cli-version <version-selector>\n  uapkg install --offline\n  uapkg launcher setup --min-release-age=0\n\n--cli-version overrides CLI version selection.\n--offline requires cached launcher and lifecycle Node runtime artifacts.\n--min-release-age <duration> overrides the launcher and package cooldowns for this command. Use 0 to disable them.\nArguments after -- are passed to the CLI unchanged."
             );
         }
         (Some("version"), ["install", version]) => {
             let _check = track_explicit_cli_check(context, invocation.offline)?;
-            let resolution = catalog::resolve_with_transfer(
+            let mut resolution = catalog::resolve_cli(
                 context,
-                "cli",
                 version,
                 invocation.offline,
                 true,
+                invocation.minimum_release_age(context.settings()?.minimum_release_age),
                 Transfer::explicit(),
             )?;
+            notices::emit_selection(&mut resolution.messages, show);
             notices::emit(&resolution.messages, false);
             let installed =
                 engines::ensure_installed(context, &resolution.version, invocation.offline)?;
@@ -210,14 +211,15 @@ fn launcher_command(context: &ContextPaths, invocation: &Invocation, show: bool)
         }
         (Some("version"), ["default", version]) => {
             let _check = track_explicit_cli_check(context, invocation.offline)?;
-            let resolution = catalog::resolve_with_transfer(
+            let mut resolution = catalog::resolve_cli(
                 context,
-                "cli",
                 version,
                 invocation.offline,
                 true,
+                invocation.minimum_release_age(context.settings()?.minimum_release_age),
                 Transfer::explicit(),
             )?;
+            notices::emit_selection(&mut resolution.messages, show);
             let installed =
                 engines::ensure_installed(context, &resolution.version, invocation.offline)?;
             catalog::activate(context, "cli", &resolution)?;
@@ -274,14 +276,22 @@ fn launcher_command(context: &ContextPaths, invocation: &Invocation, show: bool)
                     &std::env::current_dir()?,
                     context.default_version(&settings),
                 )?;
-                let explicit = !selection.uses_default_latest();
+                let explicit = !selection.uses_default_latest()
+                    || invocation.minimum_release_age_arg().is_some();
                 (selection.version, explicit)
             };
-            let mut resolution =
-                catalog::resolve(context, "cli", &version, invocation.offline, explicit)?;
+            let mut resolution = catalog::resolve_cli(
+                context,
+                &version,
+                invocation.offline,
+                explicit,
+                invocation.minimum_release_age(settings.minimum_release_age),
+                Transfer::explicit().with_progress(show),
+            )?;
             if !show {
                 notices::warnings_only(&mut resolution.messages);
             }
+            notices::emit_selection(&mut resolution.messages, show);
             notices::emit(&resolution.messages, false);
             println!("{}", resolution.version);
             notices::emit(&resolution.messages, false);

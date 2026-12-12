@@ -23,7 +23,7 @@ export const launcherConfigSchema = z
     autoUpdate: z
       .object({
         minimumReleaseAge: DurationStringSchema.describe(
-          'Minimum release age for automatic updates. Supports weeks, days, hours, minutes, and seconds in descending order; 0 disables the cooldown.',
+          'Minimum age for automatic updates and CLI releases selected by latest. Supports weeks, days, hours, minutes, and seconds in descending order. Use 0 to disable the cooldown.',
         ).optional(),
       })
       .strict()
