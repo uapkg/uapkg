@@ -1,5 +1,7 @@
 # @uapkg/package-claims
 
+## 1.10.0
+
 ## 1.9.8
 
 ## 1.9.7

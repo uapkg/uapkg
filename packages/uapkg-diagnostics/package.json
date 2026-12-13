@@ -1,6 +1,6 @@
 {
   "name": "@uapkg/diagnostics",
-  "version": "1.9.8",
+  "version": "1.10.0",
   "engines": {
     "node": ">=22"
   },
