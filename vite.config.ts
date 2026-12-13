@@ -76,6 +76,7 @@ const libraryPackTasks = Object.fromEntries(
 const sourceAliases = [
   { find: '@uapkg/client', replacement: workspacePath('./packages/uapkg-client/src/index.ts') },
   { find: '@uapkg/session', replacement: workspacePath('./packages/uapkg-session/src/index.ts') },
+  { find: '@uapkg/script-runner', replacement: workspacePath('./packages/uapkg-script-runner/src/index.ts') },
   {
     find: '@uapkg/diagnostics-format/ink',
     replacement: workspacePath('./packages/uapkg-diagnostics-format/src/ink/index.ts'),
@@ -222,6 +223,7 @@ export default defineConfig({
       testProject('@uapkg/common', './packages/uapkg-common'),
       testProject('@uapkg/client', './packages/uapkg-client'),
       testProject('@uapkg/session', './packages/uapkg-session'),
+      testProject('@uapkg/script-runner', './packages/uapkg-script-runner'),
       testProject('@uapkg/common-schema', './packages/uapkg-common-schema'),
       testProject('@uapkg/config', './packages/uapkg-config'),
       testProject('@uapkg/diagnostics', './packages/uapkg-diagnostics'),

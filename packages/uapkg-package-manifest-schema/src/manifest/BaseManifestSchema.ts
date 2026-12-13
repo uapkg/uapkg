@@ -23,6 +23,12 @@ export const BaseManifestSchema = z.looseObject({
   permissions: PermissionsSchema.optional(),
   integration: IntegrationEntrySchema.optional(),
   lifecycle: LifecycleSchema.optional(),
+  scripts: z
+    .record(
+      z.string().regex(/\S/, 'Expected a nonempty script name'),
+      z.string().regex(/\S/, 'Expected a nonempty script command'),
+    )
+    .optional(),
   private: z.boolean().optional(),
   publish: PublishSchema.optional(),
   dependencies: z.record(z.string(), DependencySchema).optional(),

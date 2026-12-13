@@ -10,6 +10,90 @@ and its default CLI on Windows, macOS, or Linux. See
 `@uapkg/cli` is the TypeScript engine package. It does not register a command;
 installing it globally with npm does not install the launcher.
 
+## Running scripts
+
+Add a top-level `scripts` object to a project or plugin's `uapkg.json`.
+
+```json
+{
+  "scripts": {
+    "test": "node ./scripts/test.mjs",
+    "test:inventory": "node ./scripts/test.mjs inventory"
+  }
+}
+```
+
+```sh
+uapkg run
+uapkg run test
+uapkg run test:inventory -- --verbose
+uapkg run test --if-present
+uapkg run test --project
+```
+
+`uapkg run` lists the scripts in the nearest `uapkg.json`, starting in the current
+directory and searching upward. A named script runs in that manifest's directory.
+Inside a plugin, the default search stops at the plugin's manifest even if the
+requested script is missing. Use `--project` to list or run scripts from the
+nearest enclosing `"kind": "project"` manifest. This loads configuration from
+the game root, so plugin-specific shell overrides stay local to the plugin.
+
+Arguments after `--` go to the script. Use `--if-present` to succeed when a name
+is missing. A missing or invalid manifest still fails, including when
+`--project` cannot find an enclosing game. If the script runs, uapkg returns
+its exit code.
+To run a script named `help`, use `uapkg run --name=help`. The CLI reserves
+`uapkg run help` for command help.
+
+The existing `exec.shell` setting selects the shell (`cmd.exe` on Windows and
+`/bin/sh` elsewhere by default). Use `uapkg config get exec.shell --show-origin`
+to check the effective setting. For `--project`, check from the game root.
+The shell resolves tools such as `node` through
+your environment. Scripts inherit the terminal, and `term.quiet` and `term.verbose`
+control uapkg's own logging. With `cmd.exe`, forwarded arguments must be single-line.
+
+Only the named script runs. There are no automatic `pre` or `post` scripts.
+Installation and packaging hooks remain under `lifecycle.scripts`.
+
+### Script environment
+
+Each invocation sets these variables for the script and its children. A nested
+`uapkg run` refreshes the values for its own invocation.
+
+| Variable                | Value                                                        |
+| ----------------------- | ------------------------------------------------------------ |
+| `INIT_CWD`              | Absolute path to the directory where you invoked `uapkg run` |
+| `UAPKG_PACKAGE_NAME`    | Name in the selected manifest                                |
+| `UAPKG_PACKAGE_VERSION` | Version in the selected manifest                             |
+| `UAPKG_PACKAGE_KIND`    | `project` or `plugin`                                        |
+| `UAPKG_PACKAGE_JSON`    | Absolute path to the selected `uapkg.json`                   |
+| `UAPKG_SCRIPT_NAME`     | Name of the running script, such as `test:inventory`         |
+
+For example, running `uapkg run test --project` from `MyGame/Plugins/Inventory/Source`
+starts the game script in `MyGame`. In Node, `process.env.INIT_CWD` still contains
+the full path to the plugin's `Source` directory.
+
+### Previewing scripts and reading JSON
+
+```sh
+uapkg run --json
+uapkg run test --dry-run
+uapkg run test --project --dry-run --json -- --verbose
+```
+
+`--dry-run` shows the selected manifest, command, forwarded arguments, shell,
+working directory, and `INIT_CWD` without starting the shell. Avoid including
+secrets in commands or arguments when sharing a preview.
+
+uapkg supports `--json` only for listings and dry runs. Read `data.scripts`
+for a listing or `data.command` and `data.args` for a preview. A dry run with
+`--if-present` sets `data.skipped` to `true` when the script is missing.
+
+To request JSON from a script that supports it, pass `--json` after `--`.
+For example, `uapkg run test -- --json > results.json` saves the script's stdout.
+uapkg sends its own progress messages to stderr and preserves the script's
+exit code. `uapkg run test --json` fails before the script starts.
+
 ## Plugin installation and updates
 
 UAPKG waits three days before automatically selecting a newly published plugin version.

@@ -1,0 +1,37 @@
+{
+  "name": "@uapkg/script-runner",
+  "version": "1.9.8",
+  "description": "Run user-defined uapkg scripts through a configured shell.",
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/uapkg/uapkg.git",
+    "directory": "packages/uapkg-script-runner"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "vp pack",
+    "prepack": "vp run build",
+    "build:watch": "vp pack --watch"
+  },
+  "imports": {
+    "#script-runner/*.ts": {
+      "uapkg-source": "./src/*.ts",
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    }
+  }
+}

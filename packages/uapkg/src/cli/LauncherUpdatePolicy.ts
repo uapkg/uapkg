@@ -5,7 +5,7 @@ function isPositional(arg: string): boolean {
 }
 
 /** Classify launcher information only. The CLI's own parser handles the requested command. */
-export function skipsLauncherUpdate(args: readonly string[]): boolean {
+export function launcherUpdateStream(args: readonly string[]): 'stdout' | 'stderr' | undefined {
   const words: string[] = [];
   const enabled = new Set<string>();
   const delimiter = args.indexOf('--');
@@ -36,10 +36,14 @@ export function skipsLauncherUpdate(args: readonly string[]): boolean {
   }
 
   const startsWith = (command: readonly string[]) => command.every((word, index) => words[index] === word);
-  return (
+  if (
     policy.flags.some((flag) => enabled.has(flag)) ||
     policy.commands.some(startsWith) ||
     policy.exactCommands.some((command) => words.length === command.length && startsWith(command)) ||
     policy.commandFlags.some((rule) => startsWith(rule.command) && rule.flags.some((flag) => enabled.has(flag)))
-  );
+  )
+    return undefined;
+
+  // The script owns stdout, including when its output is piped to another tool.
+  return words[0] === 'run' ? 'stderr' : 'stdout';
 }

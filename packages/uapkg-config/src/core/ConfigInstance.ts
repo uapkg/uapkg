@@ -17,6 +17,7 @@ import { ConfigWriter } from '#config/core/ConfigWriter.ts';
 
 export class ConfigInstance {
   private cwd: string;
+  private resolvedManifestRoot!: string;
   private layers: ConfigLayer[] = [];
   private resolved: Record<string, unknown> = {};
   private diagnostics: readonly Diagnostic[] = [];
@@ -29,6 +30,11 @@ export class ConfigInstance {
   ) {
     this.cwd = options.cwd ?? process.cwd();
     this.reload({ cwd: this.cwd });
+  }
+
+  /** Nearest manifest directory used for config lookup, or the working directory when absent. */
+  get manifestRoot(): string {
+    return this.resolvedManifestRoot;
   }
 
   get(pathToProperty?: string, options: ConfigGetOptions = {}) {
@@ -134,6 +140,7 @@ export class ConfigInstance {
   reload(options: ConfigReloadOptions = {}) {
     this.cwd = options.cwd ?? this.cwd;
     const buildResult = this.layerBuilder.build(this.cwd);
+    this.resolvedManifestRoot = buildResult.manifestRoot;
     this.layers = buildResult.layers;
 
     const resolvedResult = this.resolver.resolveAll(this.layers);

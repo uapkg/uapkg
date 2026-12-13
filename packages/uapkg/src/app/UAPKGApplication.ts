@@ -1,5 +1,4 @@
-import { dirname, join, resolve } from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { DiagnosticBag } from '@uapkg/diagnostics';
 import { projectStateDirectory, stateDirectoryExists, withForce } from '@uapkg/common';
 import { PackageNameSchema } from '@uapkg/common-schema';
@@ -26,12 +25,14 @@ import { PublishCommand } from '#cli/commands/PublishCommand.ts';
 import { RegistryCommand } from '#cli/commands/RegistryCommand.ts';
 import { RemoveCommand } from '#cli/commands/RemoveCommand.ts';
 import { RequestsCommand } from '#cli/commands/RequestsCommand.ts';
+import { RunCommand } from '#cli/commands/RunCommand.ts';
 import { UpdateCommand } from '#cli/commands/UpdateCommand.ts';
 import { WhoamiCommand } from '#cli/commands/WhoamiCommand.ts';
 import { WhyCommand } from '#cli/commands/WhyCommand.ts';
 import { InkPromptService } from '#cli/prompts/InkPromptService.tsx';
 import { ProjectContextDetector } from '#cli/prompts/ProjectContextDetector.ts';
 import { CompositionRoot } from '#cli/app/CompositionRoot.ts';
+import { gameProjectRoot } from '#cli/app/GameProjectRoot.ts';
 
 function workspaceCommandContext(line: UAPKGCommandLine) {
   if (line.command !== 'link' && line.command !== 'unlink' && line.command !== 'patch' && line.command !== 'install')
@@ -61,23 +62,6 @@ function reportWorkspaceFailure(
   if (context.json) root.json.emitError(context.command, diagnostics.all());
   else root.diagnostics.reportAll(diagnostics.all());
   return 1;
-}
-
-async function gameProjectRoot(start: string): Promise<string> {
-  for (let dir = resolve(start); ; dir = dirname(dir)) {
-    const path = join(dir, 'uapkg.json');
-    try {
-      const manifest = JSON.parse(await readFile(path, 'utf8'));
-      if (manifest.kind === 'project') return dir;
-    } catch (error) {
-      if (error instanceof SyntaxError) throw new Error(`Fix the JSON in "${path}" and retry.\n${error.message}`);
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-    if (dirname(dir) === dir)
-      throw new Error(
-        `No project manifest found in "${start}" or its parent folders.\nRun this command from a project whose uapkg.json contains "kind": "project".`,
-      );
-  }
 }
 
 /**
@@ -242,6 +226,9 @@ export class UAPKGApplication {
           depth: commandLine.depth,
           outputFormat: commandLine.outputFormat,
         }).execute();
+
+      case 'run':
+        return new RunCommand(root, commandLine).execute();
 
       case 'pack':
         return new PackCommand({

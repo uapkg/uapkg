@@ -1,6 +1,6 @@
 import { writeSync } from 'node:fs';
 import { z } from 'zod';
-import { skipsLauncherUpdate } from '#cli/cli/LauncherUpdatePolicy.ts';
+import { launcherUpdateStream } from '#cli/cli/LauncherUpdatePolicy.ts';
 
 const noticesSchema = z
   .object({
@@ -26,8 +26,12 @@ const noticesSchema = z
 /** Consume once so nested CLI processes cannot repeat their parent's notices. */
 export function registerLauncherNoticeFooter(args: readonly string[] = process.argv.slice(2)): void {
   registerFooter('UAPKG_LAUNCHER_NOTICES', 2);
-  if (process.env.UAPKG_LAUNCHER_UPDATE_NOTICES && process.env.UAPKG_OFFLINE !== '1' && !skipsLauncherUpdate(args)) {
-    registerFooter('UAPKG_LAUNCHER_UPDATE_NOTICES', 1);
+  const stream =
+    process.env.UAPKG_LAUNCHER_UPDATE_NOTICES && process.env.UAPKG_OFFLINE !== '1'
+      ? launcherUpdateStream(args)
+      : undefined;
+  if (stream) {
+    registerFooter('UAPKG_LAUNCHER_UPDATE_NOTICES', stream === 'stderr' ? 2 : 1);
   } else {
     delete process.env.UAPKG_LAUNCHER_UPDATE_NOTICES;
   }

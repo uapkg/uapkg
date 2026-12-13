@@ -40,6 +40,7 @@ export {
 } from '#cli/commands/RegistryCommand.ts';
 export { RemoveCommand, type RemoveCommandOptions } from '#cli/commands/RemoveCommand.ts';
 export { RequestsCommand, type RequestsCommandOptions } from '#cli/commands/RequestsCommand.ts';
+export { RunCommand, type RunCommandOptions } from '#cli/commands/RunCommand.ts';
 export { UpdateCommand, type UpdateCommandOptions } from '#cli/commands/UpdateCommand.ts';
 export {
   WhoamiCommand,

@@ -17,6 +17,7 @@ export type UAPKGCommandName =
   | 'outdated'
   | 'why'
   | 'list'
+  | 'run'
   | 'remove'
   | 'login'
   | 'logout'
@@ -145,6 +146,16 @@ export interface ListCommandLine extends BaseCommandLine {
   outputFormat: UAPKGOutputFormat;
 }
 
+export interface RunCommandLine extends BaseCommandLine {
+  command: 'run';
+  name?: string;
+  args: readonly string[];
+  ifPresent: boolean;
+  project: boolean;
+  dryRun: boolean;
+  outputFormat: UAPKGOutputFormat;
+}
+
 export interface RemoveCommandLine extends BaseCommandLine, PatchPolicyOptions {
   ignoreScripts?: boolean;
   command: 'remove';
@@ -247,6 +258,7 @@ type ParsedCommand =
   | OutdatedCommandLine
   | WhyCommandLine
   | ListCommandLine
+  | RunCommandLine
   | RemoveCommandLine
   | LoginCommandLine
   | LogoutCommandLine
@@ -312,6 +324,14 @@ export interface WhyFactoryOptions extends CommonCommandLineOptions {
 
 export interface ListFactoryOptions extends CommonCommandLineOptions {
   depth?: number;
+  outputFormat?: UAPKGOutputFormat;
+}
+
+export interface RunFactoryOptions extends CommonCommandLineOptions {
+  args?: readonly string[];
+  ifPresent?: boolean;
+  project?: boolean;
+  dryRun?: boolean;
   outputFormat?: UAPKGOutputFormat;
 }
 
@@ -472,6 +492,19 @@ export class UAPKGCommandLineFactory {
       command: 'list',
       cwd: this.resolveCwd(options.cwd),
       depth: options.depth ?? 0,
+      outputFormat: options.outputFormat ?? 'text',
+    };
+  }
+
+  createRun(name?: string, options: RunFactoryOptions = {}): RunCommandLine {
+    return {
+      command: 'run',
+      cwd: this.resolveCwd(options.cwd),
+      name,
+      args: options.args ?? [],
+      ifPresent: options.ifPresent === true,
+      project: options.project === true,
+      dryRun: options.dryRun === true,
       outputFormat: options.outputFormat ?? 'text',
     };
   }

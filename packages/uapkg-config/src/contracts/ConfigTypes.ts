@@ -70,6 +70,7 @@ export interface ConfigReadResult {
 }
 
 export interface ConfigLayerBuildResult {
+  manifestRoot: string;
   layers: ConfigLayer[];
   diagnostics: readonly Diagnostic[];
 }

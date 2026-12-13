@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vite-plus/test';
-import { skipsLauncherUpdate } from '../../src/cli/LauncherUpdatePolicy.ts';
+import { launcherUpdateStream } from '../../src/cli/LauncherUpdatePolicy.ts';
 import policyCases from './update-policy-cases.json' with { type: 'json' };
 
 const entry = pathToFileURL(path.resolve(import.meta.dirname, '../../src/cli/LauncherNotices.ts')).href;
@@ -45,6 +45,8 @@ const warningFooter = `\nuapkg: ${warning}\n`;
 describe('launcher notice footer', () => {
   it.each([
     { args: ['list', '--json'] },
+    { args: ['run', '--json'] },
+    { args: ['run', 'test', '--dry-run', '--json'] },
     { args: ['config', 'get', 'launcher.defaultCliVersion'] },
     { args: ['install', '--frozen'], ci: 'true' },
     { args: ['install'], offline: true },
@@ -59,6 +61,14 @@ describe('launcher notice footer', () => {
     expect(result.status).toBe(3);
     expect(result.stdout).toBe('{"result":true}');
     expect(result.stderr).toBe(warningFooter);
+  });
+  it('leaves script stdout intact when forwarding --json', () => {
+    const result = invoke('', `process.stdout.write('{"passed":12}');`, notice, {
+      args: ['--force', 'run', 'test', '--', '--json'],
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe('{"passed":12}');
+    expect(result.stderr).toBe(footer);
   });
   it('preserves stderr for older launchers and leaves stdout untouched', () => {
     const result = invoke(
@@ -132,6 +142,6 @@ describe('launcher notice footer', () => {
 
 describe('launcher update policy', () => {
   it.each(policyCases)('classifies $args', ({ args, exempt }) => {
-    expect(skipsLauncherUpdate(args)).toBe(exempt);
+    expect(launcherUpdateStream(args) === undefined).toBe(exempt);
   });
 });

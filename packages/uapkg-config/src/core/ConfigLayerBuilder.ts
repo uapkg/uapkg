@@ -40,7 +40,7 @@ export class ConfigLayerBuilder {
       ...this.readLayer(paths.localFile, bag),
     });
 
-    return { layers, diagnostics: bag.all() };
+    return { manifestRoot: paths.manifestRoot, layers, diagnostics: bag.all() };
   }
 
   private readLayer(filePath: string, bag: DiagnosticBag): Pick<ConfigLayer, 'values' | 'ignoredReason'> {
