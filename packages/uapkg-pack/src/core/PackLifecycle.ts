@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { discoverEntries, prepareLifecycleEntry, runLifecycleEntry } from '@uapkg/lifecycle';
+import { defaultPluginInstallPath } from '@uapkg/package-manifest-schema';
 import type { PackManifest, PackOptions } from '#pack/contracts/PackTypes.ts';
 
 export async function runPrepack(pluginRoot: string, manifest: PackManifest, options: PackOptions): Promise<void> {
@@ -23,7 +24,7 @@ export async function runPrepack(pluginRoot: string, manifest: PackManifest, opt
   });
 }
 
-/** Never traverse installed packages or include UAPKG's workstation-specific files. */
+/** Never traverse installed packages or include uapkg's workstation-specific files. */
 export function excludedPackagePaths(root: string, manifest: PackManifest): (file: string) => boolean {
   const paths = new Set([
     '.git',
@@ -33,26 +34,20 @@ export function excludedPackagePaths(root: string, manifest: PackManifest): (fil
     '.uapkg/config.json',
     '.uapkg/state',
   ]);
-  for (const bucket of [manifest.dependencies, manifest.devDependencies, manifest.peerDependencies]) {
-    for (const [name, declaration] of Object.entries(bucket ?? {})) {
-      paths.add('Plugins/' + name);
-      if (
-        declaration &&
-        typeof declaration === 'object' &&
-        'path' in declaration &&
-        typeof declaration.path === 'string'
-      ) {
-        paths.add(declaration.path.replace(/^\.\//, '').replace(/\/$/, ''));
-      }
+  function excludeDependency(name: string, source: unknown) {
+    paths.add(defaultPluginInstallPath(name));
+    if (source && typeof source === 'object' && 'path' in source && typeof source.path === 'string') {
+      paths.add(path.posix.normalize(source.path).replace(/\/$/, ''));
     }
+  }
+  for (const bucket of [manifest.dependencies, manifest.devDependencies, manifest.peerDependencies]) {
+    for (const [name, declaration] of Object.entries(bucket ?? {})) excludeDependency(name, declaration);
   }
   const lock = path.join(root, 'uapkg.lock');
   if (fs.existsSync(lock)) {
     const data = JSON.parse(fs.readFileSync(lock, 'utf8'));
     for (const [name, value] of Object.entries(data.packages ?? {})) {
-      paths.add('Plugins/' + name);
-      if (value && typeof value === 'object' && 'path' in value && typeof value.path === 'string')
-        paths.add(value.path);
+      excludeDependency(name, value && typeof value === 'object' && 'git' in value ? value.git : undefined);
     }
   }
   return (file) => {

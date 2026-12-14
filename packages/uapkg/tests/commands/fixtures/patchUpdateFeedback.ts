@@ -7,7 +7,7 @@ export async function verifyPatchUpdateFeedback(
   checkout: string,
   run: (args: string[], expected?: number) => Promise<string>,
 ) {
-  const plugin = join(game, 'Plugins', 'mesh');
+  const plugin = join(game, 'Plugins', 'uapkg', 'mesh');
   const asset = 'Content/Mesh detail.uasset';
   const retry = `uapkg patch update mesh --include "${asset}" --binary`;
   const lockPath = join(game, 'uapkg.lock');

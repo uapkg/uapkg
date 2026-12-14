@@ -94,7 +94,8 @@ async function makeArtifact(
   manifest: Record<string, unknown>,
 ): Promise<FixtureArtifact> {
   const staging = await makeTempDir('uapkg-installer-fixture-');
-  const prefix = `${name.replace('/', '-')}-${version}`;
+  // tar interprets a leading @ as an archive.
+  const prefix = `${name.replace(/^@/, '').replace('/', '-')}-${version}`;
   const contentRoot = join(staging, prefix);
   await mkdir(contentRoot, { recursive: true });
   await writeFile(join(contentRoot, 'uapkg.json'), JSON.stringify(manifest), 'utf8');
@@ -276,7 +277,7 @@ describe('verification-gated partial installation', () => {
         },
       },
     });
-    const installed = join(manifestRoot, 'Plugins', name);
+    const installed = join(manifestRoot, 'Plugins', 'uapkg', name);
     const strict = await installer.execute(locked, null, { manifestRoot });
     expect(strict).toMatchObject({ ok: true, value: { failed: [name] } });
     expect(strict.diagnostics.map(({ hint }) => hint).join(' ')).not.toContain('--ignore-patch-failures');
@@ -353,7 +354,7 @@ describe('verification-gated partial installation', () => {
       config: buildConfig(),
     });
     const manifestRoot = await makeTempDir('uapkg-preview-marker-');
-    const folder = join(manifestRoot, 'Plugins/mesh');
+    const folder = join(manifestRoot, 'Plugins/uapkg/mesh');
     await mkdir(folder, { recursive: true });
     await writeFile(join(folder, 'notes.txt'), 'local file');
     const blocked = await installer.execute(lock, null, { manifestRoot, dryRun: true });
@@ -369,8 +370,8 @@ describe('verification-gated partial installation', () => {
     expect(allowed.diagnostics).toContainEqual(
       expect.objectContaining({
         code: 'SAFETY_OVERRIDDEN_BY_FORCE',
-        message: expect.stringContaining('can install "mesh" into "Plugins/mesh"'),
-        data: { packageName: 'mesh', path: 'Plugins/mesh', policy: 'no-marker' },
+        message: expect.stringContaining('can install "mesh" into "Plugins/uapkg/mesh"'),
+        data: { packageName: 'mesh', path: 'Plugins/uapkg/mesh', policy: 'no-marker' },
       }),
     );
     expect(existsSync(join(folder, 'uapkg.json'))).toBe(false);
@@ -397,13 +398,13 @@ describe('verification-gated partial installation', () => {
       version,
       overrides: { mesh: { local: 'Local/Mesh' } },
     });
-    for (const path of ['Plugins/mesh', 'Local/Mesh']) {
+    for (const path of ['Plugins/uapkg/mesh', 'Local/Mesh']) {
       const directory = join(manifestRoot, path);
       await mkdir(directory, { recursive: true });
       await writeFile(join(directory, 'Mesh.uplugin'), '{}');
       await writeFile(join(directory, 'uapkg.json'), JSON.stringify(plugin));
     }
-    const edits = join(manifestRoot, 'Plugins/mesh/my-edit.cpp');
+    const edits = join(manifestRoot, 'Plugins/uapkg/mesh/my-edit.cpp');
     await writeFile(edits, 'user edits');
     for (const force of [false, true]) {
       const preview = await installer.execute(lock, null, { manifestRoot, manifest, dryRun: true, force });
@@ -415,7 +416,7 @@ describe('verification-gated partial installation', () => {
               expect.objectContaining({ action: 'discard-copy', files: expect.arrayContaining(['my-edit.cpp']) }),
             ],
           }),
-          message: expect.stringContaining('Would discard the copy of mesh at "Plugins/mesh"'),
+          message: expect.stringContaining('Would discard the copy of mesh at "Plugins/uapkg/mesh"'),
         }),
       );
       expect(await readFile(edits, 'utf8')).toBe('user edits');
@@ -461,7 +462,9 @@ describe('verification-gated partial installation', () => {
     await expect(revision(latest)).rejects.toThrow();
     artifacts.set(route, valid);
     expect(await revision(latest)).toBe('changed');
-    expect(JSON.parse(await readFile(join(workspace, 'Plugins/mesh/uapkg.json'), 'utf8')).revision).toBe('original');
+    expect(JSON.parse(await readFile(join(workspace, 'Plugins/uapkg/mesh/uapkg.json'), 'utf8')).revision).toBe(
+      'original',
+    );
   });
   it('observes verified public downloads and receipted activations without counting retries or other registries', async () => {
     await writeRegistryMeta('testshortid', 'public');
@@ -650,7 +653,7 @@ describe('verification-gated partial installation', () => {
       ).toMatchObject(unsafePatch);
     }
     expect(await readFile(join(workspace, path), 'utf8')).toBe(patch);
-    expect(existsSync(join(workspace, 'Plugins/mesh'))).toBe(false);
+    expect(existsSync(join(workspace, 'Plugins/uapkg/mesh'))).toBe(false);
   });
 
   it('retains the receipt after a failed removal and refuses to delete another directory at the same installed path', async () => {
@@ -780,6 +783,68 @@ describe('verification-gated partial installation', () => {
     expect((await last).done).toBe(true);
   });
 
+  it('installs and removes a scoped dev dependency without touching a flat project plugin', async () => {
+    const name = '@studio/mesh';
+    const version = '1.0.0';
+    const artifact = await makeArtifact(name, version, { name, version, kind: 'plugin' });
+    const installer = new Installer({
+      registryCore: buildRegistryCore(new Map([[fixtureKey(name, version), { artifact }]]), 'testshortid'),
+      config: buildConfig(),
+    });
+    const manifestRoot = await makeTempDir('uapkg-scoped-dev-');
+    const manifest = ProjectManifestSchema.parse({
+      name: 'game',
+      kind: 'project',
+      version,
+      devDependencies: { [name]: '*' },
+    });
+    const lockfile = buildLockfile({ [name]: { version, sha256: artifact.sha256 } });
+    const options = { manifestRoot, manifest, rootDependencies: [name] };
+    const flat = join(manifestRoot, 'Plugins', name);
+    const managed = join(manifestRoot, 'Plugins/uapkg/@studio/mesh');
+    await mkdir(flat, { recursive: true });
+    await writeFile(join(flat, 'Local.uplugin'), '{}');
+
+    expect(await installer.execute(lockfile, null, options)).toMatchObject({
+      ok: true,
+      value: { installed: [name], verifiedReleases: [{ installedPath: managed }] },
+    });
+    expect(await readFile(join(managed, 'payload.txt'), 'utf8')).toBe('content of @studio/mesh@1.0.0');
+    expect(await installer.execute(lockfile, lockfile, options)).toMatchObject({
+      ok: true,
+      value: { outcomes: [{ packageName: name, status: 'unchanged' }] },
+    });
+    expect(await installer.execute(buildLockfile({}), lockfile, { manifestRoot })).toMatchObject({
+      ok: true,
+      value: { outcomes: [{ packageName: name, status: 'removed' }] },
+    });
+    expect(existsSync(managed)).toBe(false);
+    expect(await readFile(join(flat, 'Local.uplugin'), 'utf8')).toBe('{}');
+  });
+
+  it('rejects a custom destination overlapping the default destination of another package', async () => {
+    const manifestRoot = await makeTempDir('uapkg-path-overlap-');
+    const version = '1.0.0';
+    const entry = { version, sha256: 'a'.repeat(64) };
+    const lockfile = buildLockfile({ mesh: entry, other: entry });
+    const manifest = ProjectManifestSchema.parse({
+      name: 'game',
+      kind: 'project',
+      version,
+      dependencies: { mesh: version, other: { version, path: 'Plugins/uapkg/mesh/Other' } },
+    });
+    const installer = new Installer({
+      registryCore: buildRegistryCore(new Map(), 'testshortid'),
+      config: buildConfig(),
+    });
+    const result = await installer.execute(lockfile, null, { manifestRoot, manifest, dryRun: true });
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({ message: expect.stringContaining('overlapping plugin installation path') }),
+    );
+    expect(existsSync(join(manifestRoot, 'Plugins'))).toBe(false);
+  });
+
   it('installs a verified root and its verified dependency', async () => {
     const childArtifact = await makeArtifact('child-pkg', '1.0.0', {
       name: 'child-pkg',
@@ -812,8 +877,8 @@ describe('verification-gated partial installation', () => {
     expect(result.value.failed).toEqual([]);
     expect(result.value.skipped).toEqual([]);
     expect(result.value.incompleteClosure).toEqual([]);
-    expect(existsSync(join(manifestRoot, 'Plugins', 'root-pkg', 'uapkg.json'))).toBe(true);
-    expect(existsSync(join(manifestRoot, 'Plugins', 'child-pkg', 'uapkg.json'))).toBe(true);
+    expect(existsSync(join(manifestRoot, 'Plugins', 'uapkg', 'root-pkg', 'uapkg.json'))).toBe(true);
+    expect(existsSync(join(manifestRoot, 'Plugins', 'uapkg', 'child-pkg', 'uapkg.json'))).toBe(true);
   });
 
   it('installs a redirected archive only after size, digest, and packaged claims verify', async () => {
@@ -837,7 +902,7 @@ describe('verification-gated partial installation', () => {
     if (!result.ok) return;
     expect(result.value.installed).toEqual(['redirected-pkg']);
     expect(result.value.failed).toEqual([]);
-    expect(await readFile(join(manifestRoot, 'Plugins', 'redirected-pkg', 'payload.txt'), 'utf8')).toBe(
+    expect(await readFile(join(manifestRoot, 'Plugins', 'uapkg', 'redirected-pkg', 'payload.txt'), 'utf8')).toBe(
       'content of redirected-pkg@1.0.0',
     );
   });
@@ -860,7 +925,7 @@ describe('verification-gated partial installation', () => {
     expect(
       result.diagnostics.some((diagnostic) => (diagnostic.code as string) === 'INSTALL_MANIFEST_CLAIMS_MISMATCH'),
     ).toBe(true);
-    expect(existsSync(join(manifestRoot, 'Plugins', 'lying-pkg'))).toBe(false);
+    expect(existsSync(join(manifestRoot, 'Plugins', 'uapkg', 'lying-pkg'))).toBe(false);
   });
 
   it('never admits an edge injected by the registry when the archive lacks it', async () => {
@@ -896,7 +961,7 @@ describe('verification-gated partial installation', () => {
     // Parent fails (registry claims an extra dependency), so the injected edge is never trusted.
     expect(result.value.failed).toEqual(['clean-parent']);
     expect(result.value.skipped).toEqual(['injected-dep']);
-    expect(existsSync(join(manifestRoot, 'Plugins', 'injected-dep'))).toBe(false);
+    expect(existsSync(join(manifestRoot, 'Plugins', 'uapkg', 'injected-dep'))).toBe(false);
   });
 
   it('keeps a shared dependency eligible through its verified parent when another parent fails', async () => {
@@ -947,7 +1012,7 @@ describe('verification-gated partial installation', () => {
     if (!result.ok) return;
     expect(result.value.failed).toEqual(['bad-parent']);
     expect([...result.value.installed].sort()).toEqual(['good-parent', 'shared-dep']);
-    expect(existsSync(join(manifestRoot, 'Plugins', 'shared-dep', 'uapkg.json'))).toBe(true);
+    expect(existsSync(join(manifestRoot, 'Plugins', 'uapkg', 'shared-dep', 'uapkg.json'))).toBe(true);
   });
 
   it('fails a package whose byte count differs from the registry size', async () => {
@@ -986,7 +1051,7 @@ describe('verification-gated partial installation', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.failed).toEqual(['hash-mismatch']);
-    expect(existsSync(join(manifestRoot, 'Plugins', 'hash-mismatch'))).toBe(false);
+    expect(existsSync(join(manifestRoot, 'Plugins', 'uapkg', 'hash-mismatch'))).toBe(false);
   });
 
   it('treats a corrupt archive as a failure, never a silent success', async () => {

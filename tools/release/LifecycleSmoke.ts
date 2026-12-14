@@ -271,9 +271,11 @@ export async function smokeLifecycle(executable: string, engineArgs: readonly st
     ]);
     assert.deepEqual(pluginNames(await readJson(descriptor)), [parentPlugin]);
     assert.equal(await fs.readFile(runs, 'utf8').catch(() => ''), '');
-    const installed = path.join(project, 'Plugins', leaf);
+    const managed = path.join(project, 'Plugins', 'uapkg');
+    assert.equal((await readJson(path.join(managed, parent, 'uapkg.json'))).name, parent);
+    const installed = path.join(managed, leaf);
     assert.equal((await readJson(path.join(installed, 'generated-by-prepack.json'))).value, 'from the sibling module');
-    await assert.rejects(fs.access(path.join(project, 'Plugins', parent, 'Plugins', leaf)));
+    await assert.rejects(fs.access(path.join(managed, parent, 'Plugins', 'uapkg', leaf)));
     const installedEntry = path.join(installed, '.uapkg', 'lifecycle', 'postinstall.ts');
     const tampered = "throw new Error('Executed the edited installed file instead of the verified release');";
     await write(installedEntry, tampered);

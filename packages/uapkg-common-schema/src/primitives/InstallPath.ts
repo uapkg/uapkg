@@ -10,7 +10,7 @@ import type { Brand } from '#common-schema/brand/Brand.ts';
  *  - no `..` segments (no escaping the manifest root)
  *  - non-empty
  *
- * Example: `Plugins/AwesomeInventorySystem`
+ * Example: `Plugins/uapkg/inventory`
  */
 export type InstallPath = Brand<string, 'InstallPath'>;
 

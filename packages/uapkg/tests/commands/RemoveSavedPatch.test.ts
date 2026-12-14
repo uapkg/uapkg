@@ -144,9 +144,9 @@ it.each(['no lock', 'linked with a lock'])('recognizes an uppercase Git selector
   let lock = null;
   let lockText = null;
   if (state === 'linked with a lock') {
-    await mkdir(join(cwd, 'Plugins'));
+    await mkdir(join(cwd, 'Plugins', 'uapkg'), { recursive: true });
     await mkdir(join(cwd, 'dev'));
-    await symlink(join(cwd, 'dev'), join(cwd, 'Plugins/mesh'), process.platform === 'win32' ? 'junction' : 'dir');
+    await symlink(join(cwd, 'dev'), join(cwd, 'Plugins/uapkg/mesh'), process.platform === 'win32' ? 'junction' : 'dir');
     lock = LockfileSchema.parse({
       lockfileVersion: 3,
       packages: {
@@ -218,11 +218,15 @@ it.each(['registry', 'git'])(
         },
       },
     });
-    await mkdir(join(cwd, 'Plugins'));
+    await mkdir(join(cwd, 'Plugins', 'uapkg'), { recursive: true });
     await mkdir(join(cwd, 'dev', 'Content'), { recursive: true });
     const siblingFile = join(cwd, 'dev', onlyInPatch[0]!);
     await writeFile(siblingFile, 'personal edit');
-    await symlink(join(cwd, 'dev'), join(cwd, 'Plugins', 'mesh'), process.platform === 'win32' ? 'junction' : 'dir');
+    await symlink(
+      join(cwd, 'dev'),
+      join(cwd, 'Plugins', 'uapkg', 'mesh'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
     const patch = join(cwd, 'Mesh.patch');
     await writeFile(patch, saved);
     await writeFile(join(cwd, 'uapkg.json'), manifestText);

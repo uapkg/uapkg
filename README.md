@@ -96,7 +96,33 @@ exit code. `uapkg run test --json` fails before the script starts.
 
 ## Plugin installation and updates
 
-UAPKG waits three days before automatically selecting a newly published plugin version.
+uapkg installs registry and Git dependencies under `Plugins/uapkg/` relative to
+the manifest root. Direct and transitive dependencies share this directory.
+For example, `mesh` installs to `Plugins/uapkg/mesh` and `@studio/tools` installs
+to `Plugins/uapkg/@studio/tools`. Add `/Plugins/uapkg/` to the project's
+`.gitignore` to keep these installations out of Git.
+
+To choose a different location, set `path` in the project's `uapkg.json`.
+This example uses the default for `mesh` and places a Game Feature plugin under
+`Plugins/GameFeatures/`.
+
+```json
+{
+  "dependencies": {
+    "mesh": "^1.0.0",
+    "combat": { "version": "^2.0.0", "path": "Plugins/GameFeatures/Combat" }
+  }
+}
+```
+
+An explicit `overrides.<name>.path` takes precedence over the dependency's
+`path`. Plugin manifests cannot choose installation paths. Existing folders
+are never moved automatically. To keep a flat location such as `Plugins/mesh`,
+set that path explicitly in the project.
+
+### Selecting versions
+
+uapkg waits three days before automatically selecting a newly published plugin version.
 To change the window, run `uapkg config set packages.resolution.minimumReleaseAge 12h --global`.
 Durations accept weeks, days, hours, minutes, and seconds in descending order (for example, `1d12h`).
 For a single command, use `--min-release-age=12h` to change the window or
@@ -119,7 +145,7 @@ Use `uapkg update mesh --recursive` to check its dependencies for optional upgra
 `uapkg update` to check the whole project. The update summary lists releases held back
 by age. The existing `--ignore-release-age` option bypasses the package cooldown.
 
-UAPKG enables direct Unreal dependencies in the writable project or plugin descriptor.
+uapkg enables direct Unreal dependencies in the writable project or plugin descriptor.
 Package-authored host integration and postinstall hooks require permission by default.
 For example, `uapkg permissions approve mesh --capability integration` approves Mesh's
 integration from `default`. Repeat the original install command to apply it. For authoring,
@@ -235,7 +261,7 @@ user profile's `logs/` directory (normally `~/.uapkg/logs/`) keeps the 100 most 
 reports across projects. If the report cannot be written, the diagnostic lists every issue.
 
 If Git shows the linked plugin as untracked, add its repository-relative
-path to your clone's `.git/info/exclude`, for example `/Plugins/mesh-tools` when the
+path to your clone's `.git/info/exclude`, for example `/Plugins/uapkg/mesh-tools` when the
 project is at the repository root. If Git tracks files under the install path, both
 `link` and `link --dry-run` report the count when switching. Run `uapkg unlink mesh-tools`
 before staging changes to that folder.
@@ -387,4 +413,4 @@ vp run build:clean
 See [the development-build tooling guide](tools/dev-build/README.md) for build
 modes, global linking, profiles, cleanup, and verification behavior. See
 [the consumer-bundle guide](tools/consumer-bundle/README.md) when another
-repository needs unreleased UAPKG workspace packages.
+repository needs unreleased uapkg workspace packages.

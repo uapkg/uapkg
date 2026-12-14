@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { PackageNameSchema } from '@uapkg/common-schema';
 import { DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
 import {
+  defaultPluginInstallPath,
   LockedPatchSchema,
   PATCHED_LOCKFILE_VERSION,
   patchSelector,
@@ -46,14 +47,14 @@ export function assertProjectPatchLocation(
 ): void {
   const locations = new Set<string>();
   for (const [name, entry] of [...Object.entries(previous?.packages ?? {}), ...Object.entries(lockfile.packages)]) {
-    locations.add('Plugins/' + name);
+    locations.add(defaultPluginInstallPath(name));
     if (entry.git?.path) locations.add(entry.git.path);
   }
   if (manifest.kind === 'project') {
     // A stale selector may be the last mention of an installed plugin.
     for (const selector of Object.keys(manifest.patchedDependencies ?? {})) {
       const target = splitPatchSelector(selector);
-      if (target) locations.add('Plugins/' + target.name);
+      if (target) locations.add(defaultPluginInstallPath(target.name));
     }
     for (const bucket of [
       manifest.overrides,
@@ -62,7 +63,7 @@ export function assertProjectPatchLocation(
       manifest.peerDependencies,
     ]) {
       for (const [name, declaration] of Object.entries(bucket ?? {})) {
-        locations.add('Plugins/' + name);
+        locations.add(defaultPluginInstallPath(name));
         if (declaration.path) locations.add(declaration.path);
       }
     }

@@ -57,7 +57,7 @@ it('runs a shared leaf once, propagates integration failure through empty interm
         registryId: '0'.repeat(64),
         version: '1.0.0',
         integrity: ('sha256:' + 'a'.repeat(64)) as VerifiedRelease['integrity'],
-        installedPath: path.join(workspaceRoot, 'Plugins', name),
+        installedPath: path.join(workspaceRoot, 'Plugins', 'uapkg', name),
         archivePath: source,
         dependencies,
       });

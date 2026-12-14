@@ -86,7 +86,7 @@ describe('Git install and local project state', () => {
     vi.restoreAllMocks();
     if (root) await rm(root, { recursive: true, force: true });
   });
-  async function createGitProject(name: string, subdirectory: string) {
+  async function createGitProject(name: string, subdirectory: string, path?: string) {
     const game = join(root, name);
     const checkout = join(root, name + '-sibling');
     await mkdir(game);
@@ -98,7 +98,7 @@ describe('Git install and local project state', () => {
         name: 'game',
         version: '1.0.0',
         kind: 'project',
-        dependencies: { mesh: { git: url, commit: git(repo, 'rev-parse', 'HEAD'), subdirectory } },
+        dependencies: { mesh: { git: url, commit: git(repo, 'rev-parse', 'HEAD'), subdirectory, path } },
       }),
     );
     return { game, checkout };
@@ -111,13 +111,25 @@ describe('Git install and local project state', () => {
     const { game } = await createGitProject('patch-options-game', 'Plugins/Mesh');
     await verifyPatchInstallOptions(game);
   }, 120000);
+  it('honors an explicit flat Git destination through update and removal', async () => {
+    const path = 'Plugins/mesh';
+    const { game } = await createGitProject('custom-game', 'Plugins/Mesh', path);
+    const descriptor = join(game, path, 'FancyMesh.uplugin');
+    await fixtureCli(game, ['install']);
+    await fixtureCli(game, ['update', 'mesh']);
+    expect(JSON.parse(await readFile(join(game, 'uapkg.lock'), 'utf8')).packages.mesh.git.path).toBe(path);
+    expect(await readFile(descriptor, 'utf8')).toBe('{}');
+    await expect(realpath(join(game, 'Plugins/uapkg/mesh'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await fixtureCli(game, ['remove', 'mesh']);
+    await expect(readFile(descriptor)).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 120000);
   it('discards matching Git plugin copies and keeps different plugins on forced link and unlink', async () => {
     const { game, checkout } = await createGitProject('manifest-game', 'Plugins/PackagedMesh');
     await fixtureCli(game, ['install']);
     await fixtureCli(game, ['link', checkout]);
-    expect(await realpath(join(game, 'Plugins/mesh'))).toBe(await realpath(checkout));
+    expect(await realpath(join(game, 'Plugins/uapkg/mesh'))).toBe(await realpath(checkout));
     await fixtureCli(game, ['unlink', 'mesh']);
-    await writeFile(join(game, 'Plugins/mesh/asset.txt'), 'patched Git asset\n');
+    await writeFile(join(game, 'Plugins/uapkg/mesh/asset.txt'), 'patched Git asset\n');
     await fixtureCli(game, ['patch', 'update', 'mesh']);
     await writeFile(join(checkout, 'asset.txt'), 'sibling edits\n');
     await replacementPluginSwitches(game, checkout);
@@ -133,6 +145,9 @@ describe('Git install and local project state', () => {
       return message;
     };
     const subdirectory = 'Plugins/Mesh';
+    const unrelated = join(project, 'Plugins', 'mesh');
+    await mkdir(unrelated, { recursive: true });
+    await writeFile(join(unrelated, 'Personal.uplugin'), '{}');
     await run(
       new AddCommand(host(project), { ...options, spec: url, dev: false, pin: false, name: 'mesh', subdirectory }),
     );
@@ -143,7 +158,7 @@ describe('Git install and local project state', () => {
       git: url,
       subdirectory,
     });
-    const installed = join(project, 'Plugins', 'mesh');
+    const installed = join(project, 'Plugins', 'uapkg', 'mesh');
     await writeFile(join(repo, subdirectory, 'asset.txt'), 'new');
     git(repo, 'commit', '-am', 'advance');
     const next = git(repo, 'rev-parse', 'HEAD');
@@ -153,7 +168,9 @@ describe('Git install and local project state', () => {
     for (const file of ['uapkg.json', 'uapkg.lock', 'Game.uproject']) await cp(join(project, file), join(fresh, file));
     vi.stubEnv(INTERNAL_PROFILE_HOME_ENV, join(root, 'fresh-profile'));
     await run(new InstallCommand(host(fresh), { ...options, frozen: true }));
-    expect(await readFile(join(fresh, 'Plugins', 'mesh', 'asset.txt'), 'utf8')).toBe('old');
+    expect(await readFile(join(fresh, 'Plugins', 'uapkg', 'mesh', 'asset.txt'), 'utf8')).toBe('old');
+    const repeated = await run(new InstallCommand(host(fresh), { ...options, frozen: true }));
+    expect(JSON.parse(repeated).data.plan.unchanged).toBe(1);
 
     const update = () => new UpdateCommand(host(project), { ...options, specs: ['mesh'] });
     await mkdir(join(installed, 'Binaries'));
@@ -172,6 +189,7 @@ describe('Git install and local project state', () => {
     await run(remove());
     await expect(readFile(join(installed, 'FancyMesh.uplugin'))).rejects.toThrow();
     expect(await readFile(join(installed, 'Binaries', 'build'), 'utf8')).toBe('compiled');
+    expect(await readFile(join(unrelated, 'Personal.uplugin'), 'utf8')).toBe('{}');
   }, 120000);
   it('keeps hook grants bound to the reviewed commit and detects competing Unreal descriptors', async () => {
     const cwd = join(root, 'author-game');
@@ -218,6 +236,7 @@ describe('Git install and local project state', () => {
     const lock = await manager.packageManifest.readLockfile();
     if (!lock.ok) throw new Error('lock missing');
     const release = await manager.installer.getVerifiedRelease(lock.value, cwd, '@studio/mesh');
+    expect(release.installedPath).toBe(join(cwd, 'Plugins', 'uapkg', '@studio', 'mesh'));
     expect(release.integrity).toBe(saved.integrity);
     expect(release.registryId).not.toBe(saved.registryId);
 

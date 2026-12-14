@@ -8,7 +8,7 @@ import { fixtureCli } from './patchedPluginWorkflow.ts';
 export async function verifyPatchInstallOptions(game: string) {
   const run = (args: string[], expected?: number) => fixtureCli(game, args, expected);
   const install = (...flags: string[]) => ['install', '--json', ...flags];
-  const assetPath = join(game, 'Plugins', 'mesh', 'asset.txt');
+  const assetPath = join(game, 'Plugins', 'uapkg', 'mesh', 'asset.txt');
   const asset = () => readFile(assetPath, 'utf8');
   await run(install());
   const upstream = await asset();

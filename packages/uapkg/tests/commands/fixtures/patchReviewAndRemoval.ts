@@ -8,7 +8,7 @@ export async function verifyPatchReviewAndRemoval(
   original: string,
   run: (args: string[], expected?: number) => Promise<string>,
 ) {
-  const installed = join(project, 'Plugins', 'mesh');
+  const installed = join(project, 'Plugins', 'uapkg', 'mesh');
   const text = join(installed, 'asset.txt');
   const binaryPath = 'Content/Test.uasset';
   const bytes = Buffer.from([0, 10, 255, 0, 1, 2, 3, 4, 5]);
@@ -51,8 +51,8 @@ export async function verifyPatchReviewAndRemoval(
   expect(blockedPreview).toContain('asset.txt');
   expect(blockedPreview).toMatch(/discard/i);
   const preview = await run([...remove, '--force', '--dry-run']);
-  expect(preview).toContain('original contents in Plugins/mesh');
-  expect(preview).toContain('Would discard unsaved edits in Plugins/mesh:\n  asset.txt');
+  expect(preview).toContain('original contents in Plugins/uapkg/mesh');
+  expect(preview).toContain('Would discard unsaved edits in Plugins/uapkg/mesh:\n  asset.txt');
   expect(preview).not.toContain('personal.txt');
   expect(preview).not.toContain(binaryPath);
   expect(JSON.parse(await run([...remove, '--force', '--dry-run', '--json'])).data.discardedEdits).toEqual([
@@ -73,7 +73,7 @@ export async function verifyPatchReviewAndRemoval(
   const siblingBefore = await readFile(join(sibling, 'asset.txt'));
   await symlink(sibling, newPath, process.platform === 'win32' ? 'junction' : 'dir');
   const removed = await run([...remove, '--force']);
-  expect(removed).toContain('original contents in Plugins/mesh');
+  expect(removed).toContain('original contents in Plugins/uapkg/mesh');
   expect(await realpath(newPath)).toBe(await realpath(sibling));
   expect(await readFile(join(sibling, 'asset.txt'))).toEqual(siblingBefore);
   await unlink(newPath);

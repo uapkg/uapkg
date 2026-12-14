@@ -3,9 +3,9 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { normalizeUrl } from '@uapkg/common';
 import { officialRegistryUrl } from '@uapkg/config';
-import type { AssetHash, InstallPath, PackageName, PackageVersion, RegistryName } from '@uapkg/common-schema';
+import type { PackageName, RegistryName } from '@uapkg/common-schema';
 import { DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
-import type { Lockfile, LockDependency } from '@uapkg/package-manifest-schema';
+import { defaultPluginInstallPath, type Lockfile, type LockDependency } from '@uapkg/package-manifest-schema';
 import { getRegistryRepoPath, type RegistryCore } from '@uapkg/registry-core';
 import { type RegistryMeta, RegistryMetaSchema, type RegistryType, type RegistryVersion } from '@uapkg/registry-schema';
 import type { InstallAction, InstallPlan, InstallSummary } from '#installer/contracts/InstallerTypes.ts';
@@ -50,8 +50,7 @@ export class InstallPlanner {
     for (const [rawName, locked] of Object.entries(current)) {
       const name = rawName as PackageName;
       const state = diskState.get(name);
-      const defaultPath = `Plugins/${name}` as unknown as InstallPath;
-      const path = state?.path ?? defaultPath;
+      const path = state?.path ?? locked.git?.path ?? defaultPluginInstallPath(name);
 
       if (state?.checkout) {
         actions.push({
@@ -143,7 +142,7 @@ export class InstallPlanner {
       if (!Object.hasOwn(current, name) && !removals.has(name as PackageName))
         removals.set(name as PackageName, {
           version: entry.version,
-          path: entry.git?.path ?? (`Plugins/${name}` as InstallPath),
+          path: entry.git?.path ?? defaultPluginInstallPath(name),
         });
     }
     for (const [name, { version, path }] of removals) {
@@ -176,7 +175,7 @@ export class InstallPlanner {
   }
 
   async fetchAssetMeta(
-    locked: LockEntry,
+    locked: LockDependency,
     name: PackageName,
   ): Promise<
     Result<{
@@ -274,12 +273,4 @@ export class InstallPlanner {
       return invalidRegistryMetaResult([error instanceof Error ? error.message : String(error)]);
     }
   }
-}
-
-// Local aliases — avoid importing schema types directly to keep this file small.
-interface LockEntry {
-  readonly version: PackageVersion;
-  readonly registry: RegistryName;
-  readonly integrity: AssetHash;
-  readonly path?: InstallPath;
 }

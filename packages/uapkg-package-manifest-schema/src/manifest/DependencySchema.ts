@@ -1,5 +1,6 @@
 import {
   DEFAULT_REGISTRY_ALIAS,
+  type InstallPath,
   InstallPathSchema,
   type RegistryName,
   RegistryNameSchema,
@@ -14,6 +15,11 @@ import { z } from 'zod';
 export const LOCAL_CHECKOUT_SCOPE_ERROR =
   "Remove local from this dependency and keep its version or Git source. To use a plugin folder, set overrides.<package>.local in the project's uapkg.json.";
 
+/** Default destination relative to the manifest root, including any package scope. */
+export function defaultPluginInstallPath(name: string): InstallPath {
+  return InstallPathSchema.parse(`Plugins/uapkg/${name}`);
+}
+
 /**
  * A dependency intent entry in `uapkg.json`.
  *
@@ -25,7 +31,7 @@ export const LOCAL_CHECKOUT_SCOPE_ERROR =
  * - `path`     — OPTIONAL install path relative to manifest root.
  *                Only meaningful on **project** manifests; on plugin manifests
  *                a warning (`SAFETY_PATH_NOT_PROJECT_MANIFEST`) is emitted by
- *                the installer and the default path (`Plugins/<name>`) is used.
+ *                the installer and the default path (`Plugins/uapkg/<name>`) is used.
  */
 export const DependencyLongSchema = z
   .looseObject({

@@ -78,7 +78,7 @@ describe('plugin descriptor references', () => {
   });
   it('writes only direct native refs in plugin authoring and leaves installed packages and host work alone', () => {
     write('Author.uplugin', '{}');
-    write('Plugins/installed-name/UnrealPlugin.uplugin', '{"Plugins":[]}');
+    write('Plugins/uapkg/installed-name/UnrealPlugin.uplugin', '{"Plugins":[]}');
     const input = {
       workspaceKind: 'plugin' as const,
       directPlugins: [direct('UnrealPlugin')],
@@ -91,7 +91,7 @@ describe('plugin descriptor references', () => {
     };
     run(input);
     expect(JSON.parse(read('Author.uplugin')).Plugins).toEqual([{ Name: 'UnrealPlugin', Enabled: true }]);
-    expect(read('Plugins/installed-name/UnrealPlugin.uplugin')).toBe('{"Plugins":[]}');
+    expect(read('Plugins/uapkg/installed-name/UnrealPlugin.uplugin')).toBe('{"Plugins":[]}');
     expect(run(input).changedFiles).toEqual([]);
     expect(read(ledger)).not.toContain(root);
     expect(() => run({ ...input, directPlugins: [direct('Other', 'another')], workspaceKind: 'project' })).toThrow(

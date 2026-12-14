@@ -22,6 +22,7 @@ export {
 export {
   type Dependency,
   type DependencyDeclaration,
+  defaultPluginInstallPath,
   DependencyDeclarationSchema,
   DependencyLongSchema,
   DependencySchema,

@@ -948,7 +948,7 @@ it('validates identity and the locked graph, including a plain Git plugin by its
   await rename(join(checkout, 'Other.uplugin'), join(checkout, 'Mesh.uplugin'));
   await links.link({ ...target(), lockfile: plain }, checkout, save);
   expect(await realpath(installed)).toBe(await realpath(checkout));
-  expect(pluginInstallPath('mesh', plain)).toBe('Plugins/mesh');
+  expect(pluginInstallPath('mesh', plain)).toBe('Plugins/uapkg/mesh');
 });
 
 it('scopes link receipts to each game and rejects self-links and unmanaged destinations', async () => {

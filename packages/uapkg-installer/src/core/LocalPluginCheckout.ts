@@ -1,8 +1,15 @@
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { InstallPathSchema, PackageNameSchema, type InstallPath } from '@uapkg/common-schema';
-import { PluginManifestSchema, type Dependency, type Lockfile, type Manifest } from '@uapkg/package-manifest-schema';
+import { PackageNameSchema, type InstallPath } from '@uapkg/common-schema';
+import { InstallPathResolver } from '@uapkg/package-manifest';
+import {
+  defaultPluginInstallPath,
+  PluginManifestSchema,
+  type Dependency,
+  type Lockfile,
+  type Manifest,
+} from '@uapkg/package-manifest-schema';
 import { SemverSelectionPolicy } from '@uapkg/registry-core';
 import { changedPluginEntries, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
 import { workspaceInstallEntry } from '#installer/core/WorkspaceInstallPath.ts';
@@ -75,14 +82,7 @@ export async function matchesReplacementPlugin(path: string, expected: Replaceme
 
 export function pluginInstallPath(name: string, lockfile: Lockfile | null, manifest?: Manifest): InstallPath {
   const locked = lockfile && lockedPlugin(lockfile, name);
-  const declarations =
-    manifest?.kind === 'project'
-      ? [manifest.overrides, manifest.dependencies, manifest.devDependencies, manifest.peerDependencies]
-      : [];
-  for (const bucket of declarations) {
-    if (bucket && Object.hasOwn(bucket, name) && bucket[name]?.path) return bucket[name].path;
-  }
-  return locked?.git?.path ?? InstallPathSchema.parse('Plugins/' + name);
+  return InstallPathResolver.projectPathFor(manifest, name) ?? locked?.git?.path ?? defaultPluginInstallPath(name);
 }
 
 export function lockedPlugin(lockfile: Lockfile, name: string) {

@@ -6,7 +6,12 @@ import { assertPatchOutsidePluginDirectories, patchBase, readProjectPatch } from
 import { applyPluginPatch, PatchConflictError } from '#installer/patch/ApplyPluginPatch.ts';
 import type { ConfigInstance } from '@uapkg/config';
 import { type Diagnostic, DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
-import type { LockDependency, LockedPatch, Lockfile } from '@uapkg/package-manifest-schema';
+import {
+  defaultPluginInstallPath,
+  type LockDependency,
+  type LockedPatch,
+  type Lockfile,
+} from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import pLimit from 'p-limit';
 import type {
@@ -188,7 +193,7 @@ export class Installer {
     if (force) return 'resolved';
     const packageName = PackageNameSchema.parse(name);
     const registry = unwrap(this.deps.registryCore.getOrCreateRegistry(previous.registry));
-    const release = this.releases.release(workspace, name, previous, registry.id, 'Plugins/' + name);
+    const release = this.releases.release(workspace, name, previous, registry.id, defaultPluginInstallPath(name));
     const meta = unwrap(await this.planner.fetchAssetMeta(previous, packageName));
     const cached = await this.verifiedCachedArchive(release, {
       packageName,
@@ -342,7 +347,7 @@ export class Installer {
       name,
       entry,
       registry?.id,
-      installPath ?? entry.git?.path ?? 'Plugins/' + name,
+      installPath ?? entry.git?.path ?? defaultPluginInstallPath(name),
     );
     if (!entry.git) {
       const meta = unwrap(await this.planner.fetchAssetMeta(entry, packageName));

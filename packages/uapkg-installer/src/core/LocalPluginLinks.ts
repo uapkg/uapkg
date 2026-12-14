@@ -18,7 +18,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { formatCliPathArgument, projectStateDirectory, stateDirectoryExists } from '@uapkg/common';
 import { InstallPathSchema, type PackageName } from '@uapkg/common-schema';
 import { ManifestInstallWriter, patchTreePath, readProjectPatch } from '@uapkg/package-manifest';
-import type { ProjectManifest } from '@uapkg/package-manifest-schema';
+import { defaultPluginInstallPath, type ProjectManifest } from '@uapkg/package-manifest-schema';
 import type { VerifiedRelease } from '#installer/contracts/InstallerTypes.ts';
 import {
   checkoutDescriptor,
@@ -766,7 +766,7 @@ export class LocalPluginLinks {
     commit: () => Promise<void>,
     preview?: PluginSwitchEffect[],
   ) {
-    const base = { ...target, installPath: InstallPathSchema.parse('Plugins/' + target.name), dryRun: !!preview };
+    const base = { ...target, installPath: defaultPluginInstallPath(target.name), dryRun: !!preview };
     return this.runSwitch(base, 'detach', '', preview, async (dir, recovered) => {
       const save = () => withLock(dirname(dir), commit);
       const saved = await readOptional(join(dir, 'link.json'));

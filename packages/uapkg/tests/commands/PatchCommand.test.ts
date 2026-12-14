@@ -20,7 +20,7 @@ const record = vi.fn<(...args: unknown[]) => Promise<void>>();
 const output = vi.fn<(text: string) => void>();
 beforeEach(async () => {
   game = await mkdtemp(join(tmpdir(), 'uapkg-patch-command-'));
-  work = join(game, 'Plugins', '@team', 'test');
+  work = join(game, 'Plugins', 'uapkg', '@team', 'test');
   pristine = join(game, 'pristine');
   for (const directory of [work, pristine]) {
     await mkdir(join(directory, 'Source'), { recursive: true });
@@ -246,7 +246,7 @@ describe('patch command', () => {
     expect(await update()).toBe(1);
     expect(failureMessage()).toContain(`${name} is linked to the plugin folder "DevTools".`);
     expect(failureMessage()).toContain('uapkg unlink ' + name);
-    expect(failureMessage()).toContain(`edit "Plugins/${name}", then run "uapkg patch update ${name}"`);
+    expect(failureMessage()).toContain(`edit "Plugins/uapkg/${name}", then run "uapkg patch update ${name}"`);
     expect(record).not.toHaveBeenCalled();
   });
   it('refreshes the digest of an equivalent patch without rewriting its contents', async () => {

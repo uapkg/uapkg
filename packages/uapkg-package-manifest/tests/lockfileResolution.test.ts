@@ -411,7 +411,7 @@ describe('lockfile resolution through PackageManifest', () => {
 
   it('requires game-owned patch locations outside default and custom plugin installs', async () => {
     const selector = 'mesh@1.0.1';
-    for (const path of ['Plugins/mesh/release.patch', 'Custom/ThirdParty/release.patch']) {
+    for (const path of ['Plugins/uapkg/mesh/release.patch', 'Custom/ThirdParty/release.patch']) {
       await writeFile(
         join(directory, 'uapkg.json'),
         JSON.stringify({

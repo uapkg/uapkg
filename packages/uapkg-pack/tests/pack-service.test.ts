@@ -183,14 +183,51 @@ describe('PackService', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+  it('excludes managed dependencies and explicit Git destinations while keeping unrelated plugin files', async () => {
+    const root = createTempDir();
+    try {
+      writeBasicPluginFixture(root);
+      fs.writeFileSync(
+        path.join(root, 'uapkg.json'),
+        JSON.stringify({
+          name: 'pkg',
+          version: '1.0.0',
+          dependencies: { mesh: '*' },
+          devDependencies: { '@studio/tests': '*' },
+          peerDependencies: { tools: '*' },
+        }),
+      );
+      const git = {
+        url: 'https://example.test/art.git',
+        commit: 'a'.repeat(40),
+        subdirectory: 'Plugins/Art',
+        path: 'Plugins/Vendor/Art',
+      };
+      const art = { registry: 'default', version: '1.0.0', integrity: 'sha256:' + 'b'.repeat(64), git };
+      fs.writeFileSync(path.join(root, 'uapkg.lock'), JSON.stringify({ lockfileVersion: 1, packages: { art } }));
+      const installed = ['Plugins/uapkg/mesh', 'Plugins/uapkg/@studio/tests', 'Plugins/uapkg/tools', git.path];
+      for (const dir of [...installed, 'Plugins/mesh', git.subdirectory]) {
+        fs.mkdirSync(path.join(root, dir), { recursive: true });
+        fs.writeFileSync(path.join(root, dir, 'file.txt'), 'example');
+      }
+      const result = await new PackService().pack({ cwd: root, dryRun: true });
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.files).toContain('Plugins/mesh/file.txt');
+      expect(result.value.files).toContain('Plugins/Art/file.txt');
+      for (const dir of installed) expect(result.value.files).not.toContain(dir + '/file.txt');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
   it('runs prepack before selection, ships lifecycle helpers and excludes dependencies and ownership records', async () => {
     const root = createTempDir();
     try {
       writeBasicPluginFixture(root);
       fs.mkdirSync(path.join(root, '.uapkg/lifecycle'), { recursive: true });
-      fs.mkdirSync(path.join(root, 'Plugins/nested'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'Plugins/uapkg/nested'), { recursive: true });
       fs.writeFileSync(path.join(root, 'uapkg.lock'), JSON.stringify({ packages: { nested: {} } }));
-      fs.writeFileSync(path.join(root, 'Plugins/nested/Nested.uplugin'), '{}');
+      fs.writeFileSync(path.join(root, 'Plugins/uapkg/nested/Nested.uplugin'), '{}');
       fs.writeFileSync(path.join(root, '.uapkg/integration-ownership.json'), '{}');
       fs.writeFileSync(path.join(root, '.uapkg/config.json'), '{}');
       fs.writeFileSync(path.join(root, '.uapkg/helper.ts'), 'export const value: number = 3;');
@@ -211,7 +248,7 @@ describe('PackService', () => {
       expect(result.value.files).toEqual(
         expect.arrayContaining(['.uapkg/helper.ts', '.uapkg/integration.mjs', 'generated.txt']),
       );
-      expect(result.value.files).not.toContain('Plugins/nested/Nested.uplugin');
+      expect(result.value.files).not.toContain('Plugins/uapkg/nested/Nested.uplugin');
       expect(result.value.files).not.toContain('.uapkg/integration-ownership.json');
       expect(result.value.files).not.toContain('.uapkg/config.json');
       expect(fs.readFileSync(path.join(root, 'generated.txt'), 'utf8')).toBe('x');

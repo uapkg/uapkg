@@ -42,7 +42,7 @@ export async function fixtureCli(cwd: string, args: string[], expected = 0) {
 /** Use exactly the same assertions against a registry archive and a real Git checkout. */
 export async function patchedPluginRoundTrip(game: string, checkout: string) {
   const file = 'asset.txt';
-  const installed = join(game, 'Plugins', 'mesh');
+  const installed = join(game, 'Plugins', 'uapkg', 'mesh');
   const manifestPath = join(game, 'uapkg.json');
   const lockPath = join(game, 'uapkg.lock');
   const upstream = await readFile(join(checkout, file), 'utf8');
@@ -92,7 +92,7 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
     await cp(config, join(secondGame, '.uapkg', 'config.json'));
   }
   await fixtureCli(secondGame, ['install', '--frozen', '--json']);
-  expect(await readFile(join(secondGame, 'Plugins', 'mesh', file), 'utf8')).toBe('game patch\n');
+  expect(await readFile(join(secondGame, 'Plugins', 'uapkg', 'mesh', file), 'utf8')).toBe('game patch\n');
 
   const invocationDir = join(game, 'Source');
   await mkdir(invocationDir);
@@ -162,7 +162,7 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   expect(await readFile(join(checkout, file), 'utf8')).toBe('developer edit\n');
   expect(await readFile(join(alternate, file), 'utf8')).toBe('alternate checkout edit\n');
   expect(await readFile(join(installed, file), 'utf8')).toBe('updated patch\n');
-  expect(await readFile(join(secondGame, 'Plugins', 'mesh', file), 'utf8')).toBe('game patch\n');
+  expect(await readFile(join(secondGame, 'Plugins', 'uapkg', 'mesh', file), 'utf8')).toBe('game patch\n');
   expect(JSON.parse(await readFile(manifestPath, 'utf8')).overrides?.mesh?.local).toBeUndefined();
   const updatedLock = await readFile(lockPath);
   expect(JSON.parse(updatedLock.toString()).packages.mesh.patch).toMatchObject({
@@ -197,7 +197,7 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   delete otherManifest.patchedDependencies;
   await writeFile(join(secondGame, 'uapkg.json'), JSON.stringify(otherManifest));
   await fixtureCli(secondGame, ['install', '--json']);
-  expect(await readFile(join(secondGame, 'Plugins', 'mesh', file), 'utf8')).toBe(upstream);
+  expect(await readFile(join(secondGame, 'Plugins', 'uapkg', 'mesh', file), 'utf8')).toBe(upstream);
   expect(await readFile(join(installed, file), 'utf8')).toBe('updated patch\n');
 
   // Only the unowned replacement from the earlier forced unlink should be kept.
@@ -249,7 +249,7 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   await verifyPatchReviewAndRemoval(game, checkout, upstream, (args, expected) => fixtureCli(game, args, expected));
 
   execFileSync('git', ['init', '--quiet', '--template='], { cwd: game });
-  execFileSync('git', ['add', '--force', '--', 'Plugins/mesh/asset.txt'], { cwd: game });
+  execFileSync('git', ['add', '--force', '--', 'Plugins/uapkg/mesh/asset.txt'], { cwd: game });
   const gitIndex = await readFile(join(game, '.git/index'));
   const link = ['link', 'mesh', checkout];
   for (const args of [[...link, '--dry-run'], link]) {
@@ -263,7 +263,7 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
 
 /** Exercise both commands with the same saved patch but a fresh physical directory in the install slot. */
 export async function replacementPluginSwitches(game: string, checkout: string) {
-  const installed = join(game, 'Plugins', 'mesh');
+  const installed = join(game, 'Plugins', 'uapkg', 'mesh');
   const samples = await mkdtemp(join(dirname(game), 'replacement-'));
   const original = join(samples, 'patched-mesh');
   await cp(installed, original, { recursive: true });
@@ -327,7 +327,7 @@ export async function replacementPluginSwitches(game: string, checkout: string) 
       const effect = preview.effects.find(
         (item: { action: string }) => item.action === (copy === 'same' ? 'discard-copy' : 'preserve'),
       );
-      expect(effect).toMatchObject({ path: 'Plugins/mesh' });
+      expect(effect).toMatchObject({ path: 'Plugins/uapkg/mesh' });
       expect(await preservedEntries()).toEqual(before);
       expect(await readFile(join(installed, 'asset.txt'), 'utf8')).toBe(replacementAsset);
       expect(await readFile(lockPath)).toEqual(lock);
