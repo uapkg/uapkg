@@ -1,5 +1,16 @@
 # @uapkg/pack
 
+## 1.10.1
+
+### Patch Changes
+
+- [`9ec329e`](https://github.com/uapkg/uapkg/commit/9ec329ea2e61fde84b55afec0e0fba7e92623810) - uapkg now installs registry and Git dependencies in `Plugins/uapkg/<package>` by default.
+  Direct and transitive dependencies share this directory, so you can add `/Plugins/uapkg/`
+  to your project's `.gitignore`.
+
+  Explicit project paths still take precedence. Existing installations are not moved automatically.
+  To keep a plugin in `Plugins/mesh`, set `"path": "Plugins/mesh"` on its dependency in the project's `uapkg.json`.
+
 ## 1.10.0
 
 ## 1.9.8
