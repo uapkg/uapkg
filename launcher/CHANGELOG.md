@@ -1,5 +1,21 @@
 # uapkg-launcher
 
+## 0.3.14
+
+### Patch Changes
+
+- [`fef3a2d`](https://github.com/uapkg/uapkg/commit/fef3a2d883d7606a071aaaa2b00d441ab6204fcb) - Add C++ shards with per-module state, nested dependency resolution, and support for multiple versions within a single Unreal module. `uapkg add` detects shards from registry package records and local manifests. Registry records without `kind` default to plugins. Use `--shard` for Git shards or to require a shard explicitly. The CLI installs registry and Git shards under `Plugins/uapkg/.shards/<name>/<version>-<short-id>/` by default and generates project-specific build bindings.
+
+  Declare permanent local plugin and shard checkouts with `local:`. Frozen installs verify resolution metadata while allowing local source edits. Temporary project overrides now use `link:` or the `link` field. Rename existing `overrides.<name>.local` entries to `link`.
+
+  Use project overrides for both plugins and shards. Match a package name, version range, or exact version to select a registry release, Git source, custom path, or development checkout. Explicit replacements outside a consumer's range produce a warning. Pin, link and patch shards from the CLI, including individual versions of a nested shard.
+
+  The launcher recognizes shard manifests when locating the enclosing project's CLI version.
+
+- [`fef3a2d`](https://github.com/uapkg/uapkg/commit/fef3a2d883d7606a071aaaa2b00d441ab6204fcb) - Develop project-owned plugins and shards together with root `workspaces`, explicit `workspace:` dependencies, and shared default and named `catalog:` entries. Install the project's and member plugins' development dependencies with one version 5 lockfile. Workspace membership leaves the project's Unreal plugin enablement unchanged.
+
+  Use `--workspace <name>` to edit, inspect, run or pack a member. Use `--workspaces` to report, update or run scripts across members. Packing converts references into portable declarations in the archive and preserves the source manifest. The launcher recognizes the new workspace options.
+
 ## 0.3.13
 
 ### Patch Changes
