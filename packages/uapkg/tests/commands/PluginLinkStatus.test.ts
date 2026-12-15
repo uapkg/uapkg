@@ -26,7 +26,7 @@ it.each(['registry', 'git'])('reports actual %s plugin links without repairing t
       name: 'host',
       version: '1.0.0',
       dependencies: { mesh: { version: '^1.4.0', path: 'Plugins/Mesh' } },
-      overrides: { mesh: { local: '../Mesh Tools' } },
+      overrides: { mesh: { link: '../Mesh Tools' } },
       patchedDependencies: { ['mesh@' + (source === 'git' ? commit : '1.4.2')]: patch },
     });
     const lock = JSON.stringify({

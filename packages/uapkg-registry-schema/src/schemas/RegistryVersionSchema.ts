@@ -36,6 +36,7 @@ export const RegistryVersionSchema = z.object({
   dependencies: z.record(PackageNameSchema, RegistryDependencySchema).optional(),
   devDependencies: z.record(PackageNameSchema, RegistryDependencySchema).optional(),
   peerDependencies: z.record(PackageNameSchema, RegistryDependencySchema).optional(),
+  shards: z.record(PackageNameSchema, RegistryDependencySchema).optional(),
 });
 
 export type RegistryVersion = z.infer<typeof RegistryVersionSchema>;

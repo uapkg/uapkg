@@ -18,6 +18,13 @@ export {
   DependencyMutator,
   type RemoveDependencyResult,
 } from '#package-manifest/core/DependencyMutator.ts';
+export {
+  discoverWorkspace,
+  prepareWorkspace,
+  findWorkspace,
+  type WorkspaceContext,
+  type WorkspaceMember,
+} from '#package-manifest/workspaces/Workspace.ts';
 export { DevDependencyPolicy } from '#package-manifest/core/DevDependencyPolicy.ts';
 export { InstallPathResolver, type ResolvedInstallPath } from '#package-manifest/core/InstallPathResolver.ts';
 export { type LockfileChange, type LockfileDiff, LockfileDiffer } from '#package-manifest/core/LockfileDiffer.ts';
@@ -40,9 +47,17 @@ export { LockfileSync } from '#package-manifest/resolver/LockfileSync.ts';
 export {
   assertPatchOutsidePluginDirectories,
   assertProjectPatchLocation,
+  lockedPatchTargets,
+  type PatchTarget,
 } from '#package-manifest/patch/ProjectPatchLock.ts';
+export { readLocalPackage, localPlugins } from '#package-manifest/resolver/LocalPackage.ts';
 export { Resolver } from '#package-manifest/resolver/Resolver.ts';
-export { acquireGitSource, gitSnapshotIntegrity, type GitSourceSnapshot } from '#package-manifest/git/GitSource.ts';
+export {
+  acquireGitSource,
+  validateShardSource,
+  gitSnapshotIntegrity,
+  type GitSourceSnapshot,
+} from '#package-manifest/git/GitSource.ts';
 export {
   assertPatchBase,
   parsePluginPatch,

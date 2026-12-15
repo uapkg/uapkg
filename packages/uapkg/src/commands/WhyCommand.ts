@@ -23,7 +23,11 @@ export class WhyCommand implements Command {
 
   public async execute(): Promise<number> {
     const target = this.options.target as PackageName;
-    const result = await this.root.packageManifest.explainWhy(target);
+    const result = await this.root.packageManifest.explainWhy(
+      target,
+      this.root.selection?.member?.original.name,
+      this.root.selection?.all,
+    );
 
     if (this.options.outputFormat === 'json') {
       this.root.json.emit({
@@ -48,7 +52,10 @@ export class WhyCommand implements Command {
     }
     for (const p of paths) {
       const rendered = p.path
-        .map((e) => `${e.name}@${e.git?.plain ? e.git.commit.slice(0, 12) : e.version}`)
+        .map(
+          (e) =>
+            `${e.kind === 'shard' ? 'shard ' : ''}${e.name}@${e.git?.plain ? e.git.commit.slice(0, 12) : e.version}`,
+        )
         .join(' → ');
       process.stdout.write(`  ${rendered}\n`);
     }

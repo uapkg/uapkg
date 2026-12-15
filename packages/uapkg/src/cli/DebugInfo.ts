@@ -93,7 +93,8 @@ function directProject(cwd: string): Pick<LauncherContext, 'projectCliVersion' |
             ? { projectCliVersion: null, projectState: 'unpinned' }
             : { projectCliVersion: CliVersionSelectorSchema.parse(manifest.uapkgVersion), projectState: 'pinned' };
         }
-        if (manifest.kind !== 'plugin') return { projectCliVersion: null, projectState: 'unavailable' };
+        if (manifest.kind !== 'plugin' && manifest.kind !== 'shard')
+          return { projectCliVersion: null, projectState: 'unavailable' };
       }
       if (path.dirname(directory) === directory) return { projectCliVersion: null, projectState: 'none' };
     }

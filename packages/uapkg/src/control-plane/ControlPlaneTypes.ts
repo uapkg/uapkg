@@ -127,6 +127,20 @@ export interface ObservedArtifactIntegrity {
 
 /** Normalized packaged-manifest claims submitted with a publish request. */
 export interface SubmittedPackageClaims {
+  readonly kind?: 'plugin' | 'shard';
+  readonly shards?: Readonly<
+    Record<
+      string,
+      {
+        readonly version: string;
+        readonly registry?: string;
+        readonly git?: string;
+        readonly branch?: string;
+        readonly commit?: string;
+        readonly subdirectory?: string;
+      }
+    >
+  >;
   readonly name: string;
   readonly version: string;
   readonly private: boolean;

@@ -2,6 +2,9 @@ import { formatCliPathArgument, prettyBytes } from '@uapkg/common';
 import type { PatchSelection, PluginPatchChange } from '@uapkg/installer';
 import { patchFileByteLength, type PatchFile } from '@uapkg/package-manifest';
 
+export const refreshShardBindings =
+  '\nRun "uapkg install" to regenerate shard bindings for the changed C++ source list.';
+
 export function formatPatchBytes(bytes: number): string {
   if (bytes < 1000) return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
   if (bytes < 1_000_000) return (bytes / 1000).toFixed(1) + ' kB';
@@ -33,6 +36,7 @@ export function describePatchUpdate(
   patchChanged: boolean,
   dryRun: boolean,
   selection: PatchSelection = {},
+  kind: 'plugin' | 'shard' = 'plugin',
 ) {
   const skipped = changes.filter((change) => !change.selected);
   const selectedCount = changes.length - skipped.length;
@@ -43,7 +47,7 @@ export function describePatchUpdate(
     message = `${dryRun ? 'Would save' : 'Saved'} ${selectedCount} change${selectedCount === 1 ? '' : 's'} to ${patch}.`;
   } else if (selectedCount) {
     outcome = 'remove';
-    message = `${dryRun ? 'Would remove' : 'Removed'} ${patch}. Its files match the original plugin.`;
+    message = `${dryRun ? 'Would remove' : 'Removed'} ${patch}. Its files match the original ${kind}.`;
   } else if (!changes.length && patchChanged) {
     outcome = 'update-lockfile';
     message = `${dryRun ? 'Would update' : 'Updated'} uapkg.lock for ${name}.`;

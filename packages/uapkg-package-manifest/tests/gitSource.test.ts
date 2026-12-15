@@ -66,6 +66,36 @@ describe('Git source snapshots', () => {
     await writeFile(join(repo, 'plugins', 'Widget', 'Widget.uplugin'), '{}');
     await writeFile(join(repo, 'plugins', 'Widget', 'file.txt'), 'original');
     await writeFile(join(repo, 'plugins', 'Widget', 'lines.txt'), 'one\ntwo\n');
+    const external = join(repo, 'plugins', 'External');
+    await mkdir(external);
+    await writeFile(join(external, 'External.uplugin'), '{}');
+    await writeFile(
+      join(external, 'uapkg.json'),
+      JSON.stringify({
+        name: 'external',
+        kind: 'plugin',
+        version: '1.0.0',
+        dependencies: { inventory: 'workspace:*' },
+      }),
+    );
+    for (const [name, common] of Object.entries({
+      counter: '^1',
+      invalid: 'local:../Common',
+      external: 'catalog:legacy',
+    })) {
+      const shard = join(repo, 'shards', name);
+      await mkdir(join(shard, 'include'), { recursive: true });
+      await writeFile(join(shard, 'include', 'shard.h'), 'namespace UAPKG_SHARD_NAMESPACE {}');
+      await writeFile(
+        join(shard, 'uapkg.json'),
+        JSON.stringify({
+          name,
+          kind: 'shard',
+          version: '2.0.0',
+          shards: { common },
+        }),
+      );
+    }
     await writeFile(join(repo, '.gitattributes'), '*.txt text\n');
     await writeFile(join(repo, 'outside.txt'), 'not a plugin file');
     git(repo, 'add', '.');
@@ -123,6 +153,31 @@ describe('Git source snapshots', () => {
     await writeFile(join(first.snapshotDir, 'file.txt'), 'corrupt');
     const restored = await acquireGitSource({ ...source, commit }, { cacheRoot, expectedIntegrity: first.integrity });
     expect(await readFile(join(restored.snapshotDir, 'file.txt'), 'utf8')).toBe('original');
+  }, 30000);
+
+  it('verifies pinned Git shards separately from plugin snapshots and refuses remote local sources', async () => {
+    const source = { url, commit, subdirectory: 'shards/counter' };
+    const shard = await acquireGitSource(source, { cacheRoot, kind: 'shard' });
+    expect(shard.manifest).toMatchObject({ name: 'counter', kind: 'shard', shards: { common: { version: '^1' } } });
+    expect(await acquireGitSource(source, { cacheRoot, kind: 'shard', expectedIntegrity: shard.integrity })).toEqual(
+      shard,
+    );
+    await expect(acquireGitSource(source, { cacheRoot })).rejects.toThrow('.uplugin');
+    await expect(
+      acquireGitSource({ ...source, subdirectory: 'shards/invalid' }, { cacheRoot, kind: 'shard' }),
+    ).rejects.toThrow('local dependencies');
+    await expect(
+      acquireGitSource({ ...source, subdirectory: 'plugins/Widget' }, { cacheRoot, kind: 'shard' }),
+    ).rejects.toThrow('include/shard.h');
+  }, 30000);
+
+  it('rejects Git sources that try to resolve against consumer workspaces or catalogs', async () => {
+    await expect(acquireGitSource({ url, commit, subdirectory: 'plugins/External' }, { cacheRoot })).rejects.toThrow(
+      'workspace or catalog',
+    );
+    await expect(
+      acquireGitSource({ url, commit, subdirectory: 'shards/external' }, { cacheRoot, kind: 'shard' }),
+    ).rejects.toThrow('workspace or catalog');
   }, 30000);
 
   it('honors explicit branches and reads package metadata', async () => {

@@ -219,7 +219,7 @@ describe('lockfile resolution through PackageManifest', () => {
     expect(unlinked.diagnostics[0].message).not.toContain('uapkg unlink');
     await writeFile(
       join(directory, 'uapkg.json'),
-      JSON.stringify({ ...project, patchedDependencies: { [key]: path }, overrides: { mesh: { local: '../Mesh' } } }),
+      JSON.stringify({ ...project, patchedDependencies: { [key]: path }, overrides: { mesh: { link: '../Mesh' } } }),
     );
     expect((await upgrade()).diagnostics[0].message).toBe(unlinked.diagnostics[0].message);
     await writeFile(
@@ -306,6 +306,55 @@ describe('lockfile resolution through PackageManifest', () => {
     },
   );
 
+  it('drops a failed shard patch by source identity without dropping another version', () => {
+    const first = 'a'.repeat(64);
+    const second = 'b'.repeat(64);
+    const shard = { ...lock.packages.mesh, name: 'common' };
+    const patch = { path: 'common.patch', digest: hash, registryId: 'c'.repeat(64), binaryDigests: {} };
+    const planned = LockfileSchema.parse({
+      lockfileVersion: 4,
+      packages: { mesh: { ...lock.packages.mesh, shards: { common: first } } },
+      rootShards: { common: second },
+      shards: {
+        [first]: { ...shard, patch },
+        [second]: { ...shard, version: '2.0.0', patch: { ...patch, path: 'common2.patch' } },
+      },
+    });
+    const saved = omitFailedPatchPins(planned, ['shard:' + first]);
+    if (!saved.ok) throw new Error(JSON.stringify(saved.diagnostics));
+    expect(saved.value.shards?.[first]?.patch).toBeUndefined();
+    expect(saved.value.shards?.[second]?.patch?.path).toBe('common2.patch');
+    expect(planned.shards?.[first]?.patch).toEqual(patch);
+    expect(LockfileSchema.safeParse(saved.value).success).toBe(true);
+  });
+
+  it('rejects local and ambiguous shard patch targets before reading a patch', async () => {
+    const first = 'a'.repeat(64);
+    const second = 'b'.repeat(64);
+    const shard = { ...lock.packages.mesh, name: 'common' };
+    const manifest = ManifestSchema.parse({ ...project, patchedDependencies: { 'common@1.0.1': 'common.patch' } });
+    const graph = {
+      lockfileVersion: 4,
+      packages: { mesh: { ...lock.packages.mesh, shards: { common: first } } },
+    };
+    const local = { ...shard, gitTree: undefined, local: '../common' };
+    const ambiguous = {
+      ...graph,
+      rootShards: { common: second },
+      shards: { [first]: shard, [second]: { ...shard, registry: 'other' } },
+    };
+    const resolve = (upstream: unknown) =>
+      resolveProjectPatchLock(directory, manifest, LockfileSchema.parse(upstream), null, {} as RegistryCore);
+    expect(await resolve({ ...graph, shards: { [first]: local } })).toMatchObject({
+      ok: false,
+      diagnostics: [{ message: expect.stringContaining('Local dependencies cannot be patched') }],
+    });
+    expect(await resolve(ambiguous)).toMatchObject({
+      ok: false,
+      diagnostics: [{ message: expect.stringContaining('selector matches multiple sources') }],
+    });
+  });
+
   it('keeps the patched lock format and other pins when only one patch fails', () => {
     const patchedEntry = {
       ...lock.packages.mesh,
@@ -358,8 +407,8 @@ describe('lockfile resolution through PackageManifest', () => {
     expect((await pm.install({ frozen: true })).ok).toBe(true);
   });
 
-  it('ignores a local-only override during canonical resolution and rejects frozen local checkouts', async () => {
-    const linked = { ...project, overrides: { mesh: { local: '../Mesh' } } };
+  it('ignores a link-only override during canonical resolution and rejects frozen links', async () => {
+    const linked = { ...project, overrides: { mesh: { link: '../Mesh' } } };
     await writeFile(join(directory, 'uapkg.json'), JSON.stringify(linked));
     expect((await pm.install({ nowMs: now * 1000 })).ok).toBe(true);
     expect(await readFile(join(directory, 'uapkg.lock'), 'utf8')).toBe(JSON.stringify(lock));
@@ -368,34 +417,34 @@ describe('lockfile resolution through PackageManifest', () => {
       ok: false,
       diagnostics: [
         {
-          code: 'LOCAL_OVERRIDE_FROZEN',
+          code: 'LINK_OVERRIDE_FROZEN',
           message: expect.stringContaining('Frozen installs use the sources in uapkg.lock.'),
         },
       ],
     });
     await writeFile(
       join(directory, 'uapkg.json'),
-      JSON.stringify({ ...project, overrides: { absent: { local: '../Absent' } } }),
+      JSON.stringify({ ...project, overrides: { absent: { link: '../Absent' } } }),
     );
     expect(await pm.install()).toMatchObject({
       ok: false,
       diagnostics: [
         {
-          code: 'LOCAL_OVERRIDE_NOT_LOCKED',
+          code: 'LINK_OVERRIDE_NOT_LOCKED',
           message: expect.stringContaining('Add the dependency to uapkg.json or remove overrides.absent.'),
         },
       ],
     });
   });
 
-  it('reports every project-local override and its unlink command on the first frozen install', async () => {
-    const overrides = { mesh: { local: '../Mesh' }, '@studio/tools': { local: '../Studio Tools' }, other: '2.0.0' };
+  it('reports every project link override and its unlink command on the first frozen install', async () => {
+    const overrides = { mesh: { link: '../Mesh' }, '@studio/tools': { link: '../Studio Tools' }, other: '2.0.0' };
     await writeFile(join(directory, 'uapkg.json'), JSON.stringify({ ...project, overrides }));
     const frozen = await pm.install({ frozen: true });
     expect(frozen.ok).toBe(false);
     expect(frozen.diagnostics).toHaveLength(1);
     expect(frozen.diagnostics[0]).toMatchObject({
-      code: 'LOCAL_OVERRIDE_FROZEN',
+      code: 'LINK_OVERRIDE_FROZEN',
       data: {
         links: [
           { name: 'mesh', folder: '../Mesh' },

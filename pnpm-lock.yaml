@@ -386,6 +386,9 @@ importers:
       '@uapkg/log':
         specifier: workspace:^
         version: link:../uapkg-log
+      '@uapkg/package-manifest':
+        specifier: workspace:^
+        version: link:../uapkg-package-manifest
       '@uapkg/package-manifest-schema':
         specifier: workspace:^
         version: link:../uapkg-package-manifest-schema
@@ -464,7 +467,13 @@ importers:
       '@uapkg/diagnostics':
         specifier: workspace:^
         version: link:../uapkg-diagnostics
+      semver:
+        specifier: 7.7.1
+        version: 7.7.1
     devDependencies:
+      '@types/semver':
+        specifier: 7.7.1
+        version: 7.7.1
       zod:
         specifier: 4.3.6
         version: 4.3.6

@@ -241,7 +241,7 @@ describe('patch command', () => {
     await symlink(local, work, process.platform === 'win32' ? 'junction' : 'dir');
     await writeFile(
       join(game, 'uapkg.json'),
-      JSON.stringify({ ...manifest, overrides: { [name]: { local: 'DevTools' } } }),
+      JSON.stringify({ ...manifest, overrides: { [name]: { link: 'DevTools' } } }),
     );
     expect(await update()).toBe(1);
     expect(failureMessage()).toContain(`${name} is linked to the plugin folder "DevTools".`);

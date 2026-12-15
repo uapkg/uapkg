@@ -53,6 +53,9 @@ it('round-trips a Git dependency without leaking normalized wildcard metadata', 
           dependencies: {
             widget: { git: 'https://example.test/widget.git', branch: 'main', subdirectory: 'Plugins/Widget' },
           },
+          shards: {
+            common: { git: 'https://example.test/common.git', branch: 'main' },
+          },
           releaseFiles: {
             package: {
               url: 'https://example.test/mesh.tgz',
@@ -69,6 +72,7 @@ it('round-trips a Git dependency without leaking normalized wildcard metadata', 
       branch: 'main',
       subdirectory: 'Plugins/Widget',
     });
+    expect(saved.versions['1.0.0'].shards.common).toEqual({ git: 'https://example.test/common.git', branch: 'main' });
     expect((await store.read(manifest.name)).ok).toBe(true);
   } finally {
     await rm(directory, { recursive: true, force: true });

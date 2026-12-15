@@ -5,6 +5,7 @@ import {
   ManifestSchema,
   PluginOverridesSchema,
   ProjectOverrideSchema,
+  PublishedManifestSchema,
   serializeProjectOverride,
   splitPatchSelector,
   normalizeDependencyDeclaration,
@@ -33,14 +34,14 @@ describe('dependency overrides', () => {
   });
 
   it('keeps checkout paths and patches in the game only', () => {
-    const local = '../Mesh';
+    const link = '../Mesh';
     const selector = '@studio/mesh@' + 'd'.repeat(64);
     expect(splitPatchSelector(selector)).toEqual({ name: '@studio/mesh', revision: 'd'.repeat(64) });
     for (const override of [
-      { local },
-      { version: '*', local },
-      { version: '^2.0.0', registry: 'private', local },
-      { git: 'https://example.test/mesh.git', local },
+      'link:../Mesh',
+      { version: '*', link },
+      { version: '^2.0.0', registry: 'private', link },
+      { git: 'https://example.test/mesh.git', link },
     ]) {
       const project = {
         ...metadata,
@@ -56,17 +57,20 @@ describe('dependency overrides', () => {
     for (const value of [{}, null, { 'mesh@1.0.0': 'fix.patch' }]) {
       expect(ManifestSchema.safeParse({ ...metadata, kind: 'plugin', patchedDependencies: value }).success).toBe(false);
     }
-    expect(ProjectOverrideSchema.safeParse({ local: 'D:/Plugins/Mesh' }).success).toBe(false);
+    expect(serializeProjectOverride(ProjectOverrideSchema.parse({ link }))).toBe('link:../Mesh');
+    expect(ProjectOverrideSchema.safeParse({ link: 'D:/Plugins/Mesh' }).success).toBe(false);
+    for (const invalid of ['local:../Mesh', { local: link }, { link, local: link }, 'link:', 'link:C:/Mesh']) {
+      expect(ProjectOverrideSchema.safeParse(invalid).success).toBe(false);
+    }
   });
 
   it('reports how to correct local dependency fields, patch selectors and game-relative paths', () => {
     for (const dependency of [
-      { local: '../Mesh' },
       { version: '*', local: '../Mesh' },
       { git: 'https://example.test/mesh.git', local: '../Mesh' },
     ]) {
       const result = ManifestSchema.safeParse({ ...metadata, kind: 'plugin', dependencies: { mesh: dependency } });
-      expect(result.error?.issues[0]?.message).toContain("overrides.<package>.local in the project's uapkg.json");
+      expect(result.error?.issues[0]?.message).toContain('local:../Mesh');
     }
     const project = { ...metadata, kind: 'project' };
     const selector = ManifestSchema.safeParse({ ...project, patchedDependencies: { 'mesh@^1': 'patches/mesh.patch' } });
@@ -81,10 +85,76 @@ describe('dependency overrides', () => {
         message: 'Put the patch inside the project and use its path from uapkg.json, such as "patches/mesh.patch".',
       },
     ]);
-    const checkout = ManifestSchema.safeParse({ ...project, overrides: { mesh: { local: 'D:/Work/Mesh' } } });
+    const checkout = ManifestSchema.safeParse({ ...project, overrides: { mesh: { link: 'D:/Work/Mesh' } } });
     expect(checkout.error?.issues[0]?.message).toContain(
-      'path from uapkg.json to the plugin folder, such as "../Mesh"',
+      'path from uapkg.json to the package folder, such as "../Mesh"',
     );
+  });
+});
+
+describe('local sources and shards', () => {
+  const base = { name: 'inventory', version: '1.0.0' };
+  it('round-trips developer-owned sources inside and outside the project', () => {
+    for (const path of ['./Plugins/Inventory', '../My Plugins/Inventory']) {
+      for (const input of [`local:${path}`, { local: path }]) {
+        const dep = DependencySchema.parse(input);
+        expect(dep).toEqual({ version: '*', local: path });
+        expect(toDependencyDeclaration(dep)).toBe(`local:${path}`);
+      }
+    }
+    for (const input of [
+      'local:',
+      'local: ',
+      'local:/temp',
+      'local:C:/a',
+      'local:..\\a',
+      'local:a\n',
+      'link:../Mesh',
+      { local: '../Mesh', git: 'https://example.com' },
+      { local: '../Mesh', registry: 'other' },
+    ]) {
+      expect(DependencySchema.safeParse(input).success).toBe(false);
+    }
+  });
+  it('allows project destinations only for plugin dependencies', () => {
+    const mesh = { local: '../Mesh', path: 'Plugins/Custom/Mesh' };
+    expect(toDependencyDeclaration(DependencySchema.parse(mesh))).toEqual(mesh);
+    expect(ManifestSchema.safeParse({ ...base, kind: 'project', dependencies: { mesh } }).success).toBe(true);
+    expect(ManifestSchema.safeParse({ ...base, kind: 'plugin', dependencies: { mesh } }).success).toBe(false);
+    expect(ManifestSchema.safeParse({ ...base, kind: 'project', shards: { mesh } }).success).toBe(false);
+  });
+  it.each(['plugin', 'shard', 'project'])(
+    'supports independent registry, Git and authored local shard sources in a %s',
+    (kind) => {
+      const manifest = {
+        ...base,
+        kind,
+        shards: { mesh: '^2', common: { git: 'https://example.com/common.git' }, other: 'local:../Other' },
+      };
+      expect(ManifestSchema.parse(manifest).shards).toEqual({
+        mesh: { version: '^2' },
+        common: { git: 'https://example.com/common.git', version: '*' },
+        other: { local: '../Other', version: '*' },
+      });
+      expect(PublishedManifestSchema.safeParse(manifest).success).toBe(false);
+      expect(ManifestSchema.safeParse({ ...manifest, shards: { '../unsafe': '1' } }).success).toBe(false);
+    },
+  );
+  it('rejects plugin requirements, overrides, lifecycle and integration in shards', () => {
+    for (const field of [
+      'dependencies',
+      'devDependencies',
+      'peerDependencies',
+      'overrides',
+      'integration',
+      'lifecycle',
+      'permissions',
+    ]) {
+      expect(ManifestSchema.safeParse({ ...base, kind: 'shard', [field]: {} }).success).toBe(false);
+    }
+    expect(PublishedManifestSchema.parse({ ...base, kind: 'shard', shards: { helper: '^1' } }).shards).toEqual({
+      helper: { version: '^1' },
+    });
   });
 });
 

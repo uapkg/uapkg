@@ -4,18 +4,19 @@ import { join } from 'node:path';
 import { safeJsonParse } from '@uapkg/common';
 import type { PackageName, PackageVersion } from '@uapkg/common-schema';
 import { createRegistryToolsOfficialPolicyViolationDiagnostic, DiagnosticBag, type Result } from '@uapkg/diagnostics';
-import { BaseManifestSchema, PluginOverridesSchema } from '@uapkg/package-manifest-schema';
+import { PublishedManifestSchema } from '@uapkg/package-manifest-schema';
+import type { RegistryPackageKind } from '@uapkg/registry-schema';
 import type { RegistryToolsAggregator } from '#registry-tools/aggregator/RegistryToolsAggregator.ts';
 import type { OfficialPackagePolicyReport } from '#registry-tools/contracts/RegistryToolsTypes.ts';
 
 const UAPKG_MANIFEST = 'uapkg.json';
 const UAPKG_LOCKFILE = 'uapkg.lock';
-const officialManifestSchema = BaseManifestSchema.extend(PluginOverridesSchema.shape);
 
 export interface OfficialRegistryPolicyRequest {
   /** Absolute path to the extracted package's root directory. */
   readonly extractedPackageDir: string;
   readonly expectedPackageName: PackageName;
+  readonly expectedKind?: RegistryPackageKind;
   readonly expectedVersion: PackageVersion;
 }
 
@@ -26,6 +27,7 @@ export interface OfficialRegistryPolicyRequest {
  * Rules:
  *  - `uapkg.json` must exist.
  *  - `uapkg.json#name` must match the registry-declared package name.
+ *  - `uapkg.json#kind` must match the registry kind, defaulting to plugin.
  *  - `uapkg.json#version` must match the registry-declared version.
  *  - `uapkg.json#private: true` is rejected.
  *  - Project-wide dependency overrides are forbidden in plugin submissions.
@@ -68,7 +70,7 @@ export class OfficialRegistryPolicyValidator {
       return bag.toFailure();
     }
 
-    const validated = officialManifestSchema.safeParse(parsed.value);
+    const validated = PublishedManifestSchema.safeParse(parsed.value);
     if (!validated.success) {
       const detail = validated.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
       this.report(bag, 'manifest-invalid', detail, manifestPath);
@@ -90,6 +92,16 @@ export class OfficialRegistryPolicyValidator {
       );
     }
 
+    const expectedKind = request.expectedKind ?? 'plugin';
+    if (manifest.kind !== expectedKind) {
+      this.report(
+        bag,
+        'kind-mismatch',
+        `manifest kind "${manifest.kind}" does not match registry kind "${expectedKind}"`,
+        manifestPath,
+      );
+    }
+
     if (manifest.version !== request.expectedVersion) {
       this.report(
         bag,
@@ -102,6 +114,7 @@ export class OfficialRegistryPolicyValidator {
     this.checkExternalDeps(bag, manifest.dependencies, 'dependencies', manifestPath);
     this.checkExternalDeps(bag, manifest.devDependencies, 'devDependencies', manifestPath);
     this.checkExternalDeps(bag, manifest.peerDependencies, 'peerDependencies', manifestPath);
+    this.checkExternalDeps(bag, manifest.shards, 'shards', manifestPath);
 
     return bag.toResult({ diagnostics: bag.all() });
   }
@@ -109,7 +122,7 @@ export class OfficialRegistryPolicyValidator {
   private checkExternalDeps(
     bag: DiagnosticBag,
     deps: Record<string, { readonly registry?: string; readonly git?: string }> | undefined,
-    bucket: 'dependencies' | 'devDependencies' | 'peerDependencies',
+    bucket: 'dependencies' | 'devDependencies' | 'peerDependencies' | 'shards',
     manifestPath: string,
   ): void {
     if (!deps) return;

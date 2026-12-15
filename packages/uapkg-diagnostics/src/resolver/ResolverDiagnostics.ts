@@ -31,6 +31,16 @@ export type PackageNotFoundDiagnostic = DiagnosticBase<
   }
 >;
 
+/** The package's registry kind conflicts with the requested dependency section. */
+export type PackageKindMismatchDiagnostic = DiagnosticBase<
+  'PACKAGE_KIND_MISMATCH',
+  {
+    readonly packageName: string;
+    readonly actualKind: 'plugin' | 'shard';
+    readonly chain?: readonly string[];
+  }
+>;
+
 /** No published version satisfies the requested range. */
 export type VersionNotFoundDiagnostic = DiagnosticBase<
   'VERSION_NOT_FOUND',
@@ -94,11 +104,19 @@ export type RegistryNameCollisionDiagnostic = DiagnosticBase<
   }
 >;
 
-/** Union of all resolver diagnostics. */
+/** A project override was selected outside an incoming version range. */
+export type OverrideRangeMismatchDiagnostic = DiagnosticBase<
+  'OVERRIDE_RANGE_MISMATCH',
+  { packageName: string; version: string; selector: string; consumer: string; range: string }
+>;
+
 export type ResolverDiagnostic =
+  | OverrideRangeMismatchDiagnostic
   | DiagnosticBase<'GIT_LOCK_MISMATCH', { packageName: string }>
   | DiagnosticBase<'GIT_PACKAGE_NAME_MISMATCH', { packageName: string }>
   | DiagnosticBase<'GIT_SOURCE_FAILED', { packageName: string }>
+  | DiagnosticBase<'SOURCE_RESOLUTION_FAILED', { reason: string }>
+  | PackageKindMismatchDiagnostic
   | DiagnosticBase<'SOURCE_COLLISION', { packageName: string; sources: string[] }>
   | VersionConflictDiagnostic
   | CircularDepDiagnostic
@@ -144,6 +162,24 @@ export function createPackageNotFoundDiagnostic(packageName: string, registry?: 
       : `Package "${packageName}" not found in the registry.`,
     hint: 'Verify the package name and ensure the registry is up-to-date.',
     data: { packageName, registry },
+  };
+}
+
+export function createPackageKindMismatchDiagnostic(
+  packageName: string,
+  actualKind: 'plugin' | 'shard',
+  chain?: readonly string[],
+): PackageKindMismatchDiagnostic {
+  const context = chain && chain.length > 1 ? ` (required by ${chain.slice(0, -1).join(' → ')})` : '';
+  return {
+    level: 'error',
+    code: 'PACKAGE_KIND_MISMATCH',
+    message: `The registry identifies "${packageName}" as a ${actualKind}${context}.`,
+    hint:
+      actualKind === 'shard'
+        ? 'Declare this package in "shards".'
+        : 'Declare this plugin in "dependencies". Shards can depend only on other shards.',
+    data: { packageName, actualKind, ...(chain ? { chain } : {}) },
   };
 }
 

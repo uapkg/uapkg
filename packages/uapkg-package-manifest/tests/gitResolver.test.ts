@@ -94,6 +94,26 @@ describe('Git dependency resolution', () => {
     expect(acquire).toHaveBeenCalledWith(expect.objectContaining({ branch: 'main', commit: undefined }), undefined);
   });
 
+  it('pins a Git entry from a named catalog even without member patterns', async () => {
+    const declaration = { git: url, branch: 'next', subdirectory: 'Plugins/Widget' };
+    const manifest = ManifestSchema.parse({
+      ...project({}),
+      dependencies: { widget: 'catalog:preview' },
+      catalogs: { preview: { widget: declaration } },
+    });
+    const resolver = new Resolver(fixture());
+    const lock = graphLock(await resolver.resolve(manifest));
+    expect(lock.lockfileVersion).toBe(5);
+    expect(lock.workspaces?.catalogs.preview?.widget).toEqual({ declaration, version: '1.2.3' });
+    expect(lock.packages[widget].git).toMatchObject({ commit: first, branch: 'next' });
+    acquire.mockClear();
+    graphLock(await resolver.resolve(manifest, { previousLockfile: lock, frozen: true }));
+    expect(acquire).toHaveBeenCalledWith(
+      expect.objectContaining({ commit: first }),
+      expect.objectContaining({ expectedIntegrity: hash }),
+    );
+  });
+
   it('writes Git declarations without a registry version and locks the source in version 1', async () => {
     const manifest = project({ widget: { git: url } });
     const serialized = JSON.parse(new ManifestWriter().serialize(manifest));
@@ -108,7 +128,7 @@ describe('Git dependency resolution', () => {
     expect(LockfileSchema.safeParse({ ...lock, lockfileVersion: 2 }).success).toBe(false);
   });
 
-  it('rejects conflicting sources but accepts an explicit compatible project Git override', async () => {
+  it('rejects conflicting sources without a project override and warns about incompatible Git overrides', async () => {
     const resolver = new Resolver(fixture({ widget: '^1.0.0' }));
     const declaration = { git: url };
     const collision = await resolver.resolve(project({ widget: declaration, other: '*' }));
@@ -122,10 +142,17 @@ describe('Git dependency resolution', () => {
     const incompatible = await resolver.resolve(manifest, {
       overrides: manifest.kind === 'project' ? manifest.overrides : undefined,
     });
-    expect(incompatible.ok).toBe(false);
+    expect(incompatible.ok).toBe(true);
+    expect(incompatible.diagnostics).toMatchObject([
+      {
+        code: 'OVERRIDE_RANGE_MISMATCH',
+        level: 'warning',
+        data: { consumer: 'other@1.0.0', range: '^1.0.0', version: '2.0.0' },
+      },
+    ]);
   });
 
-  it('preserves all direct root ranges when a Git override selects the source', async () => {
+  it('warns for each incompatible root range when a versioned Git override selects the source', async () => {
     const manifest = ManifestSchema.parse({
       kind: 'project',
       name: 'game',
@@ -138,11 +165,40 @@ describe('Git dependency resolution', () => {
     const resolver = new Resolver(fixture());
     graphLock(await resolver.resolve(manifest, options));
     acquire.mockResolvedValue(snapshot('1.3.0'));
-    expect((await resolver.resolve(manifest, options)).ok).toBe(false);
+    const one = await resolver.resolve(manifest, options);
+    expect(one.ok).toBe(true);
+    expect(one.diagnostics).toMatchObject([{ code: 'OVERRIDE_RANGE_MISMATCH', data: { range: '>=1.1.0 <1.3.0' } }]);
     acquire.mockResolvedValue(snapshot('2.0.0'));
-    expect((await resolver.resolve(manifest, options)).ok).toBe(false);
+    const both = await resolver.resolve(manifest, options);
+    expect(both.ok).toBe(true);
+    expect(both.diagnostics.map((item) => item.code)).toEqual(['OVERRIDE_RANGE_MISMATCH', 'OVERRIDE_RANGE_MISMATCH']);
     acquire.mockResolvedValue(snapshot());
     expect((await resolver.resolve(manifest, options)).ok).toBe(false);
+  });
+
+  it('matches a Git source by its declared version and reuses the replacement commit when frozen', async () => {
+    const resolver = new Resolver(fixture());
+    const replacement = 'https://example.test/fork.git';
+    const manifest = project(
+      { widget: { git: url, branch: 'main' } },
+      {
+        'widget@^1': { git: replacement, branch: 'stable' },
+        'widget@^2': '4.0.0',
+      },
+    );
+    acquire.mockResolvedValueOnce(snapshot('1.2.3')).mockResolvedValue(snapshot('2.1.0', second));
+    const previousLockfile = graphLock(await resolver.resolve(manifest));
+    expect(previousLockfile.packages[widget]).toMatchObject({
+      override: 'widget@^1',
+      version: '2.1.0',
+      git: { url: replacement, branch: 'stable', commit: second },
+    });
+    acquire.mockClear();
+    expect(graphLock(await resolver.resolve(manifest, { previousLockfile, frozen: true }))).toEqual(previousLockfile);
+    expect(acquire).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ url: replacement, commit: second }),
+      expect.objectContaining({ expectedIntegrity: hash }),
+    );
   });
 
   it('uses a single project registry context for Git overrides across multiple originating registries', async () => {
@@ -180,7 +236,9 @@ describe('Git dependency resolution', () => {
     const lock = graphLock(await new Resolver(core).resolve(manifest, options));
     expect(lock.packages[widget].registry).toBe('studio');
     acquire.mockResolvedValue(snapshot('1.3.0'));
-    expect((await new Resolver(core).resolve(manifest, options)).ok).toBe(false);
+    const result = await new Resolver(core).resolve(manifest, options);
+    expect(result.ok).toBe(true);
+    expect(result.diagnostics).toMatchObject([{ code: 'OVERRIDE_RANGE_MISMATCH', data: { consumer: 'beta@1.0.0' } }]);
   });
 
   it('allows a plain Git plugin as a leaf but never treats it as satisfying semver', async () => {

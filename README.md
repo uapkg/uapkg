@@ -1,6 +1,6 @@
 # uapkg
 
-A plugin manager for Unreal Engine plugins.
+A package manager for Unreal Engine plugins and reusable C++ source packages.
 
 The native `uapkg` launcher selects the CLI version pinned by a game project's
 `uapkg.json`. [Install uapkg](https://setup.uapkg.dev/) to set up the launcher
@@ -12,7 +12,7 @@ installing it globally with npm does not install the launcher.
 
 ## Running scripts
 
-Add a top-level `scripts` object to a project or plugin's `uapkg.json`.
+Add a top-level `scripts` object to a project, plugin, or shard's `uapkg.json`.
 
 ```json
 {
@@ -65,7 +65,7 @@ Each invocation sets these variables for the script and its children. A nested
 | `INIT_CWD`              | Absolute path to the directory where you invoked `uapkg run` |
 | `UAPKG_PACKAGE_NAME`    | Name in the selected manifest                                |
 | `UAPKG_PACKAGE_VERSION` | Version in the selected manifest                             |
-| `UAPKG_PACKAGE_KIND`    | `project` or `plugin`                                        |
+| `UAPKG_PACKAGE_KIND`    | `project`, `plugin`, or `shard`                              |
 | `UAPKG_PACKAGE_JSON`    | Absolute path to the selected `uapkg.json`                   |
 | `UAPKG_SCRIPT_NAME`     | Name of the running script, such as `test:inventory`         |
 
@@ -157,7 +157,7 @@ see the [integration package](packages/uapkg-integration/README.md).
 installs the contents of the selected plugin folder. Omit `--subdirectory` for a plugin at the
 repository root. Omit `--branch` to follow the remote default branch, or use `--commit <full-sha>`
 to request an exact commit. Use your existing Git credentials for private repositories.
-Registry and Git dependencies both use `lockfileVersion: 1` in `uapkg.lock`.
+The lockfile records the resolved commit and integrity for Git sources.
 
 A plugin with a single root `.uplugin` descriptor can be installed without `uapkg.json`.
 Use `--name` to give a plain plugin a package name. Plugins with a manifest can also declare
@@ -168,19 +168,133 @@ Commit `uapkg.json` and `uapkg.lock` so teammates install the same commit. Run
 `uapkg update mesh` to advance a branch. The plugin is installed as ordinary files. Updates
 preserve generated files and stop if they would overwrite a local edit.
 
+### Use an existing plugin or shard
+
+Declare a source checkout with `local:`. The path is relative to the manifest that declares it.
+Each plugin has its own `uapkg.json` and one root `.uplugin` file. Only explicitly declared
+packages participate. Install includes development dependencies from the project and its
+workspace plugins. Development dependencies of other local or downloaded packages are skipped.
+
+```json
+{
+  "kind": "project",
+  "name": "orbit",
+  "version": "1.0.0",
+  "dependencies": {
+    "inventory": "local:./Plugins/Inventory",
+    "crafting": { "local": "../Shared/Crafting", "path": "Plugins/Team/Crafting" }
+  },
+  "shards": { "common": "local:../Shared/Common" }
+}
+```
+
+`uapkg add ./Plugins/Inventory` reads the package name and kind from the checkout.
+Plugins in the project's Unreal plugin directories are used in place. External plugins
+get a project-owned link at the configured installation path. Use relative paths on
+the same drive as the project. Removal drops the dependency and any owned link.
+uapkg leaves the checkout alone, including when you use `--force`.
+
+Commit `uapkg.lock` with the manifest. Format 4 records local paths, dependency metadata
+and resolved shard instances. Projects using workspaces or catalogs use format 5. A frozen install checks the local package manifest's
+resolution inputs and plugin descriptor. You can edit local C++ without refreshing the
+lockfile. A teammate or CI worker needs the same relative checkout layout.
+Use registry or Git declarations before packing a distributable package.
+
+A [shard](docs/shards.md) compiles private C++ into each consuming Unreal module.
+Multiple versions can coexist even within one module. Run `uapkg add common` for a
+published shard or `uapkg add ../Shared/Common` for a local one. For registry packages,
+`add` reads the package's `kind` and writes shards to `shards`. An omitted `kind` means
+`plugin`. Pass `--shard` to require a shard or to add one from a Git URL.
+The [authoring guide](docs/shards.md) covers the one-time build rule and namespace convention.
+
+### Develop plugins and shards together
+
+List project-owned package folders in the project's `uapkg.json`. Each member has
+its own manifest. Project modules under `Source/` use the root manifest.
+
+```json
+{
+  "kind": "project",
+  "name": "orbit",
+  "version": "1.0.0",
+  "workspaces": ["Plugins/Game/*", "Shards/*"],
+  "catalog": { "counter": "^2.0.0" },
+  "dependencies": { "inventory": "workspace:*" }
+}
+```
+
+Use `"shards": { "counter": "catalog:" }` in any member that wants this range.
+Membership leaves the project's plugin enablement settings alone. One install
+resolves all members and writes one project lockfile.
+
+```sh
+uapkg install
+uapkg add counter@catalog: --workspace inventory
+uapkg run test --workspaces --if-present
+uapkg pack --workspace inventory
+```
+
+See [Workspaces and catalogs](docs/workspaces.md) for named catalogs, member
+selection, development dependencies and the declarations that ship in an archive.
+
+### Override a plugin or shard
+
+Put overrides in the project's `uapkg.json`. They apply to direct and transitive
+requirements. A rule by itself never adds a dependency. For example, a game can
+pick one version of Mesh and replace only v2 of Common while leaving v1 alone.
+
+```json
+{
+  "overrides": {
+    "mesh": "1.4.2",
+    "@studio/common@^2": { "version": "2.3.1", "registry": "studio", "path": "ThirdParty/CommonV2" },
+    "@studio/common@2.0.0": "2.0.5",
+    "pricing": { "git": "https://example.com/team/pricing.git", "branch": "fix" },
+    "crafting": "link:../Crafting"
+  }
+}
+```
+
+uapkg matches the original version once. An exact selector wins over a range,
+then a bare package name applies as a fallback. The winning rule supplies the
+whole replacement. In the example, Common 2.0.0 gets 2.0.5 without inheriting
+the custom registry or path. Overlapping ranges with different replacements are
+an error. Use disjoint ranges or an exact selector to resolve the conflict.
+
+An explicit replacement can exceed a consumer's declared version range. uapkg
+continues and reports `OVERRIDE_RANGE_MISMATCH` with the affected consumer and
+version. Check compatibility before shipping. Unreal plugins still need one
+compatible installation across the graph. Shards can keep multiple versions.
+Package identity, source integrity and checkout ownership checks still apply.
+Change a permanent `local:` dependency at its declaration.
+
+Use `uapkg add common@2.3.1 --pin` to write a project-wide override alongside
+the direct requirement. Commit the resulting manifest and lockfile together.
+For qualified rules, the lockfile records the matched selector and original
+versions so a frozen install can repeat the choice.
+
 ### Test a plugin from a sibling folder
+
+Use `link:` for a temporary replacement of a registry or Git dependency.
+The object form preserves an override pin, for example
+`{ "version": "1.4.2", "link": "../MeshTools" }`. Replace any old
+`overrides.<name>.local` field with `link` before running the CLI.
 
 From the project folder, run `uapkg link mesh-tools ../MeshTools`. The package must already
 be in the project's dependency graph. The command records the folder in `uapkg.json`
 and links the installed plugin directory to it. Edits through either directory are immediately
 visible in the other. Each project can choose its own plugin folder.
 
+Linking a plugin switches that plugin alone. If you link before the first install
+or the CLI reports missing dependencies or shard bindings, run `uapkg install`
+before building. The JSON result flags this with `data.installRequired: true`.
+
 When the sibling folder has a plugin `uapkg.json`, `uapkg link ../MeshTools` reads the
 package name from that file. For a plain Git plugin with only a `.uplugin` descriptor,
 use the two-argument form to supply the package name.
 
 To switch folders, run `uapkg link mesh-tools ../OtherMeshTools`. The project now
-uses that folder and both folders keep their edits. If you edit the `local` path in
+uses that folder and both folders keep their edits. If you edit the `link` path in
 `uapkg.json` directly, run `uapkg install` to apply it.
 
 If the link disappears, run `uapkg link mesh-tools` to reconnect the folder already
@@ -222,7 +336,7 @@ plugin manifest, the message includes its package name. A folder containing `.gi
   "name": "orbit",
   "version": "1.0.0",
   "dependencies": { "mesh-tools": "^1.4.0" },
-  "overrides": { "mesh-tools": { "local": "../MeshTools" } },
+  "overrides": { "mesh-tools": "link:../MeshTools" },
   "patchedDependencies": { "mesh-tools@1.4.2": "patches/mesh-tools@1.4.2.patch" }
 }
 ```
@@ -232,11 +346,11 @@ to the project manifest. Linking suspends this package's saved patch and preserv
 registry version or Git commit in `uapkg.lock`. `uapkg unlink mesh-tools` resolves the
 current `uapkg.json`, verifies and applies its declared patch, and updates the lockfile
 when the operation succeeds. The local plugin folder keeps its edits. A
-frozen install lists every local override that must be unlinked, with its folder
+frozen install lists every link override that must be unlinked, with its folder
 and unlink command.
 
 For a personal link, run `uapkg unlink mesh-tools` before staging `uapkg.json`.
-Committing `overrides.mesh-tools.local` makes every developer's install look for the
+Committing the link in `overrides.mesh-tools` makes every developer's install look for the
 plugin folder at that same project-relative path.
 
 uapkg keeps installation receipts, local checkout paths, workspace locks, lifecycle

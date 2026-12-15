@@ -19,6 +19,7 @@ import { installedReceiptPath, projectTransactionsDirectory, stateDirectoryExist
 import { InstallPathSchema, PackageNameSchema } from '@uapkg/common-schema';
 import { hashPluginFile, isOwnedFiles, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
 import { workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
+import { protectRecordedSources } from '#installer/core/LocalSources.ts';
 
 interface Journal {
   version: 1;
@@ -348,11 +349,12 @@ async function prune(workspace: string, j: Journal) {
   if (j.inventoryAfter === null) await removeEmpty(target);
 }
 
-async function recover(workspace: string, directory: string) {
+async function recover(workspace: string, directory: string, checkDestination?: (path: string) => void) {
   const data = await readOrdinary(join(directory, 'journal.json'));
   if (data) {
     const j: unknown = JSON.parse(data.toString());
     if (!validJournal(j)) throw new Error('Invalid plugin transaction journal: ' + directory);
+    checkDestination?.(j.target);
     const receipt = await readReceipt(workspace, j.packageName);
     if (await readOrdinary(join(directory, 'committed'))) {
       await prune(workspace, j);
@@ -385,7 +387,7 @@ async function recover(workspace: string, directory: string) {
 }
 
 /** Recover before looking at the old receipt or deciding that the installation is already current. */
-export async function recoverPluginTransactions(workspace: string) {
+export async function recoverPluginTransactions(workspace: string, checkDestination?: (path: string) => void) {
   const root = await projectTransactionsDirectory(workspace, false);
   if (!(await entry(root))) return;
   for (const name of await readdir(root)) {
@@ -408,7 +410,8 @@ export async function recoverPluginTransactions(workspace: string) {
         if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
       }
     }
-    await recover(workspace, path);
+    checkDestination ??= (await protectRecordedSources(workspace, true)).check;
+    await recover(workspace, path, checkDestination);
   }
 }
 

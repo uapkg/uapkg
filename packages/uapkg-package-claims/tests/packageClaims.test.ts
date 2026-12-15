@@ -61,6 +61,15 @@ describe('package claims schemas', () => {
 });
 
 describe('normalizePackageClaims', () => {
+  it('rejects workspace-only protocols in every published dependency field', () => {
+    for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'shards']) {
+      for (const source of ['workspace:*', 'catalog:', 'catalog:legacy']) {
+        const result = normalizePackageClaims({ name: 'gameplay', version: '1.0.0', [field]: { mesh: source } });
+        expect(result).toMatchObject({ ok: false, diagnostics: [{ code: 'CLAIMS_MANIFEST_INVALID' }] });
+      }
+    }
+  });
+
   it('normalizes the mandatory core with defaults', () => {
     const result = normalizePackageClaims({ name: 'my-plugin', version: '1.2.3', kind: 'plugin' });
     expect(result.ok).toBe(true);

@@ -10,9 +10,11 @@ export type PatchPolicyOptions = Pick<ManifestInstallOptions, 'ignorePatchFailur
 export function findDeclaredDependency(
   manifest: Manifest,
   name: string,
+  shard = false,
 ): { bucket: DependencyBucket; dependency: Dependency } | undefined {
-  for (const bucket of ['dependencies', 'devDependencies', 'peerDependencies'] as const) {
-    const entries = manifest[bucket];
+  const buckets: DependencyBucket[] = shard ? ['shards'] : ['dependencies', 'devDependencies', 'peerDependencies'];
+  for (const bucket of buckets) {
+    const entries: Record<string, Dependency> | undefined = manifest[bucket];
     if (entries && Object.hasOwn(entries, name)) {
       return { bucket, dependency: normalizeDependencyDeclaration(entries[name]) };
     }

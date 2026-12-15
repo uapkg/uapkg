@@ -1,0 +1,57 @@
+import { mkdir, mkdtemp, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { sha256, stableStringify, stateDirectoryExists } from '@uapkg/common';
+import { changedPluginEntries, packageFiles, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
+
+const marker = '.uapkg-generated';
+const signature = (hashes: OwnedFiles) => sha256(stableStringify(hashes)) + '\n';
+
+/** Replace only complete, unchanged uapkg output trees. Never adopt an existing plugin. */
+export async function planGeneratedTree(root: string, files: Record<string, string>) {
+  const create = Object.keys(files).length > 0;
+  const exists = await stateDirectoryExists(root, false);
+  const hashes = Object.fromEntries(Object.entries(files).map(([name, text]) => [name, sha256(text)]));
+  const expected = signature(hashes);
+  let original: OwnedFiles | undefined;
+  if (exists) {
+    original = await packageFiles(root);
+    const { [marker]: saved, ...current } = original;
+    if (!saved && !create) return async () => {};
+    if (saved !== sha256(signature(current)))
+      throw new Error('Refusing to replace unowned or modified shard files at ' + root);
+    if (saved === sha256(expected)) return async () => {};
+  } else if (!create) return async () => {};
+
+  return async () => {
+    // Both output paths have two workspace-relative parents. Recheck each one at publication.
+    await stateDirectoryExists(dirname(dirname(root)), true);
+    await stateDirectoryExists(dirname(root), true);
+    const stage = await mkdtemp(join(dirname(root), '.uapkg-shards-'));
+    const fresh = join(stage, 'new');
+    const previous = join(stage, 'old');
+    try {
+      if (create) {
+        for (const [name, content] of Object.entries({ ...files, [marker]: expected })) {
+          const path = join(fresh, name);
+          await mkdir(dirname(path), { recursive: true });
+          await writeFile(path, content, { flag: 'wx' });
+        }
+      }
+      if (original) await rename(root, previous);
+      try {
+        // The user may have changed the tree while we staged the new files.
+        if (original && (await changedPluginEntries(previous, original, 'exact')).length)
+          throw new Error('Shard output changed during installation at ' + root);
+        if (create) await rename(fresh, root);
+      } catch (error) {
+        if (original) await rename(previous, root);
+        throw error;
+      }
+      if (original) await rm(previous, { recursive: true });
+    } finally {
+      await rm(fresh, { recursive: true, force: true });
+      // Preserve the backup if restoration failed.
+      await rmdir(stage).catch(() => {});
+    }
+  };
+}

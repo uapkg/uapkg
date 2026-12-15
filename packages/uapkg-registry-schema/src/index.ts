@@ -10,6 +10,8 @@ export {
   createPackageRegistryManifestSchema,
   type PackageRegistryManifest,
   PackageRegistryManifestSchema,
+  type RegistryPackageKind,
+  RegistryPackageKindSchema,
 } from '#registry-schema/schemas/PackageRegistryManifestSchema.ts';
 export { type PackageSource, PackageSourceSchema } from '#registry-schema/schemas/PackageSourceSchema.ts';
 export { type RegistryAsset, RegistryAssetSchema } from '#registry-schema/schemas/RegistryAssetSchema.ts';

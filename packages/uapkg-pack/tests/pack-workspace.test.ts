@@ -1,0 +1,199 @@
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { extract } from 'tar';
+import { afterEach, expect, it } from 'vite-plus/test';
+import { pack } from '../src/index.ts';
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+const external = { git: 'https://example.com/mesh.git', subdirectory: 'Mesh', commit: 'a'.repeat(40) };
+const registry = { version: '^1.4.0', registry: 'studio' };
+const catalog = { mesh: external, '@game/recipes': 'workspace:~', test: registry };
+const defaults = { kind: 'plugin', name: 'inventory', version: '1.1.0' };
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), 'uapkg-member-pack-'));
+  roots.push(root);
+  function write(path: string, value: unknown) {
+    const file = join(root, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
+  }
+  write('uapkg.json', {
+    kind: 'project',
+    name: 'game',
+    version: '1.0.0',
+    workspaces: ['Plugins/*', 'Shards/*', 'Source/*'],
+    catalog,
+    catalogs: { legacy: { counter: '^1' } },
+  });
+  write('Plugins/Recipes/uapkg.json', { ...defaults, name: '@game/recipes', version: '2.2.0' });
+  write('Plugins/Recipes/Recipes.uplugin', {});
+  write('Plugins/Inventory/Inventory.uplugin', {});
+  write('Plugins/Inventory/Source/Inventory.cpp', '// Inventory');
+  write('Shards/Common/uapkg.json', {
+    kind: 'shard',
+    name: 'common',
+    version: '3.1.0',
+    shards: { counter: 'catalog:legacy' },
+  });
+  write('Shards/Common/include/shard.h', 'namespace UAPKG_SHARD_NAMESPACE {}');
+  const cwd = join(root, 'Plugins/Inventory');
+  const outFile = join(root, 'package.tgz');
+  const unpack = async () => {
+    const dir = join(root, 'out');
+    mkdirSync(dir, { recursive: true });
+    await extract({ file: outFile, cwd: dir, strip: 1 });
+    return JSON.parse(readFileSync(join(dir, 'uapkg.json'), 'utf8'));
+  };
+  return { root, cwd, outFile, write, unpack };
+}
+
+it('packs a deterministic portable manifest without rewriting any source declarations', async () => {
+  const { cwd, outFile, write, unpack } = fixture();
+  const source = {
+    ...defaults,
+    description: 'Ember 🔥',
+    dependencies: { '@game/recipes': 'catalog:', mesh: 'catalog:', ordinary: { version: '^1', extra: 'keep' } },
+    devDependencies: { test: 'catalog:' },
+    peerDependencies: { '@game/recipes': 'workspace:^2.1.0' },
+    shards: { common: 'workspace:*', counter: 'catalog:legacy' },
+  };
+  write('Plugins/Inventory/uapkg.json', source);
+  const preview = await pack({ cwd, dryRun: true, outFile });
+  expect(preview).toMatchObject({ ok: true, diagnostics: [{ code: 'WORKSPACE_ROOT_SOURCE' }] });
+  expect(existsSync(outFile)).toBe(false);
+  const result = await pack({ cwd: join(cwd, 'Source'), outFile });
+  expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+  const first = readFileSync(outFile);
+  expect(await unpack()).toEqual({
+    ...source,
+    dependencies: { ...source.dependencies, '@game/recipes': '~2.2.0', mesh: external },
+    devDependencies: { test: registry },
+    peerDependencies: { '@game/recipes': '^2.1.0' },
+    shards: { common: '3.1.0', counter: '^1' },
+  });
+  expect(readFileSync(outFile + '.integrity', 'utf8')).toBe(
+    'size-' + first.length + '\nsha256-' + createHash('sha256').update(first).digest('hex') + '\n',
+  );
+  expect((await pack({ cwd, outFile })).ok).toBe(true);
+  expect(readFileSync(outFile).equals(first)).toBe(true);
+  expect(readFileSync(join(cwd, 'uapkg.json'), 'utf8')).toBe(JSON.stringify(source));
+});
+
+it('rewrites named catalog declarations inside a workspace shard', async () => {
+  const { root, outFile, unpack } = fixture();
+  const result = await pack({ cwd: join(root, 'Shards/Common'), outFile });
+  expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+  expect((await unpack()).shards).toEqual({ counter: '^1' });
+});
+
+it('keeps nested workspace packages out of the parent archive', async () => {
+  const { root, cwd, outFile, write, unpack } = fixture();
+  write('uapkg.json', { kind: 'project', name: 'game', version: '1.0.0', workspaces: ['Plugins/**'] });
+  write('Plugins/Inventory/uapkg.json', { ...defaults, shards: { common: 'workspace:~' } });
+  write('Plugins/Inventory/Common/uapkg.json', { kind: 'shard', name: 'common', version: '1.2.3' });
+  write('Plugins/Inventory/Common/include/shard.h', 'namespace UAPKG_SHARD_NAMESPACE {}');
+  const result = await pack({ cwd, outFile });
+  expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+  expect((await unpack()).shards).toEqual({ common: '~1.2.3' });
+  expect(existsSync(join(root, 'out/Common'))).toBe(false);
+});
+
+it('protects member and project manifests from archive and linked sidecar writes', async () => {
+  const { root, cwd, outFile, write } = fixture();
+  write('Plugins/Inventory/uapkg.json', { ...defaults, dependencies: { mesh: 'catalog:' } });
+  const unsafe = { ok: false, diagnostics: [{ code: 'WORKSPACE_ROOT_SOURCE' }, { code: 'PACK_UNSAFE_OUTPUT' }] };
+  for (const folder of [cwd, root, join(root, 'Plugins/Recipes')]) {
+    const manifest = join(folder, 'uapkg.json');
+    const before = readFileSync(manifest, 'utf8');
+    expect(await pack({ cwd, outFile: manifest })).toMatchObject(unsafe);
+    expect(readFileSync(manifest, 'utf8')).toBe(before);
+  }
+  const manifest = join(cwd, 'uapkg.json');
+  const before = readFileSync(manifest, 'utf8');
+  linkSync(manifest, outFile + '.integrity');
+  expect(await pack({ cwd, outFile })).toMatchObject(unsafe);
+  expect(readFileSync(manifest, 'utf8')).toBe(before);
+  expect(existsSync(outFile)).toBe(false);
+});
+
+it('pins prepack Node in the project, runs in the member and expands the post-hook manifest', async () => {
+  const { cwd, root, outFile, write, unpack } = fixture();
+  write('Plugins/Inventory/uapkg.json', {
+    ...defaults,
+    lifecycle: { runtime: { node: '22' }, scripts: { prepack: 'prepare.mjs' } },
+    dependencies: { mesh: 'catalog:' },
+  });
+  write(
+    'Plugins/Inventory/prepare.mjs',
+    `import fs from 'node:fs';
+    import {join} from 'node:path';
+    export default context => {
+      fs.writeFileSync(join(context.workspaceRoot, 'observed.json'), JSON.stringify({...context, cwd:process.cwd()}));
+      const manifest = JSON.parse(fs.readFileSync('uapkg.json','utf8'));
+      manifest.shards = {common: 'workspace:^'};
+      fs.writeFileSync('uapkg.json', JSON.stringify(manifest));
+    };`,
+  );
+  const calls: string[][] = [];
+  const resolveNode = async (selector: string, workspaceRoot: string) => {
+    calls.push([selector, workspaceRoot]);
+    return process.execPath;
+  };
+  expect((await pack({ cwd, outFile, resolveNode, dryRun: true })).ok).toBe(true);
+  expect(calls).toEqual([]);
+  const result = await pack({ cwd, outFile, resolveNode });
+  expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+  expect(calls).toEqual([['22', realpathSync(root)]]);
+  const observed = JSON.parse(readFileSync(join(root, 'observed.json'), 'utf8'));
+  expect(observed.workspaceRoot).toBe(realpathSync(root));
+  for (const key of ['packageRoot', 'workDir', 'cwd']) expect(realpathSync(observed[key])).toBe(realpathSync(cwd));
+  expect(existsSync(join(cwd, 'uapkg.lock'))).toBe(false);
+  expect(await unpack()).toMatchObject({ dependencies: { mesh: external }, shards: { common: '^3.1.0' } });
+  expect(JSON.parse(readFileSync(join(cwd, 'uapkg.json'), 'utf8')).shards).toEqual({ common: 'workspace:^' });
+});
+
+it('checks workspaces before and after prepack, with no hook in dry runs', async () => {
+  const { cwd, outFile, write } = fixture();
+  const hook = { lifecycle: { scripts: { prepack: 'prepare.mjs' } } };
+  const invalid = { ...defaults, ...hook, dependencies: { mesh: 'catalog:missing' } };
+  write(
+    'Plugins/Inventory/prepare.mjs',
+    `import fs from 'node:fs';
+    export default () => {
+      fs.writeFileSync("ran", "yes");
+      fs.writeFileSync("uapkg.json",JSON.stringify(${JSON.stringify(invalid)}));
+    };`,
+  );
+  write('Plugins/Inventory/uapkg.json', invalid);
+  expect(await pack({ cwd, outFile })).toMatchObject({ ok: false, diagnostics: [{ code: 'MANIFEST_INVALID' }] });
+  write('Plugins/Inventory/uapkg.json', { ...defaults, ...hook, dependencies: { mesh: 'catalog:' } });
+  expect((await pack({ cwd, outFile, dryRun: true })).ok).toBe(true);
+  expect(existsSync(join(cwd, 'ran'))).toBe(false);
+  expect(await pack({ cwd, outFile })).toMatchObject({ ok: false, diagnostics: [{ code: 'MANIFEST_INVALID' }] });
+  expect(existsSync(join(cwd, 'ran'))).toBe(true);
+  expect(existsSync(outFile)).toBe(false);
+});
+
+it('rejects local sources and incompatible or unresolved workspace selectors without fallback', async () => {
+  const { cwd, outFile, write } = fixture();
+  for (const dependency of ['workspace:^1', 'catalog:unknown', 'local:../Recipes']) {
+    write('Plugins/Inventory/uapkg.json', { ...defaults, dependencies: { '@game/recipes': dependency } });
+    expect(await pack({ cwd, outFile })).toMatchObject({ ok: false, diagnostics: [{ code: 'MANIFEST_INVALID' }] });
+    expect(existsSync(outFile)).toBe(false);
+  }
+});

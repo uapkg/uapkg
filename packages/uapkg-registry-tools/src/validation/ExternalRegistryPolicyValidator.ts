@@ -11,7 +11,7 @@ import type {
   ResolvedRegistryToolsPolicy,
 } from '#registry-tools/contracts/RegistryToolsTypes.ts';
 
-type Bucket = 'dependencies' | 'devDependencies' | 'peerDependencies';
+type Bucket = 'dependencies' | 'devDependencies' | 'peerDependencies' | 'shards';
 
 /**
  * Enforces the external-registry policy on every dependency record of every
@@ -35,6 +35,7 @@ export class ExternalRegistryPolicyValidator {
       this.checkBucket(bag, manifest.name, version, 'dependencies', entry.dependencies);
       this.checkBucket(bag, manifest.name, version, 'devDependencies', entry.devDependencies);
       this.checkBucket(bag, manifest.name, version, 'peerDependencies', entry.peerDependencies);
+      this.checkBucket(bag, manifest.name, version, 'shards', entry.shards);
     }
 
     return bag.toResult({ diagnostics: bag.all() } satisfies ExternalRegistryPolicyReport);

@@ -1,3 +1,4 @@
+import { readSelectedManifest } from '#cli/app/WorkspaceSelection.ts';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 import { createDependencyNotFoundDiagnostic } from '@uapkg/diagnostics';
 import { DependencyMutator } from '@uapkg/package-manifest';
@@ -6,6 +7,7 @@ import { InstallCommand } from '#cli/commands/InstallCommand.ts';
 import { releaseAgeOverrideCommand, type PatchPolicyOptions } from '#cli/commands/PackageOperation.ts';
 
 export interface RemoveCommandOptions extends PatchPolicyOptions {
+  readonly shard?: boolean;
   readonly ignoreScripts?: boolean;
   readonly packageName: string;
   readonly outputFormat: 'text' | 'json';
@@ -28,7 +30,7 @@ export class RemoveCommand implements Command {
 
   public async execute(): Promise<number> {
     const nowMs = Date.now();
-    const result = await this.root.packageManifest.readManifest();
+    const result = await readSelectedManifest(this.root);
 
     if (!result.ok) {
       if (this.options.outputFormat === 'json') {
@@ -39,7 +41,7 @@ export class RemoveCommand implements Command {
       return 1;
     }
 
-    const staged = new DependencyMutator().removeDependency(result.value, this.options.packageName);
+    const staged = new DependencyMutator().removeDependency(result.value, this.options.packageName, this.options.shard);
     const diagnostics = [
       ...result.diagnostics,
       ...(!staged.removed ? [createDependencyNotFoundDiagnostic(this.options.packageName)] : []),

@@ -21,6 +21,14 @@ const versionRecord = {
 };
 
 describe('RegistryVersionSchema', () => {
+  it('rejects dependency declarations that need a workspace on the consumer machine', () => {
+    for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'shards']) {
+      for (const source of ['workspace:*', 'catalog:', 'catalog:legacy', { version: '*', workspace: '*' }]) {
+        expect(RegistryVersionSchema.safeParse({ ...versionRecord, [field]: { mesh: source } }).success).toBe(false);
+      }
+    }
+  });
+
   it.each([undefined, {}, { publishedAt: -1 }, { publishedAt: 1.5 }, { publishedAt: '2026-11-18' }])(
     'requires integer Unix publication seconds on every record (%j)',
     (meta) => {
@@ -52,6 +60,40 @@ describe('RegistryVersionSchema', () => {
 });
 
 describe('PackageRegistryManifestSchema', () => {
+  const record = {
+    name: 'common',
+    packageSource: { type: 'git', url: 'https://github.com/acme/common' },
+    versions: { '1.0.0': versionRecord, '2.0.0': versionRecord },
+  };
+
+  it('defaults missing package kind to plugin and ignores version-level kind hints', () => {
+    const parsed = PackageRegistryManifestSchema.parse({
+      ...record,
+      versions: { '1.0.0': { ...versionRecord, kind: 'shard' } },
+    });
+    expect(parsed.kind).toBe('plugin');
+    expect(Object.values(parsed.versions)[0]).not.toHaveProperty('kind');
+  });
+
+  it.each(['plugin', 'shard'])('reads a package-wide %s kind in both registry types', (kind) => {
+    for (const type of ['public', 'private'] as const) {
+      const parsed = createPackageRegistryManifestSchema(type).parse({ ...record, kind });
+      expect(parsed.kind).toBe(kind);
+      expect(Object.keys(parsed.versions)).toHaveLength(2);
+    }
+  });
+
+  it.each(['project', '', null, 42])('rejects invalid package kind %j', (kind) => {
+    expect(PackageRegistryManifestSchema.safeParse({ ...record, kind }).success).toBe(false);
+  });
+
+  it.each(['dependencies', 'devDependencies', 'peerDependencies'])('checks %s on every shard version', (bucket) => {
+    const versions = { ...record.versions, '2.0.0': { ...versionRecord, [bucket]: { mesh: '^1' } } };
+    const result = PackageRegistryManifestSchema.safeParse({ ...record, kind: 'shard', versions });
+    expect(result.error?.issues[0]?.path).toEqual(['versions', '2.0.0', bucket]);
+    expect(PackageRegistryManifestSchema.safeParse({ ...record, versions }).success).toBe(true);
+  });
+
   it('accepts scoped package names', () => {
     const parsed = PackageRegistryManifestSchema.safeParse({
       name: '@acme/tool',

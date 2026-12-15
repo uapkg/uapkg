@@ -21,8 +21,8 @@ import { ManifestInstallWriter, patchTreePath, readProjectPatch } from '@uapkg/p
 import { defaultPluginInstallPath, type ProjectManifest } from '@uapkg/package-manifest-schema';
 import type { VerifiedRelease } from '#installer/contracts/InstallerTypes.ts';
 import {
+  activeOverride,
   checkoutDescriptor,
-  containsPath,
   entryIdentity,
   identifyCheckout,
   lockedPlugin,
@@ -46,10 +46,12 @@ import {
   isPatchBinary,
 } from '#installer/patch/CapturePluginPatch.ts';
 import { installedReceiptPath, VerifiedReleaseStore } from '#installer/core/VerifiedReleaseStore.ts';
-import { workspaceInstallEntry, workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
+import { containsPath, workspaceInstallEntry, workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
+import { protectLocalSources, protectRecordedSources } from '#installer/core/LocalSources.ts';
 
 type OperationTarget = Omit<LocalPluginTarget, 'lockfile'> & {
   lockfile?: LocalPluginTarget['lockfile'];
+  selector?: string;
   dryRun?: boolean;
 };
 
@@ -203,12 +205,19 @@ function displayCommand(command: string) {
   return quote + command + quote;
 }
 
+function retrySelector(target: OperationTarget) {
+  // A link-only selector can disappear from the new lockfile during unlink.
+  const selector = target.selector ?? target.lockfile?.packages[target.name as PackageName]?.override ?? target.name;
+  return /[\s<>|*^]/.test(selector) ? JSON.stringify(selector) : selector;
+}
+
 function commandFor(target: OperationTarget, operation: Transition['operation'], local: string, force = false) {
-  const recorded = target.manifest?.kind === 'project' ? target.manifest.overrides?.[target.name]?.local : undefined;
+  const entry = target.lockfile?.packages[target.name as PackageName];
+  const recorded = activeOverride(target.manifest, target.name, entry)?.link;
   const source =
     operation === 'link' && recorded !== local ? ' ' + (formatCliPathArgument(local) ?? '<plugin-folder>') : '';
   return displayCommand(
-    `uapkg ${operation === 'detach' ? 'unlink' : operation} ${target.name}${source}${force ? ' --force' : ''}${target.dryRun ? ' --dry-run' : ''}`,
+    `uapkg ${operation === 'detach' ? 'unlink' : operation} ${retrySelector(target)}${source}${force ? ' --force' : ''}${target.dryRun ? ' --dry-run' : ''}`,
   );
 }
 
@@ -242,8 +251,8 @@ function occupiedDestination(
 
 function relinkCommand(name: string, local: string, source: string) {
   return /^[\w./-]+$/.test(local) && !local.startsWith('-')
-    ? `Run "uapkg link ${name} ${local}" from the project folder.`
-    : `Run "uapkg link ${name} <plugin-folder>" from the project folder using "${source}" for <plugin-folder>.`;
+    ? `Run ${displayCommand(`uapkg link ${name} ${local}`)} from the project folder.`
+    : `Run ${displayCommand(`uapkg link ${name} <plugin-folder>`)} from the project folder using "${source}" for <plugin-folder>.`;
 }
 
 async function verifyLink(target: OperationTarget, path: string, receipt: LinkReceipt, allowMissing = false) {
@@ -256,7 +265,7 @@ async function verifyLink(target: OperationTarget, path: string, receipt: LinkRe
   const local = relative(await realpath(target.workspace), receipt.source)
     .split(sep)
     .join('/');
-  const command = relinkCommand(target.name, local, receipt.source);
+  const command = relinkCommand(retrySelector(target), local, receipt.source);
   if (!identity) throw new Error(`The link disappeared from "${path}" while uapkg was creating it.\n${command}`);
   if (pointsTo && !sameCheckout)
     throw new Error(
@@ -466,10 +475,11 @@ export class LocalPluginLinks {
     for (const [other, entry] of Object.entries(target.lockfile.packages)) {
       if (other === target.name) continue;
       const installPath = pluginInstallPath(other, target.lockfile, manifest);
-      const local =
-        manifest.overrides && Object.hasOwn(manifest.overrides, other) ? manifest.overrides[other]?.local : undefined;
+      const local = activeOverride(manifest, other, entry)?.link;
       let taken = entry.git?.descriptor?.toLowerCase() === name;
-      if (local) {
+      if (entry.local) {
+        taken = (await checkoutDescriptor(resolve(target.workspace, entry.local))).toLowerCase() === name;
+      } else if (local) {
         const found = await this.inspect(
           { ...target, name: other, installPath, expectedDescriptor: undefined, force: false },
           local,
@@ -602,7 +612,11 @@ export class LocalPluginLinks {
         needsInclude ||= !defaultPatchSelection(key, managed);
         binary ||= await isPatchBinary(key, kind ? file : undefined);
       }
-      const alreadyLocal = target.manifest?.kind === 'project' && target.manifest.overrides?.[target.name]?.local;
+      const alreadyLocal = activeOverride(
+        target.manifest,
+        target.name,
+        target.lockfile?.packages[target.name as PackageName],
+      )?.link;
       const flags = needsInclude ? selected.map((key) => ' --include ' + key).join('') : '';
       const patchCommand = displayCommand(
         `uapkg patch update ${target.name}${flags}${binary ? ' --include-binary-changes' : ''}`,
@@ -717,6 +731,8 @@ export class LocalPluginLinks {
     commit: () => Promise<void>,
     preview?: PluginSwitchEffect[],
   ) {
+    if (lockedPlugin(target.lockfile, target.name).local)
+      throw new Error(`Cannot unlink local dependency ${target.name}. Change its local: path instead.`);
     return this.runSwitch(target, 'unlink', local ?? '', preview, async (dir, recovered) => {
       const save = () => withLock(dirname(dir), commit);
       const saved = await readOptional(join(dir, 'link.json'));
@@ -853,6 +869,11 @@ export class LocalPluginLinks {
     const previous = join(work, 'previous');
     const linkReceipt = await readOptional(join(dir, 'link.json'));
     const receipt = linkReceipt ? (JSON.parse(linkReceipt) as LinkReceipt) : undefined;
+    const { check } = target.lockfile
+      ? await protectLocalSources(target.workspace, target.manifest, target.lockfile)
+      : await protectRecordedSources(target.workspace);
+    check(target.installPath);
+    if (receipt) check(receipt.installPath);
     const origin = receipt ? await previousLinkPath(target, destination, receipt) : destination;
     const owned =
       operation === 'detach' &&
@@ -975,6 +996,11 @@ export class LocalPluginLinks {
     const data = await readOptional(join(work, 'journal.json'));
     if (data) {
       const journal = JSON.parse(data) as Transition;
+      const { check } = target.lockfile
+        ? await protectLocalSources(target.workspace, target.manifest, target.lockfile)
+        : await protectRecordedSources(target.workspace);
+      check(journal.installPath);
+      if (journal.previousInstallPath) check(journal.previousInstallPath);
       const recorded = await recoveryEdits(target, journal, operation, local);
       const filesCommitted =
         !journal.preserved?.invalidEdits &&

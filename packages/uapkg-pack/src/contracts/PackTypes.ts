@@ -18,6 +18,7 @@ export interface PackResult {
 }
 
 export interface PackManifest {
+  kind?: 'plugin' | 'shard';
   name: string;
   version: string;
   integration?: { entry?: string };
@@ -25,6 +26,7 @@ export interface PackManifest {
   dependencies?: Record<string, unknown>;
   devDependencies?: Record<string, unknown>;
   peerDependencies?: Record<string, unknown>;
+  shards?: Record<string, unknown>;
 }
 
 export interface CollectedFile {

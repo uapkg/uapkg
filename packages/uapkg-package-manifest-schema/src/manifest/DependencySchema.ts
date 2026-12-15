@@ -13,7 +13,24 @@ import {
 import { z } from 'zod';
 
 export const LOCAL_CHECKOUT_SCOPE_ERROR =
-  "Remove local from this dependency and keep its version or Git source. To use a plugin folder, set overrides.<package>.local in the project's uapkg.json.";
+  'Distributed packages cannot use local dependencies or links. Use a registry version or a Git source.';
+
+export const checkoutPathError =
+  'Use the path from uapkg.json to the package folder, such as "../Mesh". Use forward slashes.';
+export const CheckoutPathSchema = z
+  .string()
+  .regex(/\S/, checkoutPathError)
+  .refine((path) => !path.startsWith('/') && !/[\\:\p{Cc}]/u.test(path), checkoutPathError);
+
+const localSourceError = 'Use "local:../Mesh" or { "local": "../Mesh" } without a version, registry or Git source.';
+export const LocalDependencySchema = z.union([
+  z
+    .string()
+    .startsWith('local:')
+    .refine((spec) => CheckoutPathSchema.safeParse(spec.slice('local:'.length)).success)
+    .transform((spec) => spec as `local:${string}`),
+  z.strictObject({ local: CheckoutPathSchema, path: InstallPathSchema.optional() }),
+]);
 
 /** Default destination relative to the manifest root, including any package scope. */
 export function defaultPluginInstallPath(name: string): InstallPath {
@@ -38,7 +55,10 @@ export const DependencyLongSchema = z
     version: VersionRangeSchema,
     registry: RegistryNameSchema.optional(),
     path: InstallPathSchema.optional(),
-    local: z.never({ error: LOCAL_CHECKOUT_SCOPE_ERROR }).optional(),
+    local: z.never({ error: localSourceError }).optional(),
+    link: z.never({ error: 'Use link only in project overrides.' }).optional(),
+    catalog: z.never({ error: 'Use the "catalog:" protocol as a string.' }).optional(),
+    workspace: z.never({ error: 'Use the "workspace:" protocol as a string.' }).optional(),
   })
   .refine((value) => !Object.hasOwn(value, 'git'), 'Git declarations cannot be combined with registry version fields.');
 
@@ -56,10 +76,72 @@ export const GitDependencySchema = z
   .strict()
   .refine((value) => !(value.branch && value.commit), 'Specify a branch or commit, not both.');
 
-export const DependencyDeclarationSchema = z.union([DependencyShortSchema, GitDependencySchema, DependencyLongSchema], {
-  error: ({ input }) =>
-    input && typeof input === 'object' && Object.hasOwn(input, 'local') ? LOCAL_CHECKOUT_SCOPE_ERROR : undefined,
-});
+const portable = [DependencyShortSchema, GitDependencySchema, DependencyLongSchema] as const;
+
+export const WorkspaceDependencySchema = z
+  .string()
+  .startsWith('workspace:')
+  .refine((value) => {
+    const range = value.slice('workspace:'.length);
+    return (
+      range === '^' ||
+      range === '~' ||
+      (range.trim() === range && !/[\r\n]/.test(range) && VersionRangeSchema.safeParse(range).success)
+    );
+  }, 'Use workspace:* or a workspace version range.')
+  .transform((value) => value as `workspace:${string}`);
+
+export const CatalogNameSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/, 'Invalid catalog name.');
+export const CatalogDependencySchema = z
+  .string()
+  .startsWith('catalog:')
+  .refine(
+    (value) => value === 'catalog:' || CatalogNameSchema.safeParse(value.slice('catalog:'.length)).success,
+    'Use catalog: or a named catalog such as catalog:legacy.',
+  )
+  .transform((value) => value as `catalog:${string}`);
+
+// Keep source declarations intact for manifest serialization and expand only when referenced.
+export const CatalogEntrySchema = z
+  .union([...portable, WorkspaceDependencySchema])
+  .refine(
+    (entry) => typeof entry === 'string' || !entry.path,
+    'Set install paths on the project, outside the catalog.',
+  );
+
+function isSource(input: unknown, key: string): boolean {
+  return typeof input === 'string'
+    ? input.startsWith(`${key}:`)
+    : !!input && typeof input === 'object' && Object.hasOwn(input, key);
+}
+
+export const PinnedSourceSchema = z.union(portable);
+
+/** Archives and remote Git checkouts cannot name files on the consumer's machine. */
+export const PublishedDependencyDeclarationSchema = z
+  .unknown()
+  .refine((input) => !isSource(input, 'local') && !isSource(input, 'link'), LOCAL_CHECKOUT_SCOPE_ERROR)
+  .refine(
+    (input) => !isSource(input, 'catalog') && !isSource(input, 'workspace'),
+    'Distributed packages cannot reference a workspace or catalog. Run "uapkg pack" in the source workspace.',
+  )
+  .pipe(PinnedSourceSchema);
+
+export const DependencyDeclarationSchema = z.union(
+  [...portable, LocalDependencySchema, WorkspaceDependencySchema, CatalogDependencySchema],
+  {
+    error: ({ input }) =>
+      isSource(input, 'local')
+        ? localSourceError
+        : isSource(input, 'link')
+          ? 'Use link only in project overrides.'
+          : isSource(input, 'workspace')
+            ? 'Use workspace:* or a workspace version range.'
+            : isSource(input, 'catalog')
+              ? 'Use catalog: or a named catalog such as catalog:legacy.'
+              : undefined,
+  },
+);
 
 export type DependencyDeclaration = z.infer<typeof DependencyDeclarationSchema>;
 
@@ -68,6 +150,11 @@ export interface Dependency {
   /** Absent means inherited/default; only explicit non-default aliases persist. */
   readonly registry?: RegistryName;
   readonly path?: z.infer<typeof InstallPathSchema>;
+  /** A manifest-relative, developer-owned source, never a managed install destination. */
+  readonly local?: string;
+  /** Explicit workspace selectors. An empty catalog name selects the default catalog. */
+  readonly workspace?: string;
+  readonly catalog?: string;
   readonly git?: z.infer<typeof GitUrlSchema>;
   readonly branch?: string;
   readonly commit?: string;
@@ -82,9 +169,25 @@ export const DependencySchema = DependencyDeclarationSchema.transform((input) =>
  */
 export function normalizeDependencyDeclaration(input: DependencyDeclaration | Dependency): Dependency {
   if (typeof input === 'string') {
+    if (input.startsWith('workspace:'))
+      return { version: VersionRangeSchema.parse('*'), workspace: input.slice('workspace:'.length) };
+    if (input.startsWith('catalog:'))
+      return { version: VersionRangeSchema.parse('*'), catalog: input.slice('catalog:'.length) };
+    if (input.startsWith('local:'))
+      return { version: VersionRangeSchema.parse('*'), local: input.slice('local:'.length) };
     return {
-      version: input,
+      version: input as Dependency['version'],
     };
+  }
+
+  if (
+    ('catalog' in input && typeof input.catalog === 'string') ||
+    ('workspace' in input && typeof input.workspace === 'string')
+  )
+    return input as Dependency;
+
+  if ('local' in input && typeof input.local === 'string') {
+    return { version: VersionRangeSchema.parse('*'), local: input.local, ...(input.path ? { path: input.path } : {}) };
   }
 
   if ('git' in input && input.git !== undefined) {
@@ -104,7 +207,7 @@ export function normalizeDependencyDeclaration(input: DependencyDeclaration | De
   return {
     version: registryInput.version,
     ...(registry !== undefined ? { registry } : {}),
-    ...(input.path !== undefined ? { path: input.path } : {}),
+    ...(registryInput.path !== undefined ? { path: registryInput.path } : {}),
   };
 }
 
@@ -114,6 +217,12 @@ export function normalizeDependencyDeclaration(input: DependencyDeclaration | De
  */
 export function toDependencyDeclaration(input: Dependency): DependencyDeclaration {
   const normalized = normalizeDependencyDeclaration(input);
+
+  if (normalized.catalog !== undefined) return `catalog:${normalized.catalog}`;
+  if (normalized.workspace !== undefined) return `workspace:${normalized.workspace}`;
+
+  if (normalized.local !== undefined)
+    return normalized.path ? { local: normalized.local, path: normalized.path } : `local:${normalized.local}`;
 
   if (normalized.git !== undefined) {
     return {

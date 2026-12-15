@@ -4,6 +4,9 @@ import { PackageSourceSchema } from '#registry-schema/schemas/PackageSourceSchem
 import type { RegistryType } from '#registry-schema/schemas/RegistryMetaSchema.ts';
 import { RegistryVersionSchema } from '#registry-schema/schemas/RegistryVersionSchema.ts';
 
+export const RegistryPackageKindSchema = z.enum(['plugin', 'shard']);
+export type RegistryPackageKind = z.infer<typeof RegistryPackageKindSchema>;
+
 /**
  * The top-level package registry manifest — one per package in the registry repo.
  *
@@ -12,11 +15,28 @@ import { RegistryVersionSchema } from '#registry-schema/schemas/RegistryVersionS
  * Unknown optional members are tolerated rather than rejected so newer
  * records do not break older clients.
  */
-export const PackageRegistryManifestSchema = z.object({
-  name: PackageNameSchema,
-  packageSource: PackageSourceSchema,
-  versions: z.record(PackageVersionSchema, RegistryVersionSchema),
-});
+export const PackageRegistryManifestSchema = z
+  .object({
+    name: PackageNameSchema,
+    // Existing records describe plugins. All versions share the package's kind.
+    kind: RegistryPackageKindSchema.default('plugin'),
+    packageSource: PackageSourceSchema,
+    versions: z.record(PackageVersionSchema, RegistryVersionSchema),
+  })
+  .superRefine((manifest, context) => {
+    if (manifest.kind !== 'shard') return;
+    for (const [version, entry] of Object.entries(manifest.versions)) {
+      for (const bucket of ['dependencies', 'devDependencies', 'peerDependencies'] as const) {
+        if (Object.keys(entry[bucket] ?? {}).length) {
+          context.addIssue({
+            code: 'custom',
+            path: ['versions', version, bucket],
+            message: 'A shard can depend only on other shards.',
+          });
+        }
+      }
+    }
+  });
 
 /**
  * Add the trusted registry-type policy to the structural package schema.
@@ -37,4 +57,7 @@ export function createPackageRegistryManifestSchema(registryType: RegistryType) 
   });
 }
 
-export type PackageRegistryManifest = z.infer<typeof PackageRegistryManifestSchema>;
+/** Writers can omit kind for plugin records. Readers normalize it when parsing. */
+export type PackageRegistryManifest = Omit<z.infer<typeof PackageRegistryManifestSchema>, 'kind'> & {
+  kind?: RegistryPackageKind;
+};

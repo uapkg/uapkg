@@ -35,7 +35,22 @@ export class RunCommand implements Command {
         `--json is only supported when listing or previewing scripts. Use ${run} --dry-run --json to preview, or ${run} -- --json to pass --json to the script.`,
       );
     }
-    const initCwd = resolve(this.root.cwd);
+    const initCwd = resolve(this.root.initCwd ?? this.root.cwd);
+    const selection = this.root.selection;
+    const diagnostics = selection?.context.diagnostics ?? [];
+    if (!json) this.root.diagnostics.reportAll(diagnostics);
+    const rows: unknown[] = [];
+    if (selection?.all) {
+      for (const member of selection.context.members) {
+        if (!json && name === undefined) process.stdout.write(member.original.name + '\n');
+        const status = await this.runOne(member.directory, initCwd, (data) =>
+          rows.push({ workspace: member.original.name, ...data }),
+        );
+        if (status) return status;
+      }
+      if (json) this.root.json.emitSuccess('run', { workspaces: rows }, diagnostics);
+      return 0;
+    }
     let cwd: string;
     if (project) {
       try {
@@ -44,16 +59,22 @@ export class RunCommand implements Command {
         return this.fail('PROJECT_MANIFEST_REQUIRED', error instanceof Error ? error.message : String(error));
       }
     } else {
-      cwd = this.root.config.manifestRoot;
+      cwd = selection?.member?.directory ?? this.root.config.manifestRoot;
     }
 
+    return this.runOne(cwd, initCwd, (data) => this.root.json.emitSuccess('run', data, diagnostics));
+  }
+
+  private async runOne(cwd: string, initCwd: string, record: (data: object) => void): Promise<number> {
+    const { name, args, ifPresent, project, dryRun, outputFormat } = this.options;
+    const json = outputFormat === 'json';
     const result = await new ManifestReader().read(cwd);
     if (!result.ok) return this.reportFailure(result.diagnostics);
     const manifest = result.value;
     const scripts = manifest.scripts ?? {};
     const paths = { cwd, initCwd, manifest: join(cwd, 'uapkg.json') };
     if (name === undefined) {
-      if (json) this.root.json.emitSuccess('run', { ...paths, scripts });
+      if (json) record({ ...paths, scripts });
       else {
         const entries = Object.entries(scripts);
         if (!entries.length) process.stdout.write(`No scripts defined in "${paths.manifest}".\n`);
@@ -64,7 +85,7 @@ export class RunCommand implements Command {
 
     if (!Object.hasOwn(scripts, name)) {
       if (ifPresent) {
-        if (json) this.root.json.emitSuccess('run', { ...paths, name, dryRun, skipped: true });
+        if (json) record({ ...paths, name, dryRun, skipped: true });
         return 0;
       }
       const list = project ? 'uapkg run --project' : 'uapkg run';
@@ -82,7 +103,7 @@ export class RunCommand implements Command {
     }
     const invocation = { command: scripts[name]!, cwd, initCwd, shell, args };
     if (dryRun) {
-      if (json) this.root.json.emitSuccess('run', { ...invocation, manifest: paths.manifest, name, dryRun });
+      if (json) record({ ...invocation, manifest: paths.manifest, name, dryRun });
       else {
         process.stdout.write(
           [
@@ -100,7 +121,8 @@ export class RunCommand implements Command {
 
     // Leave stdout entirely to the script so callers can pipe its results.
     const verbose = config.get('term.verbose') === true;
-    if (verbose || config.get('term.quiet') !== true) process.stderr.write(`Running script "${name}"\n`);
+    if (verbose || config.get('term.quiet') !== true)
+      process.stderr.write(`Running script "${name}"${this.root.selection?.all ? ' in ' + manifest.name : ''}\n`);
     if (verbose) process.stderr.write(`Using shell "${shell}" in "${cwd}"\n`);
     try {
       return await runScript({
@@ -126,7 +148,8 @@ export class RunCommand implements Command {
   }
 
   private reportFailure(diagnostics: readonly Diagnostic[]): number {
-    if (this.options.outputFormat === 'json') this.root.json.emitError('run', diagnostics);
+    if (this.options.outputFormat === 'json')
+      this.root.json.emitError('run', [...(this.root.selection?.context.diagnostics ?? []), ...diagnostics]);
     else this.root.diagnostics.reportAll(diagnostics);
     return 1;
   }

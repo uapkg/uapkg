@@ -106,6 +106,7 @@ export async function isPatchBinary(path: string, diskFile?: string): Promise<bo
 }
 
 interface SelectedPaths {
+  readonly shard?: boolean;
   readonly include?: ReadonlySet<string>;
   readonly exclude?: ReadonlySet<string>;
   readonly binary?: boolean;
@@ -123,10 +124,20 @@ function decide(
   const explicit = selection.include?.has(path);
   if (selection.include && !explicit) return [false, 'outside selected paths'];
   if (!explicit && isNewGeneratedFile(path, upstream || saved)) return [false, 'generated or editor output'];
-  if (!explicit && !upstream && !saved && !NORMAL.test(path))
+  const normal = selection.shard ? /^(?:include|src)\// : NORMAL;
+  if (!explicit && !upstream && !saved && !normal.test(path))
     return [false, 'use --include to add this file to the patch', 'path'];
   if (binary && !selection.binary) return [false, 'use --include-binary-changes to save this change', 'binary'];
-  return [true, explicit ? 'included by path' : upstream || saved ? 'managed file' : 'new plugin file'];
+  return [
+    true,
+    explicit
+      ? 'included by path'
+      : upstream || saved
+        ? 'managed file'
+        : selection.shard
+          ? 'new shard file'
+          : 'new plugin file',
+  ];
 }
 
 /** Whether a file would be selected without a path filter. Binary consent is checked separately. */
@@ -181,6 +192,7 @@ export async function capturePluginPatch(
   previousText: string | undefined,
   selection: PatchSelection = {},
   review?: 'status' | 'diff',
+  kind: 'plugin' | 'shard' = 'plugin',
 ) {
   const saved = previousText === undefined ? undefined : parsePluginPatch(previousText);
   if (saved) assertPatchBase(saved.base, base);
@@ -197,6 +209,7 @@ export async function capturePluginPatch(
   const exclude = resolvePatchFilters('exclude', selection.exclude, paths, directories, base.name);
   const directIncludes = new Set(include.map((filter) => filter.path));
   const selectedPaths: SelectedPaths = {
+    shard: kind === 'shard',
     include: include.length ? new Set(include.flatMap((filter) => [...filter.matches])) : undefined,
     exclude: exclude.length ? new Set(exclude.flatMap((filter) => [...filter.matches])) : undefined,
     binary: selection.binary,

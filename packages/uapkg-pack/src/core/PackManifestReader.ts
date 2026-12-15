@@ -7,60 +7,76 @@ import {
   ok,
   type Result,
 } from '@uapkg/diagnostics';
-import semver from 'semver';
+import { findWorkspace, type WorkspaceContext } from '@uapkg/package-manifest';
 import {
-  IntegrationEntrySchema,
-  LifecycleSchema,
-  LOCAL_CHECKOUT_SCOPE_ERROR,
-  PluginOverridesSchema,
+  expandWorkspaceManifest,
+  PublishedManifestSchema,
+  toDependencyDeclaration,
 } from '@uapkg/package-manifest-schema';
-import { z } from 'zod';
 import type { PackManifest } from '#pack/contracts/PackTypes.ts';
 
-const packDependencies = z.record(
-  z.string(),
-  z
-    .unknown()
-    .refine(
-      (value) => !(value && typeof value === 'object' && Object.hasOwn(value, 'local')),
-      LOCAL_CHECKOUT_SCOPE_ERROR,
-    ),
-);
+interface PackInput {
+  manifest: PackManifest;
+  workspace?: WorkspaceContext;
+  contents: Buffer;
+}
 
-const packManifestSchema = z.object({
-  ...PluginOverridesSchema.shape,
-  integration: IntegrationEntrySchema.optional(),
-  lifecycle: LifecycleSchema.optional(),
-  dependencies: packDependencies.optional(),
-  devDependencies: packDependencies.optional(),
-  peerDependencies: packDependencies.optional(),
-  name: z.string().min(1),
-  version: z
-    .string()
-    .min(1)
-    .refine((v) => semver.valid(semver.clean(v)) !== null, {
-      message: 'Invalid semver version',
-    }),
-});
+/** Substitute only explicit protocols, preserving author metadata and unrelated declarations. */
+function portableMemberManifest(
+  workspace: WorkspaceContext,
+  directory: string,
+  contents: string,
+  parsed: unknown,
+): string {
+  const member = workspace.members.find((item) => !path.relative(item.directory, directory));
+  if (!member || member.contents !== contents)
+    throw new Error('Workspace manifest changed during packing. Retry the command.');
+  const expanded = expandWorkspaceManifest(member.original, workspace, 'pack');
+  // Discovery already validated these exact bytes. Change the archive's parsed copy only.
+  const output = parsed as PackManifest;
+  let changed = false;
+  for (const bucket of ['dependencies', 'devDependencies', 'peerDependencies', 'shards'] as const) {
+    for (const [name, source] of Object.entries(member.original[bucket] ?? {})) {
+      if (source.workspace === undefined && source.catalog === undefined) continue;
+      output[bucket]![name] = toDependencyDeclaration(expanded[bucket]![name]!);
+      changed = true;
+    }
+  }
+  return changed ? JSON.stringify(output, null, 2) + '\n' : contents;
+}
 
 export class PackManifestReader {
-  read(pluginRoot: string): Result<PackManifest> {
+  async read(pluginRoot: string): Promise<Result<PackInput>> {
     const manifestPath = path.join(pluginRoot, 'uapkg.json');
 
+    let source: string;
     let parsed: unknown;
     try {
-      parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      source = fs.readFileSync(manifestPath, 'utf8');
+      parsed = JSON.parse(source);
     } catch (error) {
       const details = error instanceof Error ? error.message : String(error);
       return fail([createManifestReadErrorDiagnostic(manifestPath, details)]);
     }
 
-    const validated = packManifestSchema.safeParse(parsed);
+    let workspace: WorkspaceContext | undefined;
+    try {
+      const physical = fs.realpathSync(pluginRoot);
+      workspace = await findWorkspace(physical);
+      if (workspace && path.relative(workspace.root, physical)) {
+        source = portableMemberManifest(workspace, physical, source, parsed);
+      }
+    } catch (error) {
+      return fail([
+        createManifestInvalidDiagnostic(manifestPath, [error instanceof Error ? error.message : String(error)]),
+      ]);
+    }
+    const validated = PublishedManifestSchema.safeParse(parsed);
     if (!validated.success) {
       const issues = validated.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
       return fail([createManifestInvalidDiagnostic(manifestPath, issues)]);
     }
 
-    return ok(validated.data);
+    return ok({ manifest: validated.data, workspace, contents: Buffer.from(source) }, workspace?.diagnostics);
   }
 }

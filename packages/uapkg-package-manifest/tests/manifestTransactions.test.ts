@@ -96,6 +96,36 @@ describe('recoverable manifest writes', () => {
     expect(await fs.readdir(transactions)).toEqual([]);
   });
 
+  it('restores a workspace manifest and its root lock together without following a replaced member', async () => {
+    const dir = join(workspace, 'Plugins', 'Inventory');
+    const lock = join(workspace, 'uapkg.lock');
+    const manifest = join(dir, 'uapkg.json');
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(manifest, 'old member');
+    await fs.writeFile(lock, 'old lock');
+    const interruption = interruptBeforeCleanup();
+    const result = await writer.write(workspace, [
+      { name: 'Plugins/Inventory/uapkg.json', expected: 'old member', contents: 'new member' },
+      { name: 'uapkg.lock', expected: 'old lock', contents: 'new lock' },
+    ]);
+    interruption.mockRestore();
+    expect(result.ok).toBe(false);
+    expect(await fs.readFile(manifest, 'utf8')).toBe('new member');
+    expect(await fs.readFile(lock, 'utf8')).toBe('new lock');
+    const external = join(sandbox, 'other');
+    await fs.rename(dir, external);
+    await fs.symlink(external, dir, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(recoverManifestTransactions(workspace)).rejects.toThrow();
+    expect(await fs.readFile(join(external, 'uapkg.json'), 'utf8')).toBe('new member');
+    expect(await fs.readFile(lock, 'utf8')).toBe('new lock');
+    await fs.unlink(dir);
+    await fs.rename(external, dir);
+    await recoverManifestTransactions(workspace);
+    expect(await fs.readFile(manifest, 'utf8')).toBe('old member');
+    expect(await fs.readFile(lock, 'utf8')).toBe('old lock');
+    expect(await fs.readdir(transactions)).toEqual([]);
+  });
+
   it('protects later edits and validates the complete journal before applying a rollback', async () => {
     const file = join(workspace, 'uapkg.json');
     await fs.writeFile(file, 'old');

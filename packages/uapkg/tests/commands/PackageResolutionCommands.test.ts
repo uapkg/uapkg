@@ -51,8 +51,10 @@ function fixture(input: Record<string, unknown> = {}, previousLockfile: Lockfile
   };
   const json = { emit: vi.fn() };
   const diagnostics = { reportAll: vi.fn() };
+  const getPackageManifest = vi.fn(async (name: string) => ok({ name, kind: 'plugin', versions: {} }));
   const root = {
     cwd: '/project',
+    registryCore: { getOrCreateRegistry: vi.fn(() => ok({ getPackageManifest })) },
     packageManifest,
     installer,
     json,
@@ -70,7 +72,7 @@ function fixture(input: Record<string, unknown> = {}, previousLockfile: Lockfile
       outputFormat: 'json',
       ...options,
     }).execute();
-  return { root, original, packageManifest, installer, json, diagnostics, heldBack, add };
+  return { root, original, packageManifest, installer, json, diagnostics, heldBack, add, getPackageManifest };
 }
 
 async function* statusStream(): AsyncGenerator<DownloadStatusSnapshot> {
@@ -115,6 +117,59 @@ describe('package resolution command integration', () => {
     expect(f.packageManifest.addDependency).not.toHaveBeenCalled();
     expect(f.original.dependencies).toBeUndefined();
     expect(f.json.emit).toHaveBeenCalledWith(expect.objectContaining({ command: 'add', status: 'ok' }));
+  });
+
+  it('infers a scoped registry shard inside a shard manifest and saves a caret for a bare add', async () => {
+    const f = fixture({ kind: 'shard' });
+    const name = '@team/common';
+    f.getPackageManifest.mockResolvedValue(ok({ name, kind: 'shard', versions: {} }));
+    expect(await f.add({ spec: name, registry: 'studio' })).toBe(0);
+    expect(f.getPackageManifest).toHaveBeenCalledWith(name, 'studio');
+    const request = f.packageManifest.installWithReport.mock.calls[0][0];
+    expect(request).toMatchObject({
+      newRoots: [name],
+      shardTargets: [name],
+      bareAdd: { name, bucket: 'shards', pin: false },
+      stagedManifest: { shards: { [name]: { version: '*', registry: 'studio' } } },
+    });
+    expect(request.stagedManifest?.dependencies).toBeUndefined();
+  });
+
+  it('uses a declared shard registry without requiring the flag again', async () => {
+    const f = fixture({ shards: { example: { version: '^1', registry: 'studio' } } });
+    f.getPackageManifest.mockResolvedValue(ok({ name: 'example', kind: 'shard', versions: {} }));
+    expect(await f.add({ spec: 'example@^2' })).toBe(0);
+    expect(f.getPackageManifest).toHaveBeenCalledWith('example', 'studio');
+    const request = f.packageManifest.installWithReport.mock.calls[0][0];
+    expect(request.stagedManifest?.shards?.example).toEqual({ version: '^2', registry: 'studio' });
+    expect(request.stagedManifest?.dependencies).toBeUndefined();
+  });
+
+  it('switches a shard override registry only when explicitly requested, retaining the link and path', async () => {
+    const rule = { version: '2.0.0', registry: 'studio', path: 'ThirdParty/Example', link: '../Example' };
+    const f = fixture({ shards: { example: '^1' }, overrides: { example: rule } });
+    f.getPackageManifest.mockResolvedValue(ok({ name: 'example', kind: 'shard', versions: {} }));
+    expect(await f.add({ spec: 'example@1.1.0' })).toBe(0);
+    expect(f.packageManifest.installWithReport.mock.calls[0][0]).toMatchObject({
+      requiredVersions: { example: '1.1.0' },
+      stagedManifest: { overrides: { example: rule } },
+    });
+    expect(await f.add({ spec: 'example@1.1.0', registry: 'other' })).toBe(0);
+    expect(f.packageManifest.installWithReport.mock.calls[1][0].stagedManifest).toMatchObject({
+      overrides: { example: { ...rule, registry: 'other' } },
+    });
+  });
+
+  it('refuses a plugin in a shard manifest before staging any changes', async () => {
+    const f = fixture({ kind: 'shard' });
+    expect(await f.add()).toBe(1);
+    expect(f.packageManifest.installWithReport).not.toHaveBeenCalled();
+    expect(f.json.emit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'error',
+        diagnostics: [expect.objectContaining({ message: expect.stringContaining('only on other shards') })],
+      }),
+    );
   });
 
   it('treats the valid package name constructor as a new package rather than inherited map state', async () => {
@@ -276,6 +331,23 @@ describe('package resolution command integration', () => {
     expect(f.packageManifest.writeManifest).not.toHaveBeenCalled();
     expect(f.packageManifest.addDependency).not.toHaveBeenCalled();
     expect(f.original.dependencies?.example.version).toBe('^1.0.0');
+  });
+
+  it.each(['plugin', 'shard'] as const)('updates a scoped registry %s by name or exact version', async (kind) => {
+    const name = '@scope/legacy';
+    const shard = kind === 'shard';
+    const bucket = shard ? 'shards' : 'dependencies';
+    const target = shard ? 'shardTargets' : 'updateTargets';
+    const f = fixture({ [bucket]: { [name]: { version: '^1', registry: 'studio' } } });
+    const options = { shard, force: false, dryRun: true, outputFormat: 'json' } as const;
+    expect(await new UpdateCommand(f.root, { ...options, specs: [name] }).execute()).toBe(0);
+    expect(f.packageManifest.installWithReport.mock.calls[0][0]).toMatchObject({ [target]: [name] });
+    expect(await new UpdateCommand(f.root, { ...options, specs: [name + '@2.0.0'] }).execute()).toBe(0);
+    expect(f.packageManifest.installWithReport.mock.calls[1][0]).toMatchObject({
+      [target]: [name],
+      requiredVersions: { [name]: '2.0.0' },
+      stagedManifest: { [bucket]: { [name]: { version: '2.0.0', registry: 'studio' } } },
+    });
   });
 
   it('stages targeted ranges without losing path or registry and passes recursive/override intent', async () => {

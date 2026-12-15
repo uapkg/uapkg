@@ -1,5 +1,5 @@
 import type { PackageName, PackageVersion } from '@uapkg/common-schema';
-import type { RegistryVersion } from '@uapkg/registry-schema';
+import type { RegistryPackageKind, RegistryVersion } from '@uapkg/registry-schema';
 import { canonicalJsonStringify, sha256OfCanonicalJson } from '#package-claims/json/CanonicalJson.ts';
 import type { ClaimedDependency, PackageClaims } from '#package-claims/claims/PackageClaims.ts';
 
@@ -11,6 +11,8 @@ import type { ClaimedDependency, PackageClaims } from '#package-claims/claims/Pa
 export const MANDATORY_CLAIM_KEYS = [
   'name',
   'version',
+  'kind',
+  'shards',
   'private',
   'dependencies',
   'devDependencies',
@@ -45,6 +47,8 @@ function buildComparisonView(claims: PackageClaims, sharedOptionalKeys: Readonly
   const view: ComparisonView = {
     name: claims.name,
     version: claims.version,
+    kind: claims.kind ?? 'plugin',
+    shards: claims.shards ?? {},
     private: claims.private,
     dependencies: claims.dependencies,
     devDependencies: claims.devDependencies,
@@ -98,6 +102,7 @@ export function compareClaims(packaged: PackageClaims, registry: PackageClaims):
 
 /**
  * Build the registry-side claims view for one projected version record.
+ * The package manifest determines the kind for all its versions.
  * Absent buckets and the pre-`private` record default normalize exactly like
  * packaged claims so both sides always materialize the mandatory core.
  */
@@ -105,10 +110,13 @@ export function claimsFromRegistryVersion(
   name: PackageName,
   version: PackageVersion,
   entry: RegistryVersion,
+  kind: RegistryPackageKind = 'plugin',
 ): PackageClaims {
   return {
     name,
     version,
+    kind,
+    ...(entry.shards ? { shards: normalizeRegistryBucket(entry.shards) } : {}),
     private: entry.private,
     dependencies: normalizeRegistryBucket(entry.dependencies),
     devDependencies: normalizeRegistryBucket(entry.devDependencies),

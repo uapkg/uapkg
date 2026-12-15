@@ -46,6 +46,7 @@ export class InitCommand implements Command {
         [
           { label: 'Project', value: 'project' },
           { label: 'Plugin', value: 'plugin' },
+          { label: 'Shard', value: 'shard' },
         ],
         detected.suggestedKind,
       )) as ManifestKind);
@@ -77,6 +78,7 @@ export class InitCommand implements Command {
   }
 
   private buildManifest(kind: ManifestKind, name: PackageName, version: PackageVersion): Manifest {
+    if (kind === 'shard') return { name, version, kind };
     if (kind === 'plugin') {
       return { name, version, kind: 'plugin' };
     }

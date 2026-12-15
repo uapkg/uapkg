@@ -105,6 +105,33 @@ it('runs a shared leaf once, propagates integration failure through empty interm
     expect(await runWorkspaceLifecycle(options)).toEqual([]);
     expect(await enabled()).toEqual(['leafHost', 'parent', 'parentHost', 'unrelatedHost']);
     expect(await readFile(path.join(workspaceRoot, 'events'), 'utf8')).toBe(events);
+
+    // The leaf has an approved postinstall and integration. Removing it from the host
+    // closure must retire its host contribution without removing the package itself.
+    const memberOnly = { ...options, report: { ...options.report, hostDependencies: ['parent', 'left', 'right'] } };
+    expect(await runWorkspaceLifecycle(memberOnly)).toEqual([]);
+    expect(await enabled()).toEqual(['parent', 'parentHost']);
+    expect(await readFile(path.join(workspaceRoot, 'events'), 'utf8')).toBe(events);
+    expect(
+      await runWorkspaceLifecycle({
+        ...memberOnly,
+        retry: { packageName: 'leaf', registry: 'local', capability: 'integration' },
+      }),
+    ).toMatchObject([{ level: 'error' }]);
+
+    // A new activation used only by the member still receives its approved
+    // installation hook. It cannot contribute its integration to the host.
+    const refreshed = releases.map((release) =>
+      release.packageName === 'unrelated' ? { ...release, activationId: 'member-only-refresh' } : release,
+    );
+    expect(
+      await runWorkspaceLifecycle({
+        ...memberOnly,
+        report: { ...memberOnly.report, verifiedReleases: refreshed },
+      }),
+    ).toEqual([]);
+    expect(await readFile(path.join(workspaceRoot, 'events'), 'utf8')).toBe(events + 'unrelated\n');
+    expect(await enabled()).toEqual(['parent', 'parentHost']);
   } finally {
     vi.unstubAllEnvs();
     await rm(temp, { recursive: true, force: true });

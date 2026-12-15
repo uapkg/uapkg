@@ -26,7 +26,8 @@
     "--status",
     "--subdirectory",
     "--tag",
-    "--type"
+    "--type",
+    "--workspace"
   ],
   "commands": [
     ["config"],

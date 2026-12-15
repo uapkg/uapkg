@@ -8,7 +8,7 @@ import { createManifestWriteErrorDiagnostic, DiagnosticBag, type Result } from '
 import { patchHash, patchTreePath, validatePatchPath } from '#package-manifest/patch/PluginPatch.ts';
 
 interface InstallFile {
-  readonly name: 'uapkg.json' | 'uapkg.lock';
+  readonly name: 'uapkg.json' | 'uapkg.lock' | `${string}/uapkg.json`;
   readonly contents: string;
   readonly expected?: string | null;
 }
@@ -410,7 +410,9 @@ export class ManifestInstallWriter {
             validateName(file.name);
             activePath = join(workspace, file.name);
             const link =
-              !finalize && (await stat(activePath))?.isSymbolicLink() ? patchHash(await fs.realpath(activePath)) : null;
+              !finalize && !file.name.includes('/') && (await stat(activePath))?.isSymbolicLink()
+                ? patchHash(await fs.realpath(activePath))
+                : null;
             const target = await targetPath(workspace, file.name, link);
             const original = await regular(target);
             if (file.expected !== undefined && (original?.toString('utf8') ?? null) !== file.expected)

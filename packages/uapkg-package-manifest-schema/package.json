@@ -29,9 +29,11 @@
   },
   "dependencies": {
     "@uapkg/common-schema": "workspace:^",
-    "@uapkg/diagnostics": "workspace:^"
+    "@uapkg/diagnostics": "workspace:^",
+    "semver": "7.7.1"
   },
   "devDependencies": {
+    "@types/semver": "7.7.1",
     "zod": "4.3.6"
   },
   "peerDependencies": {

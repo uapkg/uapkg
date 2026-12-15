@@ -7,6 +7,7 @@ import type { Command } from '#cli/commands/Command.ts';
 export interface PackCommandOptions {
   readonly ignoreScripts?: boolean;
   cwd: string;
+  projectRoot?: string;
   dryRun: boolean;
   allowMissingLfs: boolean;
   outFile?: string;
@@ -20,7 +21,7 @@ export class PackCommand implements Command {
       cwd: this.options.cwd,
       ignoreScripts: this.options.ignoreScripts,
       resolveNode: async (selector, workspaceRoot) => {
-        const root = new CompositionRoot({ cwd: workspaceRoot });
+        const root = new CompositionRoot({ cwd: this.options.projectRoot ?? workspaceRoot });
         return new WorkspaceRuntime(root).executable(selector);
       },
       dryRun: this.options.dryRun,
@@ -28,11 +29,7 @@ export class PackCommand implements Command {
       outFile: this.options.outFile,
     });
 
-    if (!result.ok) {
-      new DiagnosticReporter().reportAll(result.diagnostics);
-      return 1;
-    }
-
-    return 0;
+    new DiagnosticReporter().reportAll(result.diagnostics);
+    return result.ok ? 0 : 1;
   }
 }

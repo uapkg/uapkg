@@ -1,26 +1,37 @@
+import { existsSync } from 'node:fs';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { formatCliPathArgument, useForce } from '@uapkg/common';
-import { PackageNameSchema } from '@uapkg/common-schema';
-import { DiagnosticBag, type Result } from '@uapkg/diagnostics';
+import { DiagnosticBag, type Diagnostic, type Result } from '@uapkg/diagnostics';
 import {
   checkoutDescriptor,
   describeSwitchEffects,
   LocalPluginLinks,
   pluginInstallPath,
+  protectLocalSources,
   preservedPluginName,
+  shardLocations,
   switchRequiresForce,
   type PluginSwitchEffect,
 } from '@uapkg/installer';
 import { planWorkspaceIntegration } from '@uapkg/integration/runtime';
 import {
   assertProjectPatchLocation,
+  type LockfileDiff,
   LockfileDiffer,
   LockfileWriter,
+  ManifestInstallWriter,
   ManifestReader,
   readProjectPatch,
 } from '@uapkg/package-manifest';
-import { ProjectManifestSchema, splitPatchSelector, type Lockfile } from '@uapkg/package-manifest-schema';
+import {
+  ProjectManifestSchema,
+  splitOverrideSelector,
+  splitPatchSelector,
+  type Lockfile,
+  type ProjectManifest,
+} from '@uapkg/package-manifest-schema';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 import type { Command } from '#cli/commands/Command.ts';
 import { projectFileReadError } from '#cli/commands/ProjectFileReadError.ts';
@@ -53,25 +64,78 @@ function manifestWithCheckout(original: string, name: string, local?: string): s
   const raw = JSON.parse(original);
   const overrides = { ...raw.overrides };
   const old = Object.hasOwn(overrides, name) ? overrides[name] : undefined;
-  if (old?.local === local) return original;
-  const declaration = typeof old === 'string' ? { version: old } : { ...old };
-  if (local) declaration.local = local;
-  else delete declaration.local;
-  if (Object.keys(declaration).length) overrides[name] = declaration;
+  const declaration =
+    typeof old === 'string' ? (old.startsWith('link:') ? { link: old.slice(5) } : { version: old }) : { ...old };
+  if (declaration.link === local) return original;
+  if (local) declaration.link = local;
+  else delete declaration.link;
+  if (Object.keys(declaration).length)
+    overrides[name] = local && Object.keys(declaration).length === 1 ? 'link:' + local : declaration;
   else delete overrides[name];
   if (Object.keys(overrides).length) raw.overrides = overrides;
   else delete raw.overrides;
   return JSON.stringify(raw, null, 2) + '\n';
 }
 
-function updatedLockText(original: string | null, previous: Lockfile | null, resolved: Lockfile): string {
-  if (!original || !previous) return new LockfileWriter().serialize(resolved);
-  const diff = new LockfileDiffer().diff(previous, resolved);
-  if (!diff.added.length && !diff.updated.length && !diff.removed.length) return original;
+function updatedLockText(original: string | null, diff: LockfileDiff, resolved: Lockfile): string {
+  if (!original) return new LockfileWriter().serialize(resolved);
+  if (
+    !diff.workspacesChanged &&
+    !diff.shardsChanged &&
+    !diff.added.length &&
+    !diff.updated.length &&
+    !diff.removed.length
+  )
+    return original;
   const raw = JSON.parse(original);
   const packages = { ...resolved.packages };
   for (const { name } of diff.unchanged) packages[name] = raw.packages[name];
+  delete raw.workspaces;
+  delete raw.shards;
+  delete raw.rootShards;
   return JSON.stringify({ ...raw, ...resolved, packages }, null, 2) + '\n';
+}
+
+/** A plugin switch writes the resolved lock but only activates the selected plugin. */
+function needsInstall(workspace: string, name: string, manifest: ProjectManifest, lock: Lockfile, diff: LockfileDiff) {
+  if (
+    diff.workspacesChanged ||
+    diff.shardsChanged ||
+    [...diff.added, ...diff.updated, ...diff.removed].some(
+      (change) => change.name !== name || !isDeepStrictEqual(change.previous?.shards, change.current?.shards),
+    )
+  )
+    return true;
+
+  // A checkout can have a committed lockfile before the first install. Probe only declared paths.
+  for (const other of Object.keys(lock.packages)) {
+    if (other !== name && !existsSync(join(workspace, pluginInstallPath(other, lock, manifest)))) return true;
+  }
+  if (!lock.shards) return false;
+  if (
+    !existsSync(join(workspace, '.uapkg/state/shards/bindings.json')) ||
+    !existsSync(join(workspace, 'Plugins/uapkg/UapkgShardRules/Source/UapkgShardRules.Build.cs'))
+  )
+    return true;
+  // A linked shard can omit some of its pinned children. Only check sources on active routes.
+  const locations = shardLocations(lock.shards);
+  const seen = new Set<string>();
+  const missing = (id: string): boolean => {
+    if (seen.has(id)) return false;
+    seen.add(id);
+    const location = locations.get(id);
+    if (!location) return true;
+    const shard = location.entry;
+    if (manifest.overrides?.[shard.override ?? shard.name]?.link) return false;
+    return (
+      !existsSync(join(workspace, location.path, 'include/shard.h')) || Object.values(shard.shards ?? {}).some(missing)
+    );
+  };
+  return [
+    lock.rootShards,
+    ...Object.values(lock.workspaces?.members ?? {}).map((entry) => entry.shards),
+    ...Object.values(lock.packages).map((entry) => entry.shards),
+  ].some((edges) => Object.values(edges ?? {}).some(missing));
 }
 
 async function recordedPluginFolder(workspace: string, name: string, recorded?: string) {
@@ -107,8 +171,8 @@ async function packageNameFromFolder(workspace: string, local: string) {
   }
   if (!manifest.isFile()) throw new Error(`Expected a regular uapkg.json file in "${local}".`);
   const plugin = value(await new ManifestReader().read(source));
-  if (plugin.kind !== 'plugin')
-    throw new Error(`"${local}/uapkg.json" describes a project. Use the folder whose uapkg.json has "kind": "plugin".`);
+  if (plugin.kind === 'project')
+    throw new Error(`"${local}/uapkg.json" describes a project. Use a plugin or shard folder.`);
   return plugin.name;
 }
 
@@ -129,21 +193,30 @@ export class LocalPluginCommand implements Command {
         this.options.checkout === undefined ? undefined : projectRelativeFolder(this.root.cwd, this.options.checkout);
       if (packageName === undefined && folder !== undefined)
         packageName = await packageNameFromFolder(this.root.cwd, folder);
-      const name = PackageNameSchema.parse(packageName);
+      const selector = packageName ?? '';
+      const parsed = splitOverrideSelector(selector);
+      if (!parsed) throw new Error('Expected a package name or version selector, such as common@^2.');
+      const { name } = parsed;
       const packages = this.root.packageManifest;
       const original = await readFile(join(this.root.cwd, 'uapkg.json'), 'utf8');
       const manifest = value(await packages.readManifest());
       if (manifest.kind !== 'project')
         throw new Error(`Run "uapkg ${command}" from a project whose uapkg.json contains "kind": "project".`);
       const links = new LocalPluginLinks();
-      const override = manifest.overrides?.[name];
-      if (command === 'unlink' && !override?.local && !(await links.hasState({ workspace: this.root.cwd, name }))) {
+      const override = manifest.overrides?.[selector];
+      if (
+        command === 'unlink' &&
+        !override?.link &&
+        (parsed.range || !(await links.hasState({ workspace: this.root.cwd, name })))
+      ) {
         this.report(name, name + ' is already unlinked.');
         return 0;
       }
       const requestedLocal =
-        command === 'link' ? (folder ?? (await recordedPluginFolder(this.root.cwd, name, override?.local))) : undefined;
-      const intent = ProjectManifestSchema.parse(JSON.parse(manifestWithCheckout(original, name, requestedLocal)));
+        command === 'link'
+          ? (folder ?? (await recordedPluginFolder(this.root.cwd, selector, override?.link)))
+          : undefined;
+      const intent = ProjectManifestSchema.parse(JSON.parse(manifestWithCheckout(original, selector, requestedLocal)));
       const originalLock = await readOptionalLock(this.root.cwd);
       const previous = value(await packages.readLockfileOptional());
       let registrySource:
@@ -157,33 +230,101 @@ export class LocalPluginCommand implements Command {
             selected: 'previous' | 'resolved';
           }
         | undefined;
-      const lockfile = value(
-        await packages.preparePluginOperation(
-          intent,
-          previous,
-          name,
-          async (old, current) => {
-            const selected = await this.root.installer.choosePluginRegistrySource(this.root.cwd, name, old, useForce());
-            if (dryRun)
-              registrySource = {
-                registry: current.registry,
-                version: current.version,
-                previousIntegrity: old.integrity,
-                currentIntegrity: current.integrity,
-                previousGitTree: old.gitTree,
-                currentGitTree: current.gitTree,
-                selected,
-              };
-            return selected;
-          },
-          command === 'unlink',
-        ),
+      const resolution = await packages.preparePluginOperation(
+        intent,
+        previous,
+        name,
+        async (old, current) => {
+          const selected = await this.root.installer.choosePluginRegistrySource(this.root.cwd, name, old, useForce());
+          if (dryRun)
+            registrySource = {
+              registry: current.registry,
+              version: current.version,
+              previousIntegrity: old.integrity,
+              currentIntegrity: current.integrity,
+              previousGitTree: old.gitTree,
+              currentGitTree: current.gitTree,
+              selected,
+            };
+          return selected;
+        },
+        command === 'unlink',
       );
+      const lockfile = value(resolution);
+      const diff = new LockfileDiffer().diff(previous, lockfile);
+      const workspace = this.root.cwd;
+      const shards = Object.values(lockfile.shards ?? {}).filter((entry) => entry.name === name);
+      const selected = shards.filter((entry) => (entry.override ?? name) === selector);
+      if (
+        shards.length ||
+        (!Object.hasOwn(lockfile.packages, name) &&
+          Object.values(previous?.shards ?? {}).some((entry) => entry.name === name))
+      ) {
+        if (Object.hasOwn(lockfile.packages, name))
+          throw new Error('Ambiguous source for ' + name + '. A plugin and a shard use the same name.');
+        if (command === 'link' && !selected.length)
+          throw new Error('No resolved shard matches ' + selector + '. Check the version and more specific overrides.');
+        const changes = [
+          {
+            name: 'uapkg.json',
+            contents: manifestWithCheckout(original, selector, requestedLocal),
+            expected: original,
+          },
+          { name: 'uapkg.lock', contents: updatedLockText(originalLock, diff, lockfile), expected: originalLock },
+        ].filter((file) => file.contents !== file.expected);
+        const diagnostics = new DiagnosticBag();
+        diagnostics.mergeArray(resolution.diagnostics);
+        const refresh = async () => {
+          const warnings = await this.root.installer.refreshShardBindings(lockfile, previous, {
+            manifestRoot: workspace,
+            manifest: intent,
+            dryRun,
+            force: useForce(),
+          });
+          for (const warning of warnings) diagnostics.addWarning('SHARD_MODIFIED', warning, {});
+        };
+        if (dryRun) await refresh();
+        else value(await new ManifestInstallWriter().writeCapture(workspace, changes, refresh));
+        const message =
+          command === 'link'
+            ? `${dryRun ? 'Would link' : 'Linked'} ${selector} to ${requestedLocal}.`
+            : `${dryRun ? 'Would unlink' : 'Unlinked'} ${selector}.`;
+        if (this.options.outputFormat === 'json')
+          this.root.json.emitSuccess(
+            command,
+            {
+              packageName: name,
+              kind: 'shard',
+              selector,
+              message,
+              ...(dryRun && { dryRun: true }),
+              ...(requestedLocal && { link: requestedLocal, patchSuspended: selected.some((entry) => entry.patch) }),
+              projectFiles: changes.map((file) => file.name),
+            },
+            diagnostics.all(),
+          );
+        else {
+          this.root.diagnostics.reportAll(diagnostics.all());
+          process.stdout.write(message + '\n');
+        }
+        return 0;
+      }
+      const activeSelector = lockfile.packages[name]?.override ?? name;
+      if (command === 'unlink' && intent.overrides?.[activeSelector]?.link && activeSelector !== selector)
+        throw new Error(
+          `Removing "${selector}" would leave "${activeSelector}" linked. Run "uapkg unlink ${activeSelector}" or edit the overrides and run "uapkg install".`,
+        );
+      if (command === 'link' && activeSelector !== selector)
+        throw new Error('No resolved plugin matches ' + selector + '. Check the version and more specific overrides.');
+      if (lockfile.packages[name]?.local)
+        throw new Error('A local dependency is already used in place. Change its declaration instead of linking it.');
+      const { localSources } = await protectLocalSources(this.root.cwd, intent, lockfile, previous);
       const detached = !Object.hasOwn(lockfile.packages, name);
       if (detached && command === 'link')
         throw new Error(`The project does not depend on "${name}". Add the package to uapkg.json before linking it.`);
-      const lockText = updatedLockText(originalLock, previous, lockfile);
-      const state = { workspace: this.root.cwd, name, force: useForce() };
+      const lockText = updatedLockText(originalLock, diff, lockfile);
+      const installRequired = needsInstall(workspace, name, intent, lockfile, diff);
+      const state = { workspace: this.root.cwd, name, selector, force: useForce() };
       const save = async (local?: string, direct?: { descriptor: string; registryId: string }) => {
         if (
           (await readFile(join(this.root.cwd, 'uapkg.json'), 'utf8')) !== original ||
@@ -192,7 +333,7 @@ export class LocalPluginCommand implements Command {
           throw new Error(`The project manifest or lockfile changed during ${command}. Retry the command.`);
         }
         if (local && local !== requestedLocal) {
-          const actual = ProjectManifestSchema.parse(JSON.parse(manifestWithCheckout(original, name, local)));
+          const actual = ProjectManifestSchema.parse(JSON.parse(manifestWithCheckout(original, selector, local)));
           for (const path of Object.values(actual.patchedDependencies ?? {}))
             assertProjectPatchLocation(this.root.cwd, path, actual, lockfile, previous);
         }
@@ -207,20 +348,23 @@ export class LocalPluginCommand implements Command {
               direct && Object.hasOwn(manifest.dependencies ?? {}, name)
                 ? [{ owner: 'dependency/' + direct.registryId + '/' + name, pluginName: direct.descriptor }]
                 : [],
-            installedRoots: Object.keys(lockfile.packages).map((key) =>
-              join(this.root.cwd, pluginInstallPath(key, lockfile, manifest)),
-            ),
+            installedRoots: [
+              ...localSources,
+              ...Object.keys(lockfile.packages).map((key) =>
+                join(this.root.cwd, pluginInstallPath(key, lockfile, manifest)),
+              ),
+            ],
             integrations: [],
           },
           dryRun,
         );
         const files = edits.map((edit) => ({ name: edit.file, contents: edit.after, expected: edit.before }));
         const declaredLocal = repair ? requestedLocal : local;
-        if (override?.local !== declaredLocal)
+        if (override?.link !== declaredLocal)
           files.push({
             name: 'uapkg.json',
             expected: original,
-            contents: manifestWithCheckout(original, name, declaredLocal),
+            contents: manifestWithCheckout(original, selector, declaredLocal),
           });
         if (lockText !== originalLock) files.push({ name: 'uapkg.lock', expected: originalLock, contents: lockText });
         const patch = lockfile.packages[name]?.patch;
@@ -230,7 +374,7 @@ export class LocalPluginCommand implements Command {
           (await readProjectPatch(this.root.cwd, patch.path)).digest !== patch.digest
         )
           throw new Error(
-            `Patch "${patch.path}" changed during unlink. Retry "uapkg unlink ${name}" to apply the latest edits.`,
+            `Patch "${patch.path}" changed during unlink. Retry "uapkg unlink ${selector}" to apply the latest edits.`,
           );
         if (dryRun) projectFiles.push(...files.map((edit) => edit.name));
         else await links.saveGameEdits(state, files);
@@ -245,7 +389,16 @@ export class LocalPluginCommand implements Command {
         let message = `${dryRun ? 'Would unlink' : 'Unlinked'} ${name}. The project no longer depends on it.`;
         if (inactive.length)
           message += `\nThe project still has a patch for ${inactive.join(', ')}. Run "uapkg patch remove ${name}" to remove it.`;
-        return await this.reportSwitch(name, message, result.preservedPaths, result, preview, projectFiles);
+        return await this.reportSwitch(
+          name,
+          message,
+          result.preservedPaths,
+          result,
+          preview,
+          projectFiles,
+          resolution.diagnostics,
+          installRequired,
+        );
       }
       const installPath = pluginInstallPath(name, lockfile, manifest);
       const where = installPath.toLowerCase();
@@ -261,7 +414,7 @@ export class LocalPluginCommand implements Command {
       const target = { ...state, lockfile, installPath, manifest };
       let message: string;
       let alreadyLinked = false;
-      let local = override?.local;
+      let local = override?.link;
       let preservedPaths: string[];
       if (command === 'link') {
         const reference = await this.root.installer.getLinkReference(this.root.cwd, lockfile, name, manifest, true);
@@ -275,7 +428,7 @@ export class LocalPluginCommand implements Command {
         if (dryRun) await save(linked.local, reference);
         local = repair ? requestedLocal : linked.local;
         preservedPaths = linked.preservedPaths;
-        alreadyLinked = linked.linked && override?.local === local;
+        alreadyLinked = linked.linked && override?.link === local;
         message = alreadyLinked ? `${name} is already linked to ${local}.` : `Linked ${name} to ${local}.`;
         if (dryRun && !alreadyLinked) message = `Would link "${installPath}" to "${local}".`;
         if (dryRun && lockfile.packages[name].patch && !alreadyLinked)
@@ -313,11 +466,11 @@ export class LocalPluginCommand implements Command {
         }
       }
       const details =
-        command === 'link' ? { local, alreadyLinked, patchSuspended: !!lockfile.packages[name].patch } : {};
+        command === 'link' ? { link: local, alreadyLinked, patchSuspended: !!lockfile.packages[name].patch } : {};
       if (command === 'link' && !alreadyLinked) {
         const count = await gitTrackedPluginFileCount(this.root.cwd, installPath);
         if (count) {
-          message += `\nGit tracks ${count} ${count === 1 ? 'file' : 'files'} under "${installPath}". Run "uapkg unlink ${name}" before staging changes to this folder.`;
+          message += `\nGit tracks ${count} ${count === 1 ? 'file' : 'files'} under "${installPath}". Run "uapkg unlink ${selector}" before staging changes to this folder.`;
           Object.assign(details, { gitTrackedFiles: { path: installPath, count } });
         }
       }
@@ -335,7 +488,16 @@ export class LocalPluginCommand implements Command {
             : 'This switch would use the verified cached archive. With --force, uapkg would verify and record the current registry source.';
         Object.assign(details, { registrySource });
       }
-      return await this.reportSwitch(name, message, preservedPaths, details, preview, projectFiles);
+      return await this.reportSwitch(
+        name,
+        message,
+        preservedPaths,
+        details,
+        preview,
+        projectFiles,
+        resolution.diagnostics,
+        installRequired,
+      );
     } catch (error) {
       const diagnostics = new DiagnosticBag();
       diagnostics.addError('PLUGIN_LINK_FAILED', error instanceof Error ? error.message : String(error), {
@@ -354,7 +516,16 @@ export class LocalPluginCommand implements Command {
     details: Record<string, unknown> = {},
     preview?: PluginSwitchEffect[],
     projectFiles: string[] = [],
+    warnings: readonly Diagnostic[] = [],
+    installRequired = false,
   ) {
+    if (installRequired) {
+      details.installRequired = true;
+      message +=
+        '\n' +
+        (preview ? 'After switching, run' : 'Run') +
+        ' "uapkg install" to finish installing project dependencies and refresh any shard bindings before building.';
+    }
     if (preview) {
       message = [message, ...describeSwitchEffects(name, preview)].join('\n');
       if (projectFiles.length) message += '\nWould update ' + projectFiles.join(', ') + '.';
@@ -387,18 +558,30 @@ export class LocalPluginCommand implements Command {
       details.preservedPaths = paths;
       details.preserved = preserved;
     }
-    this.report(name, message, details);
+    this.report(name, message, details, warnings);
     return 0;
   }
 
-  private report(name: string, message: string, details: Record<string, unknown> = {}): void {
+  private report(
+    name: string,
+    message: string,
+    details: Record<string, unknown> = {},
+    warnings: readonly Diagnostic[] = [],
+  ): void {
     if (this.options.outputFormat === 'json')
-      this.root.json.emitSuccess(this.options.command, {
-        packageName: name,
-        ...(this.options.dryRun && { dryRun: true }),
-        ...details,
-        message,
-      });
-    else process.stdout.write(message + '\n');
+      this.root.json.emitSuccess(
+        this.options.command,
+        {
+          packageName: name,
+          ...(this.options.dryRun && { dryRun: true }),
+          ...details,
+          message,
+        },
+        warnings,
+      );
+    else {
+      if (warnings.length) this.root.diagnostics.reportAll(warnings);
+      process.stdout.write(message + '\n');
+    }
   }
 }

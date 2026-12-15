@@ -24,6 +24,20 @@ describe('InstallPathResolver', () => {
     expect(result.path).toBe('Plugins/GameFeatures/Mesh');
   });
 
+  it('uses only the winning selector path before the direct project path', () => {
+    const manifest = ManifestSchema.parse({
+      ...project,
+      dependencies: { mesh: { version: '*', path: 'Plugins/Declared/Mesh' } },
+      overrides: {
+        mesh: { version: '*', path: 'Plugins/Default/Mesh' },
+        'mesh@^2': { version: '2.1.0', path: 'Plugins/Version2/Mesh' },
+        'mesh@2.0.0': '2.0.1',
+      },
+    });
+    expect(InstallPathResolver.projectPathFor(manifest, 'mesh', 'mesh@^2')).toBe('Plugins/Version2/Mesh');
+    expect(InstallPathResolver.projectPathFor(manifest, 'mesh', 'mesh@2.0.0')).toBe('Plugins/Declared/Mesh');
+  });
+
   it('honors an explicit flat path only when declared by the project', () => {
     const dependency = DependencySchema.parse({ version: '*', path: 'Plugins/mesh' });
     const bag = new DiagnosticBag();

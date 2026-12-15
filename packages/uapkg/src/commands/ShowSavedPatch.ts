@@ -14,14 +14,14 @@ export function printablePatchDiff(diff: string): string {
 }
 
 /** Inspection needs only the committed project manifest and the patch files it names. */
-export async function showSavedPatch(root: CompositionRoot, name: string, json: boolean) {
+export async function showSavedPatch(root: CompositionRoot, name: string, json: boolean, revision?: string) {
   const manifest = await root.packageManifest.readManifest();
   if (!manifest.ok) throw projectFileReadError(manifest.diagnostics);
   if (manifest.value.kind !== 'project') throw new Error('Run this command from the project that owns the patch.');
   const patches = [];
   for (const [selector, path] of Object.entries(manifest.value.patchedDependencies ?? {})) {
     const target = splitPatchSelector(selector);
-    if (target?.name !== name) continue;
+    if (target?.name !== name || (revision && target.revision !== revision)) continue;
     const saved = await readProjectPatch(root.cwd, path);
     if (saved.base.name !== name || target.revision !== (saved.base.git?.commit.toLowerCase() ?? saved.base.version)) {
       throw new Error(

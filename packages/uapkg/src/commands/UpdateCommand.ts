@@ -1,3 +1,4 @@
+import { readSelectedManifest } from '#cli/app/WorkspaceSelection.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { parsePackageSpec } from '@uapkg/common';
 import {
@@ -17,6 +18,7 @@ import {
 } from '#cli/commands/PackageOperation.ts';
 
 export interface UpdateCommandOptions extends PatchPolicyOptions {
+  readonly shard?: boolean;
   readonly ignoreScripts?: boolean;
   readonly specs: readonly string[];
   readonly force: boolean;
@@ -35,7 +37,7 @@ export class UpdateCommand implements Command {
 
   public async execute(): Promise<number> {
     const nowMs = Date.now();
-    const manifestResult = await this.root.packageManifest.readManifest();
+    const manifestResult = await readSelectedManifest(this.root);
     if (!manifestResult.ok) return this.fail(manifestResult.diagnostics);
     const lockResult = await this.root.packageManifest.readLockfileOptional();
     if (!lockResult.ok) return this.fail(lockResult.diagnostics);
@@ -53,18 +55,50 @@ export class UpdateCommand implements Command {
       }
       const spec = parsed.value;
       const name = spec.org ? `@${spec.org}/${spec.name}` : spec.name;
-      const declared = findDeclaredDependency(stagedManifest, name);
-      if (spec.org && !declared?.dependency.git) {
+      if (this.root.selection?.all) {
+        if (spec.range !== undefined) {
+          diagnostics.push(
+            createInvalidPackageSpecDiagnostic(
+              rawSpec,
+              'Use --workspace <name> to change a declaration in a single member.',
+            ),
+          );
+          continue;
+        }
+        if (
+          !this.root.selection.context.members.some(({ original }) =>
+            findDeclaredDependency(original, name, this.options.shard),
+          )
+        ) {
+          diagnostics.push(createDependencyNotFoundDiagnostic(name, 'error'));
+          continue;
+        }
+        targets.push(name);
+        continue;
+      }
+      const declared = findDeclaredDependency(stagedManifest, name, this.options.shard);
+      if (!declared) {
+        diagnostics.push(createDependencyNotFoundDiagnostic(name, 'error'));
+        continue;
+      }
+      if (
+        (declared.dependency.catalog !== undefined || declared.dependency.workspace !== undefined) &&
+        spec.range !== undefined
+      ) {
         diagnostics.push(
           createInvalidPackageSpecDiagnostic(
             rawSpec,
-            'scoped specifiers (@org/name) are reserved for a future registry iteration',
+            declared.dependency.catalog !== undefined
+              ? 'Edit the catalog in the root project manifest or update by name without a version.'
+              : 'Update the workspace package version in its own manifest or update by name without a version.',
           ),
         );
         continue;
       }
-      if (!declared) {
-        diagnostics.push(createDependencyNotFoundDiagnostic(name, 'error'));
+      if (declared.dependency.local && spec.range !== undefined) {
+        diagnostics.push(
+          createInvalidPackageSpecDiagnostic(rawSpec, 'Update a local dependency by name without a version.'),
+        );
         continue;
       }
       if (declared.dependency.git && spec.range !== undefined) {
@@ -108,7 +142,7 @@ export class UpdateCommand implements Command {
         originalManifest: manifestResult.value,
         ...(!isDeepStrictEqual(stagedManifest, manifestResult.value) ? { stagedManifest } : {}),
         previousLockfile: lockResult.value,
-        updateTargets: [...new Set(targets)],
+        ...(this.options.shard ? { shardTargets: [...new Set(targets)] } : { updateTargets: [...new Set(targets)] }),
         requiredVersions,
         recursive: this.options.recursive === true,
         nowMs,
@@ -116,6 +150,7 @@ export class UpdateCommand implements Command {
           'update',
           [
             ...this.options.specs,
+            ...(this.options.shard ? ['--shard'] : []),
             ...(this.options.recursive ? ['--recursive'] : []),
             ...(this.options.force ? ['--force'] : []),
             ...(this.options.dryRun ? ['--dry-run'] : []),

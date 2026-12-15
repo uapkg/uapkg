@@ -15,8 +15,18 @@ it('rejects overrides in an extracted submission independently of the declared m
     const request = { extractedPackageDir: dir, expectedPackageName: name, expectedVersion: version };
     await writeFile(file, JSON.stringify({ name, version, kind: 'plugin' }));
     expect((await tools.validateOfficialRegistryPolicy(request)).ok).toBe(true);
+    expect(await tools.validateOfficialRegistryPolicy({ ...request, expectedKind: 'shard' })).toMatchObject({
+      ok: false,
+      diagnostics: [{ data: { rule: 'kind-mismatch' } }],
+    });
+    await writeFile(file, JSON.stringify({ name, version, kind: 'shard' }));
+    expect((await tools.validateOfficialRegistryPolicy({ ...request, expectedKind: 'shard' })).ok).toBe(true);
+    expect(await tools.validateOfficialRegistryPolicy(request)).toMatchObject({
+      ok: false,
+      diagnostics: [{ data: { rule: 'kind-mismatch' } }],
+    });
 
-    for (const kind of ['plugin', 'project']) {
+    for (const kind of ['plugin', 'shard']) {
       await writeFile(file, JSON.stringify({ name, version, kind, overrides: { shared: '2.0.0' } }));
       const result = await tools.validateOfficialRegistryPolicy(request);
       expect(result.ok).toBe(false);
@@ -26,6 +36,22 @@ it('rejects overrides in an extracted submission independently of the declared m
           data: { rule: 'manifest-invalid', detail: 'overrides: Overrides are not allowed in plugin manifests' },
         },
       ]);
+    }
+    for (const fields of [
+      { kind: 'project' },
+      { kind: 'plugin', dependencies: { tool: 'local:../Tool' } },
+      { kind: 'plugin', shards: { tool: { version: '*', registry: 'other' } } },
+      { kind: 'shard', shards: { tool: { git: 'https://example.test/tool.git' } } },
+    ]) {
+      await writeFile(file, JSON.stringify({ name, version, ...fields }));
+      expect(
+        (
+          await tools.validateOfficialRegistryPolicy({
+            ...request,
+            expectedKind: fields.kind === 'shard' ? 'shard' : 'plugin',
+          })
+        ).ok,
+      ).toBe(false);
     }
     for (const patchedDependencies of [{}, null]) {
       await writeFile(file, JSON.stringify({ name, version, kind: 'plugin', patchedDependencies }));

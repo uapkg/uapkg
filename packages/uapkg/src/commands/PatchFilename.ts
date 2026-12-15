@@ -19,7 +19,9 @@ export async function availablePatchFilename(
   // Match filenames case-insensitively so the committed manifest also works on Windows.
   const paths = [
     ...Object.values(mapped),
-    ...Object.values(lock.packages).flatMap((entry) => (entry.patch ? [entry.patch.path] : [])),
+    ...[...Object.values(lock.packages), ...Object.values(lock.shards ?? {})].flatMap((entry) =>
+      entry.patch ? [entry.patch.path] : [],
+    ),
     ...(info ? (await readdir(directory)).map((name) => 'patches/' + name) : []),
   ];
   const reserved = new Set(paths.map((path) => path.split('/').slice(0, 2).join('/').normalize('NFC').toLowerCase()));

@@ -5,9 +5,8 @@ import { z } from 'zod';
  *
  * - `project`  — root project manifest (may have overrides)
  * - `plugin`   — plugin manifest (must NOT have overrides)
- *
- * Future kinds (e.g. `shard`) can be added here.
+ * - `shard`    — private C++ sources compiled into each consuming module
  */
-export const ManifestKindSchema = z.enum(['project', 'plugin']);
+export const ManifestKindSchema = z.enum(['project', 'plugin', 'shard']);
 
 export type ManifestKind = z.infer<typeof ManifestKindSchema>;

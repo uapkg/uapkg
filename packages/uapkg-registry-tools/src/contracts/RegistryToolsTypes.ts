@@ -1,6 +1,12 @@
 import type { PackageName, PackageVersion } from '@uapkg/common-schema';
 import type { Diagnostic } from '@uapkg/diagnostics';
-import type { Integrity, PackageRegistryManifest, PackageSource, RegistryVersion } from '@uapkg/registry-schema';
+import type {
+  Integrity,
+  PackageRegistryManifest,
+  PackageSource,
+  RegistryPackageKind,
+  RegistryVersion,
+} from '@uapkg/registry-schema';
 
 // ---------------------------------------------------------------------------
 // Options & policy
@@ -37,6 +43,7 @@ export interface RegistryToolsOptions {
 
 export interface PackageSummary {
   readonly name: PackageName;
+  readonly kind: RegistryPackageKind;
   readonly manifestPath: string;
   readonly versionCount: number;
 }
@@ -107,6 +114,8 @@ export interface OfficialPackagePolicyReport {
 
 export interface AddPackageVersionRequest {
   readonly packageName: PackageName;
+  /** Defaults to the existing package's kind, or plugin for a new package. */
+  readonly kind?: RegistryPackageKind;
   readonly version: PackageVersion;
   readonly packageSource: PackageSource;
   readonly registryVersion: RegistryVersion;

@@ -3,11 +3,20 @@
 // ---------------------------------------------------------------------------
 
 // Lockfile schemas
-export { type LockDependency, LockDependencySchema } from '#package-manifest-schema/lockfile/LockDependencySchema.ts';
+export {
+  type LockShard,
+  LockShardSchema,
+  type LockDependency,
+  LockDependencySchema,
+} from '#package-manifest-schema/lockfile/LockDependencySchema.ts';
 export {
   type Lockfile,
   LockfileSchema,
   PATCHED_LOCKFILE_VERSION,
+  SOURCE_LOCKFILE_VERSION,
+  WORKSPACE_LOCKFILE_VERSION,
+  type LockedWorkspaces,
+  LockedWorkspacesSchema,
 } from '#package-manifest-schema/lockfile/LockfileSchema.ts';
 export { type BaseManifest, BaseManifestSchema } from '#package-manifest-schema/manifest/BaseManifestSchema.ts';
 export {
@@ -28,14 +37,37 @@ export {
   DependencySchema,
   DependencyShortSchema,
   GitDependencySchema,
+  LocalDependencySchema,
+  CatalogDependencySchema,
+  CatalogEntrySchema,
+  WorkspaceDependencySchema,
+  CheckoutPathSchema,
+  PublishedDependencyDeclarationSchema,
   LOCAL_CHECKOUT_SCOPE_ERROR,
   normalizeDependencyDeclaration,
   normalizeDependencyRecord,
   toDependencyDeclaration,
   toDependencyRecordDeclaration,
 } from '#package-manifest-schema/manifest/DependencySchema.ts';
+export {
+  expandWorkspaceManifest,
+  resolveCatalogDependency,
+} from '#package-manifest-schema/manifest/WorkspaceManifest.ts';
 export { type ManifestKind, ManifestKindSchema } from '#package-manifest-schema/manifest/ManifestKind.ts';
-export { type Manifest, ManifestSchema } from '#package-manifest-schema/manifest/ManifestSchema.ts';
+export {
+  type Manifest,
+  ManifestSchema,
+  PublishedManifestSchema,
+  PublishedPluginManifestSchema,
+  PublishedShardManifestSchema,
+} from '#package-manifest-schema/manifest/ManifestSchema.ts';
+export {
+  type ShardManifest,
+  ShardManifestSchema,
+  validateShardFiles,
+  isShardSourceFile,
+  validateShardCpp,
+} from '#package-manifest-schema/manifest/ShardManifestSchema.ts';
 export {
   type PluginManifest,
   PluginManifestSchema,
@@ -47,6 +79,8 @@ export {
 } from '#package-manifest-schema/manifest/ProjectManifestSchema.ts';
 export { type Publish, PublishSchema } from '#package-manifest-schema/manifest/PublishSchema.ts';
 export {
+  splitOverrideSelector,
+  OverrideSelectorSchema,
   type ProjectOverride,
   ProjectOverrideSchema,
   resolverOverrides,

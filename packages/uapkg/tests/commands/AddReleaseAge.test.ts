@@ -103,6 +103,25 @@ describe('add with a local registry and project files', () => {
     await rm(directory, { recursive: true, force: true });
   });
 
+  it('reuses the selected registry record to infer and resolve a shard during a dry run', async () => {
+    const registry = root.registryCore.getOrCreateRegistry('studio');
+    if (!registry.ok) throw new Error(JSON.stringify(registry.diagnostics));
+    await writeJson(join(registryRepo, ...getRegistryPackagePathSegments('common')), {
+      name: 'common',
+      kind: 'shard',
+      packageSource: { type: 'git', url: 'https://example.test/common' },
+      versions: { '1.0.0': release(7 * day), '2.0.0': release(day) },
+    });
+    const getPackage = vi.spyOn(registry.value, 'getPackageManifest');
+    const result = await add({ spec: 'common' });
+    expect(result.code, result.output).toBe(0);
+    expect(JSON.parse(result.output).data.shards).toMatchObject([
+      { name: 'common', version: '1.0.0', source: 'studio' },
+    ]);
+    expect(getPackage.mock.calls.filter(([name]) => name === 'common')).toEqual([['common', 'studio']]);
+    expect(JSON.parse(await readFile(join(project, 'uapkg.json'), 'utf8')).shards).toBeUndefined();
+  });
+
   it.each(['default', 'studio'])(
     'selects default when the configured registry is %s and the flag is omitted',
     async (registry) => {

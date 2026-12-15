@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
+import { isWorkspace, prepareWorkspace, type WorkspaceContext } from '#package-manifest/workspaces/Workspace.ts';
 import { DEFAULT_PACKAGE_MINIMUM_RELEASE_AGE } from '@uapkg/common';
-import { type PackageName, PackageNameSchema, VersionRangeSchema } from '@uapkg/common-schema';
+import { type PackageName, VersionRangeSchema } from '@uapkg/common-schema';
 import type { ConfigInstance } from '@uapkg/config';
 import {
   createDependencyNotFoundDiagnostic,
@@ -13,6 +14,7 @@ import {
   ok,
   type Result,
 } from '@uapkg/diagnostics';
+import { SOURCE_LOCKFILE_VERSION, splitOverrideSelector } from '@uapkg/package-manifest-schema';
 import type { Dependency, LockDependency, Lockfile, Manifest, ProjectManifest } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import type {
@@ -57,7 +59,13 @@ interface PluginResolution {
 }
 
 function hasPackageChanges(diff: LockfileDiff): boolean {
-  return diff.added.length > 0 || diff.updated.length > 0 || diff.removed.length > 0;
+  return (
+    !!diff.workspacesChanged ||
+    !!diff.shardsChanged ||
+    diff.added.length > 0 ||
+    diff.updated.length > 0 ||
+    diff.removed.length > 0
+  );
 }
 
 /**
@@ -155,6 +163,7 @@ export class PackageManifest {
     const configuredRegistry = this.config?.get('registry');
     return {
       ...options,
+      workspace: this.manifestRoot,
       gitDefaultRegistry:
         options.gitDefaultRegistry ?? (typeof configuredRegistry === 'string' ? configuredRegistry : undefined),
       overrides: manifest.kind === 'project' ? (manifest.overrides ?? options.overrides) : options.overrides,
@@ -228,25 +237,38 @@ export class PackageManifest {
   ): Promise<Result<ManifestInstallReport>> {
     const bag = new DiagnosticBag();
     bag.mergeArray(this.config?.getDiagnostics() ?? []);
-    const snapshot = options.stagedManifest ?? options.originalManifest;
+    const snapshot = options.member ? undefined : (options.stagedManifest ?? options.originalManifest);
     const manifestResult = snapshot ? ok(snapshot) : await this.readManifest();
     bag.mergeArray(manifestResult.diagnostics);
     if (!manifestResult.ok || bag.hasErrors()) return bag.toFailure();
     let manifest = manifestResult.value;
-    const policy = this.resolutionOptions(manifest, options);
+    let workspaces: WorkspaceContext | undefined;
+    if (isWorkspace(manifest) || options.member) {
+      try {
+        workspaces = await prepareWorkspace(this.manifestRoot, manifest, options.previousLockfile, options);
+        bag.mergeArray(workspaces.diagnostics);
+      } catch (error) {
+        bag.addError('WORKSPACE_INVALID', error instanceof Error ? error.message : String(error), {
+          root: this.manifestRoot,
+        });
+        return bag.toFailure();
+      }
+    }
+    const selectedMember = workspaces?.members.find((item) => item.original.name === options.member);
+    const policy = this.resolutionOptions(manifest, { ...options, workspaces });
 
     if (options.frozen) {
       const links = Object.entries(manifest.kind === 'project' ? (manifest.overrides ?? {}) : {}).flatMap(
-        ([name, override]) => (override.local ? [{ name, folder: override.local }] : []),
+        ([name, override]) => (override.link ? [{ name, folder: override.link }] : []),
       );
       if (links.length) {
         bag.addError(
-          'LOCAL_OVERRIDE_FROZEN',
+          'LINK_OVERRIDE_FROZEN',
           [
             'Frozen installs use the sources in uapkg.lock. Unlink the local folders and retry.',
             ...links.map(({ name, folder }) =>
-              PackageNameSchema.safeParse(name).success
-                ? `  ${name} → ${folder}    uapkg unlink ${name}`
+              splitOverrideSelector(name)
+                ? `  ${name} → ${folder}    uapkg unlink ${/\s/.test(name) ? JSON.stringify(name) : name}`
                 : `  ${JSON.stringify(name)} → ${folder}    Remove this invalid package name from overrides in uapkg.json.`,
             ),
           ].join('\n'),
@@ -261,6 +283,7 @@ export class PackageManifest {
       bag.mergeArray(sync.diagnostics);
       return bag.toResult({
         manifest,
+        ...(workspaces ? { workspaces } : {}),
         lockfile: locked.value,
         previousLockfile: locked.value,
         minimumReleaseAge: policy.minimumReleaseAge,
@@ -304,6 +327,8 @@ export class PackageManifest {
       operation?.chooseRegistrySource &&
       selected &&
       old &&
+      !selected.local &&
+      !old.local &&
       !selected.git &&
       !old.git &&
       old.registry === selected.registry &&
@@ -342,6 +367,8 @@ export class PackageManifest {
         !before ||
         !after ||
         (acceptedRegistryChange && name === operation?.name) ||
+        before.local ||
+        after.local ||
         before.git ||
         after.git ||
         before.registry !== after.registry ||
@@ -365,19 +392,40 @@ export class PackageManifest {
 
     if (options.bareAdd) {
       const { name, bucket, pin } = options.bareAdd;
-      const declarations = manifest[bucket];
-      if (!declarations || !Object.hasOwn(declarations, name) || !Object.hasOwn(lockfile.packages, name)) {
+      const owner = selectedMember?.original ?? manifest;
+      const declarations: Record<string, Dependency> | undefined = owner[bucket];
+      const shardEdges = selectedMember ? lockfile.workspaces?.members[owner.name]?.shards : lockfile.rootShards;
+      const entry = bucket === 'shards' ? lockfile.shards?.[shardEdges?.[name] ?? ''] : lockfile.packages[name];
+      // Save the original request. Saving a replacement here could select a different override on the next install.
+      const selectedVersion =
+        entry?.overrideInputs?.[
+          selectedMember
+            ? owner.kind === 'shard'
+              ? 'shard:' + lockfile.workspaces?.members[owner.name]?.shardId
+              : 'plugin:' + owner.name
+            : 'root'
+        ] ?? entry?.version;
+      if (!declarations || !Object.hasOwn(declarations, name) || !selectedVersion) {
         bag.add(createDependencyNotFoundDiagnostic(name));
         return bag.toFailure();
       }
-      const version = VersionRangeSchema.parse(`^${lockfile.packages[name].version}`);
-      manifest = this.mutator.addDependency(manifest, name, { ...declarations[name], version }, { bucket, pin });
+      const version = VersionRangeSchema.parse(`^${selectedVersion}`);
+      const stagedManifest = this.mutator.addDependency(
+        owner,
+        name,
+        { ...declarations[name], version },
+        { bucket, pin },
+      );
+      // Member integrity and workspace metadata must describe the saved range, never the temporary wildcard.
+      if (workspaces) return this.planInstall({ ...options, bareAdd: undefined, stagedManifest }, operation);
+      manifest = stagedManifest;
     }
 
     const writeManifest = options.stagedManifest !== undefined || options.bareAdd !== undefined;
-    const writeLock = !previous || hasPackageChanges(diff);
+    const writeLock = !previous || lockfile.lockfileVersion !== previous.lockfileVersion || hasPackageChanges(diff);
     const canIgnoreFailures =
-      options.ignorePatchFailures && Object.values(lockfile.packages).some((entry) => entry.patch);
+      options.ignorePatchFailures &&
+      [...Object.values(lockfile.packages), ...Object.values(lockfile.shards ?? {})].some((entry) => entry.patch);
     let commitFiles: ManifestInstallReport['commitFiles'];
     if (!operation && (writeManifest || writeLock || canIgnoreFailures)) {
       const writeFiles = async (ignoredPatchFailures: readonly string[] = []): Promise<Result<void>> => {
@@ -396,7 +444,7 @@ export class PackageManifest {
           finalLock = fallback.value;
           saveLock = !previous || hasPackageChanges(this.differ.diff(previous, finalLock));
         }
-        const expected = relaxedPatches ? lockSnapshot.value.contents : undefined;
+        const expected = relaxedPatches || workspaces ? lockSnapshot.value.contents : undefined;
         // A retry may fail the same patch again. Check that the unchanged lock still describes the fallback.
         const lockContents = saveLock
           ? this.lockWriter.serialize(finalLock)
@@ -404,21 +452,32 @@ export class PackageManifest {
             ? expected
             : undefined;
         const files = [
-          ...(writeManifest ? [{ name: 'uapkg.json' as const, contents: this.writer.serialize(manifest) }] : []),
+          ...(writeManifest
+            ? [
+                selectedMember
+                  ? {
+                      name: `${selectedMember.path}/uapkg.json` as const,
+                      contents: this.writer.serialize(selectedMember.original),
+                      expected: selectedMember.contents,
+                    }
+                  : { name: 'uapkg.json' as const, contents: this.writer.serialize(manifest) },
+              ]
+            : []),
           ...(lockContents != null ? [{ name: 'uapkg.lock' as const, contents: lockContents, expected }] : []),
         ];
         return files.length ? this.installWriter.write(this.manifestRoot, files) : ok(undefined);
       };
       if (
-        (options.preview && relaxedPatches) ||
+        (options.preview && (relaxedPatches || !!workspaces)) ||
         canIgnoreFailures ||
         (options.deferGitWrites &&
-          (options.allowUnusedPatches ||
+          (lockfile.lockfileVersion >= SOURCE_LOCKFILE_VERSION ||
+            (previous?.lockfileVersion ?? 0) >= SOURCE_LOCKFILE_VERSION ||
+            options.allowUnusedPatches ||
             [...Object.values(lockfile.packages), ...Object.values(previous?.packages ?? {})].some(
               (entry) => entry.git !== undefined || entry.patch !== undefined,
             ) ||
-            (manifest.kind === 'project' &&
-              Object.values(manifest.overrides ?? {}).some((override) => override.local))))
+            (manifest.kind === 'project' && Object.values(manifest.overrides ?? {}).some((override) => override.link))))
       ) {
         commitFiles = writeFiles;
       } else {
@@ -431,6 +490,7 @@ export class PackageManifest {
       manifest,
       previousLockfile: previous,
       lockfile,
+      ...(workspaces ? { workspaces } : {}),
       minimumReleaseAge: policy.minimumReleaseAge,
       heldBack: graph.value.heldBack,
       ...(commitFiles ? { commitFiles } : {}),
@@ -478,7 +538,7 @@ export class PackageManifest {
     return this.differ.diff(previous, current);
   }
 
-  async checkOutdated(): Promise<Result<OutdatedEntry[]>> {
+  async checkOutdated(member?: string, allMembers?: boolean): Promise<Result<OutdatedEntry[]>> {
     const bag = new DiagnosticBag();
     const manifestResult = await this.readManifest();
     if (!manifestResult.ok) return manifestResult as Result<never>;
@@ -486,7 +546,25 @@ export class PackageManifest {
     if (!lockResult.ok) return lockResult as Result<never>;
     bag.mergeArray(lockResult.diagnostics);
 
-    const outdatedResult = await this.outdated.check(manifestResult.value, lockResult.value);
+    let context: WorkspaceContext | undefined;
+    if (isWorkspace(manifestResult.value)) {
+      try {
+        context = await prepareWorkspace(this.manifestRoot, manifestResult.value, lockResult.value);
+      } catch (error) {
+        bag.addError('WORKSPACE_INVALID', error instanceof Error ? error.message : String(error), {
+          root: this.manifestRoot,
+        });
+        return bag.toFailure();
+      }
+      bag.mergeArray(context.diagnostics);
+    }
+    const outdatedResult = await this.outdated.check(
+      context?.manifest ?? manifestResult.value,
+      lockResult.value,
+      context,
+      member,
+      allMembers,
+    );
     if (!outdatedResult.ok) {
       bag.mergeArray(outdatedResult.diagnostics);
       return bag.toFailure();
@@ -494,7 +572,7 @@ export class PackageManifest {
     return bag.toResult(outdatedResult.value);
   }
 
-  async explainWhy(target: PackageName): Promise<Result<WhyResult>> {
+  async explainWhy(target: PackageName, member?: string, allMembers?: boolean): Promise<Result<WhyResult>> {
     const bag = new DiagnosticBag();
     const lockResult = await this.readLockfileOptional();
     if (!lockResult.ok) return lockResult as Result<never>;
@@ -502,7 +580,8 @@ export class PackageManifest {
 
     const graphResult = await this.resolve({ previousLockfile: lockResult.value, ignoreReleaseAge: true });
     if (!graphResult.ok) return graphResult as Result<never>;
-    return bag.toResult(this.whyGraph.explain(graphResult.value, target));
+    bag.mergeArray(graphResult.diagnostics);
+    return bag.toResult(this.whyGraph.explain(graphResult.value, target, member, allMembers));
   }
 
   async getLockfileForReadOnly(): Promise<Result<Lockfile>> {

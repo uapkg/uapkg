@@ -1,6 +1,7 @@
 import type { PackageName } from '@uapkg/common-schema';
-import type { Dependency, LockDependency, Lockfile, Manifest } from '@uapkg/package-manifest-schema';
+import type { Dependency, LockDependency, Lockfile, Manifest, ProjectOverride } from '@uapkg/package-manifest-schema';
 import type { Result } from '@uapkg/diagnostics';
+import type { PackageRegistryManifest } from '@uapkg/registry-core';
 import type { DependencyBucket } from '#package-manifest/core/DependencyMutator.ts';
 
 /** Options shared by manifest operations. */
@@ -22,16 +23,31 @@ export interface PackageNode {
   readonly registry: string;
   readonly integrity: string;
   readonly gitTree?: string;
+  readonly local?: string;
+  readonly override?: string;
+  readonly overrideInputs?: Record<string, string>;
+  readonly shards?: Record<string, Dependency>;
   readonly git?: LockDependency['git'];
   readonly dependencies: ReadonlyMap<string, PackageNode>;
 }
 
 /** Options for the Resolver. */
 export interface ResolverOptions {
+  readonly workspaces?: import('#package-manifest/workspaces/Workspace.ts').WorkspaceContext;
+  readonly member?: string;
+  readonly allMembers?: boolean;
+  readonly workspace?: string;
+  readonly shardTargets?: readonly string[];
+  /** Verified registry record already read to determine the dependency kind for an add. */
+  readonly prefetchedPackage?: {
+    readonly registry: string;
+    readonly name: string;
+    readonly manifest: PackageRegistryManifest;
+  };
   /** Registry context for Git dependencies declared at the project root. */
   readonly gitDefaultRegistry?: string;
   /** Overrides to apply before resolution (from project manifest). */
-  readonly overrides?: Record<string, Dependency>;
+  readonly overrides?: Record<string, ProjectOverride>;
   /** If true, use lockfile and skip fresh resolution. */
   readonly frozen?: boolean;
   readonly previousLockfile?: Lockfile | null;
@@ -63,6 +79,7 @@ export interface HeldBackRelease {
 }
 
 export interface ManifestInstallReport {
+  readonly workspaces?: import('#package-manifest/workspaces/Workspace.ts').WorkspaceContext;
   readonly manifest: Manifest;
   readonly previousLockfile: Lockfile | null;
   readonly lockfile: Lockfile;
@@ -89,6 +106,12 @@ export interface ManifestInstallOptions extends ResolverOptions {
 
 /** The result of dependency resolution. */
 export interface ResolvedGraph {
+  /** Project-owned member roots and catalog pins, distinct from enabling a plugin. */
+  readonly workspaces?: Lockfile['workspaces'];
+  readonly shardGraph?: Pick<Lockfile, 'shards' | 'rootShards'> & {
+    owners: Record<string, Record<string, string>>;
+    memberIds?: Record<string, string>;
+  };
   readonly heldBack: readonly HeldBackRelease[];
   /** One node per unique (registry + name + version). */
   readonly nodes: ReadonlyMap<string, PackageNode>;

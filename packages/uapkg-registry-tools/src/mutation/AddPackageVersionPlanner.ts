@@ -8,7 +8,7 @@ import {
   DiagnosticBag,
   type Result,
 } from '@uapkg/diagnostics';
-import { type PackageRegistryManifest, type RegistryVersion, RegistryVersionSchema } from '@uapkg/registry-schema';
+import { PackageRegistryManifestSchema } from '@uapkg/registry-schema';
 import type { RegistryToolsAggregator } from '#registry-tools/aggregator/RegistryToolsAggregator.ts';
 import type {
   AddPackageVersionRequest,
@@ -19,7 +19,6 @@ import type { ManifestStore } from '#registry-tools/io/ManifestStore.ts';
 import type { RegistryRepoPaths } from '#registry-tools/paths/RegistryRepoPaths.ts';
 import type { DependencyReachabilityValidator } from '#registry-tools/validation/DependencyReachabilityValidator.ts';
 import type { ExternalRegistryPolicyValidator } from '#registry-tools/validation/ExternalRegistryPolicyValidator.ts';
-import { sortVersionsNewestFirst } from '#registry-tools/mutation/VersionSorter.ts';
 
 /**
  * Plans the addition of a single package version.
@@ -41,19 +40,29 @@ export class AddPackageVersionPlanner {
     const bag = new DiagnosticBag();
     const manifestPath = this.paths.manifestPath(request.packageName);
 
-    // 1. Validate the version record before doing anything else.
-    const versionResult = RegistryVersionSchema.safeParse(request.registryVersion);
-    if (!versionResult.success) {
-      const issues = versionResult.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
+    const existing = this.store.exists(request.packageName) ? await this.store.read(request.packageName) : null;
+    if (existing && !existing.ok) return existing;
+    const base = existing?.value;
+
+    // Validate the incoming release in its package context, including shard-only restrictions.
+    const candidate = PackageRegistryManifestSchema.safeParse({
+      name: request.packageName,
+      kind: request.kind === undefined ? base?.kind : request.kind,
+      packageSource: request.packageSource,
+      versions: { [request.version]: request.registryVersion },
+    });
+    if (!candidate.success) {
+      const issues = candidate.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
       const diag = createSchemaInvalidDiagnostic(`${request.packageName}@${request.version}`, issues);
       bag.add(diag);
       this.aggregator.add(diag);
       return bag.toFailure();
     }
 
+    const version = candidate.data.versions[request.version];
     if (!this.policy.allowGitDependencies) {
-      for (const bucket of ['dependencies', 'devDependencies', 'peerDependencies'] as const) {
-        for (const [dependency, dep] of Object.entries(versionResult.data[bucket] ?? {})) {
+      for (const bucket of ['dependencies', 'devDependencies', 'peerDependencies', 'shards'] as const) {
+        for (const [dependency, dep] of Object.entries(version[bucket] ?? {})) {
           if (!dep.git) continue;
           const diag = createDiagnostic(
             'REGISTRY_TOOLS_GIT_DEPENDENCY_DENIED',
@@ -67,98 +76,66 @@ export class AddPackageVersionPlanner {
       }
     }
 
-    // 2. Load existing manifest, if any.
-    const existing = this.store.exists(request.packageName) ? await this.store.read(request.packageName) : null;
-
-    let baseManifest: PackageRegistryManifest;
-    let isCreate = false;
-
-    if (existing) {
-      if (existing.ok) {
-        baseManifest = existing.value;
-
-        // Name mismatch — package on disk identifies as a different name.
-        if (baseManifest.name !== request.packageName) {
-          const diag = createRegistryToolsPathMismatchDiagnostic(
-            request.packageName,
-            this.paths.manifestPath(baseManifest.name),
-            manifestPath,
-          );
-          bag.add(diag);
-          this.aggregator.add(diag);
-        }
-
-        // Source mismatch — protect against accidental source changes.
-        if (
-          baseManifest.packageSource.type !== request.packageSource.type ||
-          baseManifest.packageSource.url !== request.packageSource.url
-        ) {
-          const diag = createRegistryToolsPackageSourceMismatchDiagnostic(
-            request.packageName,
-            baseManifest.packageSource,
-            request.packageSource,
-          );
-          bag.add(diag);
-          this.aggregator.add(diag);
-        }
-      } else {
-        // Read error other than "missing" — propagate.
-        bag.mergeArray(existing.diagnostics);
-        return bag.toFailure();
-      }
-    } else {
-      if (!request.createPackageManifestIfMissing) {
-        const diag = createRegistryToolsPackageMissingDiagnostic(request.packageName, manifestPath);
+    if (base) {
+      if (base.name !== request.packageName) {
+        const diag = createRegistryToolsPathMismatchDiagnostic(
+          request.packageName,
+          this.paths.manifestPath(base.name),
+          manifestPath,
+        );
         bag.add(diag);
         this.aggregator.add(diag);
-        return bag.toFailure();
       }
-      isCreate = true;
-      baseManifest = {
-        name: request.packageName,
-        packageSource: request.packageSource,
-        versions: {},
-      };
-    }
 
-    // 3. Duplicate version check.
-    const versionsRecord = baseManifest.versions as unknown as Record<string, RegistryVersion>;
-    if (versionsRecord[request.version] && !request.overwriteExistingVersion) {
-      const diag = createRegistryToolsVersionExistsDiagnostic(request.packageName, request.version);
+      const kind = base.kind ?? 'plugin';
+      if (candidate.data.kind !== kind) {
+        const diag = createSchemaInvalidDiagnostic(manifestPath, [
+          `Cannot change the kind of "${request.packageName}" from ${kind} to ${candidate.data.kind}.`,
+        ]);
+        bag.add(diag);
+        this.aggregator.add(diag);
+      }
+
+      if (
+        base.packageSource.type !== request.packageSource.type ||
+        base.packageSource.url !== request.packageSource.url
+      ) {
+        const diag = createRegistryToolsPackageSourceMismatchDiagnostic(
+          request.packageName,
+          base.packageSource,
+          request.packageSource,
+        );
+        bag.add(diag);
+        this.aggregator.add(diag);
+      }
+
+      if (base.versions[request.version] && !request.overwriteExistingVersion) {
+        const diag = createRegistryToolsVersionExistsDiagnostic(request.packageName, request.version);
+        bag.add(diag);
+        this.aggregator.add(diag);
+      }
+    } else if (!request.createPackageManifestIfMissing) {
+      const diag = createRegistryToolsPackageMissingDiagnostic(request.packageName, manifestPath);
       bag.add(diag);
       this.aggregator.add(diag);
-      // Continue — surface other diagnostics too — but plan will be rejected.
+      return bag.toFailure();
     }
 
-    // 4. Build candidate next manifest.
-    const nextVersions: Record<string, RegistryVersion> = {
-      ...versionsRecord,
-      [request.version]: versionResult.data,
-    };
-    const sortedKeys = sortVersionsNewestFirst(Object.keys(nextVersions));
-    const sortedNextVersions: Record<string, RegistryVersion> = {};
-    for (const k of sortedKeys) {
-      const v = nextVersions[k];
-      if (v) sortedNextVersions[k] = v;
-    }
+    const nextManifest = this.store.normalize({
+      ...candidate.data,
+      versions: { ...base?.versions, ...candidate.data.versions },
+    });
 
-    const nextManifest: PackageRegistryManifest = {
-      name: request.packageName,
-      packageSource: request.packageSource,
-      versions: sortedNextVersions as unknown as PackageRegistryManifest['versions'],
-    };
-
-    // 5. External-registry policy on the candidate manifest.
     const ext = this.externalRegistry.validate(nextManifest);
     bag.mergeArray(ext.diagnostics);
 
-    // 6. Dependency reachability on the new version only.
-    const dep = await this.dependencyReachability.validate(request.packageName, request.version, versionResult.data);
+    // Only the new version introduces dependency requirements.
+    const dep = await this.dependencyReachability.validate(request.packageName, request.version, version);
     bag.mergeArray(dep.diagnostics);
 
-    const operation = isCreate
-      ? ({ kind: 'create-manifest', path: manifestPath } as const)
-      : ({ kind: 'update-manifest', path: manifestPath } as const);
+    const operation = base
+      ? ({ kind: 'update-manifest', path: manifestPath } as const)
+      : ({ kind: 'create-manifest', path: manifestPath } as const);
 
     return bag.toResult({
       operations: [operation],

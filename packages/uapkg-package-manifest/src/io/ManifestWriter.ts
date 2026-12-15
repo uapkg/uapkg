@@ -34,6 +34,7 @@ export class ManifestWriter {
   private toSerializableManifest(manifest: Manifest): Record<string, unknown> {
     const next: Record<string, unknown> = {
       ...manifest,
+      shards: toDependencyRecordDeclaration(manifest.shards),
       dependencies: toDependencyRecordDeclaration(manifest.dependencies),
       devDependencies: toDependencyRecordDeclaration(manifest.devDependencies),
       peerDependencies: toDependencyRecordDeclaration(manifest.peerDependencies),

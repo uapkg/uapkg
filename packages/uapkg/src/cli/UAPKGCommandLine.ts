@@ -46,6 +46,18 @@ export type UAPKGRegistryRequestStatus =
 export type UAPKGConfigScope = 'global' | 'local';
 export type UAPKGOutputFormat = 'text' | 'json';
 
+interface WorkspaceOption {
+  workspace?: string;
+}
+
+interface WorkspaceOptions extends WorkspaceOption {
+  workspaces?: boolean;
+}
+
+function selectedWorkspaces({ workspace, workspaces }: WorkspaceOptions) {
+  return { ...(workspace !== undefined && { workspace }), ...(workspaces && { workspaces }) };
+}
+
 interface BaseCommandLine {
   command: UAPKGCommandName;
   cwd: string;
@@ -53,11 +65,12 @@ interface BaseCommandLine {
 
 export interface InitCommandLine extends BaseCommandLine {
   command: 'init';
-  type?: 'project' | 'plugin';
+  type?: 'project' | 'plugin' | 'shard';
   name?: string;
 }
 
-export interface AddCommandLine extends BaseCommandLine, PatchPolicyOptions {
+export interface AddCommandLine extends WorkspaceOption, BaseCommandLine, PatchPolicyOptions {
+  shard?: boolean;
   branch?: string;
   commit?: string;
   subdirectory?: string;
@@ -84,7 +97,8 @@ export interface InstallCommandLine extends BaseCommandLine, PatchPolicyOptions 
   outputFormat: UAPKGOutputFormat;
 }
 
-export interface UpdateCommandLine extends BaseCommandLine, PatchPolicyOptions {
+export interface UpdateCommandLine extends WorkspaceOptions, BaseCommandLine, PatchPolicyOptions {
+  shard?: boolean;
   ignoreScripts?: boolean;
   command: 'update';
   specs: string[];
@@ -121,7 +135,7 @@ export interface RegistryCommandLine extends BaseCommandLine {
   output: UAPKGOutputFormat;
 }
 
-export interface PackCommandLine extends BaseCommandLine {
+export interface PackCommandLine extends WorkspaceOption, BaseCommandLine {
   ignoreScripts?: boolean;
   command: 'pack';
   dryRun: boolean;
@@ -129,24 +143,24 @@ export interface PackCommandLine extends BaseCommandLine {
   outFile?: string;
 }
 
-export interface OutdatedCommandLine extends BaseCommandLine {
+export interface OutdatedCommandLine extends WorkspaceOptions, BaseCommandLine {
   command: 'outdated';
   outputFormat: UAPKGOutputFormat;
 }
 
-export interface WhyCommandLine extends BaseCommandLine {
+export interface WhyCommandLine extends WorkspaceOptions, BaseCommandLine {
   command: 'why';
   target: string;
   outputFormat: UAPKGOutputFormat;
 }
 
-export interface ListCommandLine extends BaseCommandLine {
+export interface ListCommandLine extends WorkspaceOptions, BaseCommandLine {
   command: 'list';
   depth: number;
   outputFormat: UAPKGOutputFormat;
 }
 
-export interface RunCommandLine extends BaseCommandLine {
+export interface RunCommandLine extends WorkspaceOptions, BaseCommandLine {
   command: 'run';
   name?: string;
   args: readonly string[];
@@ -156,7 +170,9 @@ export interface RunCommandLine extends BaseCommandLine {
   outputFormat: UAPKGOutputFormat;
 }
 
-export interface RemoveCommandLine extends BaseCommandLine, PatchPolicyOptions {
+export interface RemoveCommandLine extends WorkspaceOption, BaseCommandLine, PatchPolicyOptions {
+  dryRun?: boolean;
+  shard?: boolean;
   ignoreScripts?: boolean;
   command: 'remove';
   packageName: string;
@@ -285,7 +301,8 @@ export interface CommonCommandLineOptions {
   cwd?: string;
 }
 
-export interface AddCommandLineOptions extends CommonCommandLineOptions, PatchPolicyOptions {
+export interface AddCommandLineOptions extends WorkspaceOption, CommonCommandLineOptions, PatchPolicyOptions {
+  shard?: boolean;
   branch?: string;
   commit?: string;
   subdirectory?: string;
@@ -309,25 +326,26 @@ export interface InstallOrUpdateCommandLineOptions extends CommonCommandLineOpti
   outputFormat?: UAPKGOutputFormat;
 }
 
-export interface UpdateFactoryOptions extends InstallOrUpdateCommandLineOptions {
+export interface UpdateFactoryOptions extends WorkspaceOptions, InstallOrUpdateCommandLineOptions {
+  shard?: boolean;
   specs?: string[];
   recursive?: boolean;
 }
 
-export interface OutdatedFactoryOptions extends CommonCommandLineOptions {
+export interface OutdatedFactoryOptions extends WorkspaceOptions, CommonCommandLineOptions {
   outputFormat?: UAPKGOutputFormat;
 }
 
-export interface WhyFactoryOptions extends CommonCommandLineOptions {
+export interface WhyFactoryOptions extends WorkspaceOptions, CommonCommandLineOptions {
   outputFormat?: UAPKGOutputFormat;
 }
 
-export interface ListFactoryOptions extends CommonCommandLineOptions {
+export interface ListFactoryOptions extends WorkspaceOptions, CommonCommandLineOptions {
   depth?: number;
   outputFormat?: UAPKGOutputFormat;
 }
 
-export interface RunFactoryOptions extends CommonCommandLineOptions {
+export interface RunFactoryOptions extends WorkspaceOptions, CommonCommandLineOptions {
   args?: readonly string[];
   ifPresent?: boolean;
   project?: boolean;
@@ -335,7 +353,9 @@ export interface RunFactoryOptions extends CommonCommandLineOptions {
   outputFormat?: UAPKGOutputFormat;
 }
 
-export interface RemoveFactoryOptions extends CommonCommandLineOptions, PatchPolicyOptions {
+export interface RemoveFactoryOptions extends WorkspaceOption, CommonCommandLineOptions, PatchPolicyOptions {
+  dryRun?: boolean;
+  shard?: boolean;
   ignoreScripts?: boolean;
   ignoreReleaseAge?: boolean;
   outputFormat?: UAPKGOutputFormat;
@@ -398,7 +418,7 @@ export interface ConfigGetOptions extends ConfigCommonOptions {
   trace?: boolean;
 }
 
-export interface PackCommandLineOptions extends CommonCommandLineOptions {
+export interface PackCommandLineOptions extends WorkspaceOption, CommonCommandLineOptions {
   ignoreScripts?: boolean;
   dryRun?: boolean;
   allowMissingLfs?: boolean;
@@ -408,7 +428,9 @@ export interface PackCommandLineOptions extends CommonCommandLineOptions {
 export class UAPKGCommandLineFactory {
   constructor(private readonly cwdProvider: () => string = () => process.cwd()) {}
 
-  createInit(options: { type?: 'project' | 'plugin'; name?: string } & CommonCommandLineOptions = {}): InitCommandLine {
+  createInit(
+    options: { type?: 'project' | 'plugin' | 'shard'; name?: string } & CommonCommandLineOptions = {},
+  ): InitCommandLine {
     return {
       command: 'init',
       cwd: this.resolveCwd(options.cwd),
@@ -420,6 +442,8 @@ export class UAPKGCommandLineFactory {
   createAdd(source: string, options: AddCommandLineOptions = {}): AddCommandLine {
     return {
       command: 'add',
+      ...selectedWorkspaces(options),
+      ...(options.shard ? { shard: true } : {}),
       ignorePatchFailures: options.ignorePatchFailures === true,
       allowUnusedPatches: options.allowUnusedPatches === true,
       ...(options.ignoreScripts ? { ignoreScripts: true } : {}),
@@ -457,6 +481,8 @@ export class UAPKGCommandLineFactory {
   createUpdate(options: UpdateFactoryOptions = {}): UpdateCommandLine {
     return {
       command: 'update',
+      ...selectedWorkspaces(options),
+      ...(options.shard ? { shard: true } : {}),
       ignorePatchFailures: options.ignorePatchFailures === true,
       allowUnusedPatches: options.allowUnusedPatches === true,
       ...(options.ignoreScripts ? { ignoreScripts: true } : {}),
@@ -473,6 +499,7 @@ export class UAPKGCommandLineFactory {
   createOutdated(options: OutdatedFactoryOptions = {}): OutdatedCommandLine {
     return {
       command: 'outdated',
+      ...selectedWorkspaces(options),
       cwd: this.resolveCwd(options.cwd),
       outputFormat: options.outputFormat ?? 'text',
     };
@@ -481,6 +508,7 @@ export class UAPKGCommandLineFactory {
   createWhy(target: string, options: WhyFactoryOptions = {}): WhyCommandLine {
     return {
       command: 'why',
+      ...selectedWorkspaces(options),
       cwd: this.resolveCwd(options.cwd),
       target,
       outputFormat: options.outputFormat ?? 'text',
@@ -490,6 +518,7 @@ export class UAPKGCommandLineFactory {
   createList(options: ListFactoryOptions = {}): ListCommandLine {
     return {
       command: 'list',
+      ...selectedWorkspaces(options),
       cwd: this.resolveCwd(options.cwd),
       depth: options.depth ?? 0,
       outputFormat: options.outputFormat ?? 'text',
@@ -499,6 +528,7 @@ export class UAPKGCommandLineFactory {
   createRun(name?: string, options: RunFactoryOptions = {}): RunCommandLine {
     return {
       command: 'run',
+      ...selectedWorkspaces(options),
       cwd: this.resolveCwd(options.cwd),
       name,
       args: options.args ?? [],
@@ -512,6 +542,9 @@ export class UAPKGCommandLineFactory {
   createRemove(packageName: string, options: RemoveFactoryOptions = {}): RemoveCommandLine {
     return {
       command: 'remove',
+      ...selectedWorkspaces(options),
+      ...(options.dryRun ? { dryRun: true } : {}),
+      ...(options.shard ? { shard: true } : {}),
       ignorePatchFailures: options.ignorePatchFailures === true,
       allowUnusedPatches: options.allowUnusedPatches === true,
       ...(options.ignoreScripts ? { ignoreScripts: true } : {}),
@@ -689,6 +722,7 @@ export class UAPKGCommandLineFactory {
   createPack(options: PackCommandLineOptions = {}): PackCommandLine {
     return {
       command: 'pack',
+      ...selectedWorkspaces(options),
       ...(options.ignoreScripts ? { ignoreScripts: true } : {}),
       cwd: this.resolveCwd(options.cwd),
       dryRun: options.dryRun === true,

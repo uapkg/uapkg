@@ -13,7 +13,8 @@ export class InitCommandModule implements UAPKGCommandModule {
         builder
           .option('type', {
             type: 'string',
-            choices: ['project', 'plugin'] as const,
+            alias: 'kind',
+            choices: ['project', 'plugin', 'shard'] as const,
             describe: 'Manifest type',
           })
           .option('name', {

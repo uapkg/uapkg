@@ -87,7 +87,7 @@ describe('decentralized read command authentication isolation', () => {
         registryCore: {
           getOrCreateRegistry: vi.fn(() =>
             ok({
-              resolvePackage: vi.fn(async () => ok({ version: '1.0.0' })),
+              getPackageManifest: vi.fn(async () => ok({ name: 'example', kind: 'plugin', versions: {} })),
             }),
           ),
         },

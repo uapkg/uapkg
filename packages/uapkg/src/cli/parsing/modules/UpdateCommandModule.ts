@@ -1,7 +1,7 @@
 import type { Argv } from 'yargs';
 import { createUAPKGCommandLineFactory } from '#cli/cli/UAPKGCommandLine.ts';
 import type { CommandLineSink, UAPKGCommandModule } from '#cli/cli/parsing/contracts/UAPKGCommandModule.ts';
-import { withPatchPolicyOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
+import { withWorkspaceOptions, withPatchPolicyOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
 
 export class UpdateCommandModule implements UAPKGCommandModule {
   private readonly factory = createUAPKGCommandLineFactory();
@@ -11,8 +11,9 @@ export class UpdateCommandModule implements UAPKGCommandModule {
       'update [specs..]',
       'Update dependencies and the lockfile',
       (builder) =>
-        withPatchPolicyOptions(builder)
+        withWorkspaceOptions(withPatchPolicyOptions(builder))
           .positional('specs', { type: 'string', array: true, describe: 'Package names with optional version ranges' })
+          .option('shard', { type: 'boolean', default: false, describe: 'Target the shards section' })
           .option('ignore-scripts', {
             type: 'boolean',
             default: false,
@@ -39,7 +40,10 @@ export class UpdateCommandModule implements UAPKGCommandModule {
         const specs = Array.isArray(specsArg) ? (specsArg.filter((v) => typeof v === 'string') as string[]) : [];
         sink.set(
           this.factory.createUpdate({
+            workspace: argv.workspace,
+            workspaces: argv.workspaces,
             cwd: process.cwd(),
+            shard: argv.shard,
             ignoreScripts: argv['ignore-scripts'],
             ignorePatchFailures: argv['ignore-patch-failures'],
             allowUnusedPatches: argv['allow-unused-patches'],

@@ -49,12 +49,22 @@ export const PackageClaimsSchema = z
   .object({
     name: PackageNameSchema,
     version: PackageVersionSchema,
+    kind: z.enum(['plugin', 'shard']).optional(),
+    shards: ClaimedDependencyRecordSchema.optional(),
     private: z.boolean(),
     dependencies: ClaimedDependencyRecordSchema,
     devDependencies: ClaimedDependencyRecordSchema,
     peerDependencies: ClaimedDependencyRecordSchema,
   })
-  .strict();
+  .strict()
+  .refine(
+    (claims) =>
+      claims.kind !== 'shard' ||
+      [claims.dependencies, claims.devDependencies, claims.peerDependencies].every(
+        (bucket) => !Object.keys(bucket).length,
+      ),
+    'A shard can depend only on other shards.',
+  );
 
 export type ClaimedDependency = z.infer<typeof ClaimedDependencySchema>;
 export type PackageClaims = z.infer<typeof PackageClaimsSchema>;

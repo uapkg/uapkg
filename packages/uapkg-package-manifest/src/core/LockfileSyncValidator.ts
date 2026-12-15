@@ -31,7 +31,7 @@ export class LockfileSyncValidator {
     const registries = this.config?.get('registries');
     for (const registry of new Set(
       Object.values(lockfile.packages)
-        .filter((entry) => !entry.git)
+        .filter((entry) => !entry.git && !entry.local)
         .map((entry) => entry.registry),
     )) {
       if (registries && typeof registries === 'object' && !Object.hasOwn(registries, registry)) {
@@ -45,6 +45,7 @@ export class LockfileSyncValidator {
     const configuredRegistry = this.config?.get('registry');
     const graph = await this.resolver.resolve(manifest, {
       ...options,
+      workspace: this.workspace,
       gitDefaultRegistry:
         options?.gitDefaultRegistry ?? (typeof configuredRegistry === 'string' ? configuredRegistry : undefined),
       previousLockfile: lockfile,
@@ -67,6 +68,18 @@ export class LockfileSyncValidator {
       return sortLockfileSyncIssues(issues);
     }
     const diff = this.differ.diff(lockfile, patched.value);
+    if (diff.workspacesChanged)
+      issues.push({
+        severity: 'error',
+        code: 'LOCKFILE_WORKSPACE_MISMATCH',
+        message: 'Workspace membership, declarations or catalog selections differ from uapkg.lock. Run uapkg install.',
+      });
+    if (diff.shardsChanged)
+      issues.push({
+        severity: 'error',
+        code: 'LOCKFILE_SHARD_MISMATCH',
+        message: 'The shard graph differs from uapkg.lock. Run uapkg install.',
+      });
     for (const { name } of diff.removed) {
       issues.push({
         severity: 'error',

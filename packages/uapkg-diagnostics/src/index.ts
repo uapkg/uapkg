@@ -197,6 +197,8 @@ export {
 // --- Resolver family ---
 export type {
   CircularDepDiagnostic,
+  OverrideRangeMismatchDiagnostic,
+  PackageKindMismatchDiagnostic,
   PackageNotFoundDiagnostic,
   RegistryNameCollisionDiagnostic,
   ReleaseAgeBlockedDiagnostic,
@@ -207,6 +209,7 @@ export type {
 } from '#diagnostics/resolver/ResolverDiagnostics.ts';
 export {
   createCircularDepDiagnostic,
+  createPackageKindMismatchDiagnostic,
   createPackageNotFoundDiagnostic,
   createRegistryNameCollisionDiagnostic,
   createReleaseAgeBlockedDiagnostic,

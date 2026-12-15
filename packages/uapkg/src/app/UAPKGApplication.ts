@@ -32,6 +32,7 @@ import { WhyCommand } from '#cli/commands/WhyCommand.ts';
 import { InkPromptService } from '#cli/prompts/InkPromptService.tsx';
 import { ProjectContextDetector } from '#cli/prompts/ProjectContextDetector.ts';
 import { CompositionRoot } from '#cli/app/CompositionRoot.ts';
+import { selectWorkspace, type WorkspaceSelection } from '#cli/app/WorkspaceSelection.ts';
 import { gameProjectRoot } from '#cli/app/GameProjectRoot.ts';
 
 function workspaceCommandContext(line: UAPKGCommandLine) {
@@ -91,6 +92,13 @@ export class UAPKGApplication {
       errorHeading: context?.heading,
       minimumReleaseAge: commandLine.minimumReleaseAge,
     };
+    const output = context ?? {
+      command: commandLine.command,
+      json:
+        ('outputFormat' in commandLine && commandLine.outputFormat === 'json') ||
+        ('output' in commandLine && commandLine.output === 'json') ||
+        ('json' in commandLine && commandLine.json === true),
+    };
     let cwd = commandLine.cwd;
     if (gameCommand) {
       try {
@@ -104,7 +112,25 @@ export class UAPKGApplication {
         );
       }
     }
-    const root = new CompositionRoot({ cwd, ...rootOptions });
+    let selection: WorkspaceSelection | undefined;
+    try {
+      selection = await selectWorkspace(commandLine);
+    } catch (error) {
+      return reportWorkspaceFailure(
+        new CompositionRoot({ cwd, ...rootOptions }),
+        output,
+        'WORKSPACE_SELECTION_FAILED',
+        error,
+      );
+    }
+    const compose = (current?: WorkspaceSelection) =>
+      new CompositionRoot({
+        cwd: current?.context.root ?? cwd,
+        initCwd: commandLine.cwd,
+        selection: current,
+        ...rootOptions,
+      });
+    const root = compose(selection);
 
     const changingWorkspace =
       (gameCommand &&
@@ -127,21 +153,33 @@ export class UAPKGApplication {
             await recoverManifestTransactions(root.cwd);
             await recoverPluginTransactions(root.cwd);
           } catch (error) {
-            const output = context ?? {
-              command: commandLine.command,
-              json:
-                ('outputFormat' in commandLine && commandLine.outputFormat === 'json') ||
-                ('json' in commandLine && commandLine.json === true),
-            };
             return reportWorkspaceFailure(root, output, 'WORKSPACE_RECOVERY_FAILED', error);
           }
-          return this.dispatch(commandLine, root);
+          if (!selection) return this.dispatch(commandLine, root);
+          // Waiting for another install or recovering a journal can replace a manifest.
+          // Use its current contents, but never redirect a pending edit to a different member.
+          let refreshed: WorkspaceSelection | undefined;
+          try {
+            refreshed = await selectWorkspace(commandLine);
+            if (
+              !refreshed ||
+              refreshed.context.root !== root.cwd ||
+              refreshed.member?.path !== selection.member?.path ||
+              refreshed.member?.original.name !== selection.member?.original.name ||
+              refreshed.member?.original.kind !== selection.member?.original.kind
+            ) {
+              throw new Error('Workspace selection changed while waiting for the project lock. Retry the command.');
+            }
+          } catch (error) {
+            return reportWorkspaceFailure(root, output, 'WORKSPACE_SELECTION_FAILED', error);
+          }
+          return this.dispatch(commandLine, compose(refreshed));
         });
       }
       return await this.dispatch(commandLine, root);
     } catch (error) {
-      if (!context) throw error;
-      return reportWorkspaceFailure(root, context, 'WORKSPACE_COMMAND_FAILED', error);
+      if (!context && !selection) throw error;
+      return reportWorkspaceFailure(root, output, 'WORKSPACE_COMMAND_FAILED', error);
     }
   }
   private async dispatch(commandLine: UAPKGCommandLine, root: CompositionRoot): Promise<number> {
@@ -172,6 +210,7 @@ export class UAPKGApplication {
 
       case 'add':
         return new AddCommand(root, {
+          shard: commandLine.shard,
           spec: commandLine.source,
           branch: commandLine.branch,
           commit: commandLine.commit,
@@ -191,6 +230,7 @@ export class UAPKGApplication {
 
       case 'update':
         return new UpdateCommand(root, {
+          shard: commandLine.shard,
           specs: commandLine.specs,
           force: commandLine.force,
           dryRun: commandLine.dryRun,
@@ -204,6 +244,8 @@ export class UAPKGApplication {
 
       case 'remove':
         return new RemoveCommand(root, {
+          dryRun: commandLine.dryRun,
+          shard: commandLine.shard,
           packageName: commandLine.packageName,
           ignorePatchFailures: commandLine.ignorePatchFailures,
           allowUnusedPatches: commandLine.allowUnusedPatches,
@@ -232,16 +274,17 @@ export class UAPKGApplication {
 
       case 'pack':
         return new PackCommand({
-          cwd: commandLine.cwd,
+          cwd: root.selection?.member?.directory ?? root.cwd,
+          projectRoot: root.selection?.context.root,
           dryRun: commandLine.dryRun,
           allowMissingLfs: commandLine.allowMissingLfs,
           ignoreScripts: commandLine.ignoreScripts,
-          outFile: commandLine.outFile,
+          outFile: commandLine.outFile && resolve(commandLine.cwd, commandLine.outFile),
         }).execute();
 
       case 'config':
         return new ConfigCommand({
-          cwd: commandLine.cwd,
+          cwd: root.cwd,
           action: commandLine.action,
           pathToProperty: commandLine.path,
           rawValue: commandLine.value,

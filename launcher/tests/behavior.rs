@@ -39,6 +39,7 @@ fn diagnostic_requests_obey_boolean_order_delimiter_and_cli_value_boundaries() {
         vec!["--debug-info", "--debug-info=false"],
         vec!["--", "--debug-info"],
         vec!["--registry", "--debug-info"],
+        vec!["--workspace", "--debug-info"],
         vec!["--config", "--debug-info=true"],
         vec!["--branch", "--debug-info"],
         vec!["--commit", "--debug-info"],
@@ -303,7 +304,12 @@ fn nearest_game_project_owns_the_pin_and_plugin_versions_do_not() {
         &plugin.join("uapkg.json"),
         json!({"kind":"plugin","version":"99.0.0"}),
     );
-    let cwd = plugin.join("Source");
+    let shard = plugin.join("Source/Shard");
+    write(
+        &shard.join("uapkg.json"),
+        json!({"kind":"shard","version":"98.0.0"}),
+    );
+    let cwd = shard.join("src");
     fs::create_dir(&cwd).unwrap();
     assert_eq!(
         discover_project(&cwd).unwrap().unwrap().version.as_deref(),

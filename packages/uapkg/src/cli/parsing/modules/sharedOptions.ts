@@ -43,3 +43,21 @@ export function resolveScope(global: boolean, local: boolean) {
 
   return undefined;
 }
+
+export function withWorkspaceOption<T>(parser: Argv<T>) {
+  return parser.option('workspace', {
+    type: 'string',
+    requiresArg: true,
+    describe: 'Select a workspace member by package name',
+    coerce: (value: unknown) => {
+      if (typeof value !== 'string' || !value.trim()) throw new Error('--workspace requires one package name');
+      return value;
+    },
+  });
+}
+
+export function withWorkspaceOptions<T>(parser: Argv<T>) {
+  return withWorkspaceOption(parser)
+    .option('workspaces', { type: 'boolean', describe: 'Select all workspace members except the root project' })
+    .conflicts('workspace', 'workspaces');
+}

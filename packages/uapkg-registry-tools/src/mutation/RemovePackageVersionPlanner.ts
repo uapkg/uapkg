@@ -63,8 +63,7 @@ export class RemovePackageVersionPlanner {
     delete nextVersions[request.version];
 
     const nextManifest: PackageRegistryManifest = {
-      name: manifest.name,
-      packageSource: manifest.packageSource,
+      ...manifest,
       versions: nextVersions as unknown as PackageRegistryManifest['versions'],
     };
 

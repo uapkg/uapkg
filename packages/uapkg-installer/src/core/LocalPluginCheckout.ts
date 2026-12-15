@@ -1,18 +1,19 @@
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { PackageNameSchema, type InstallPath } from '@uapkg/common-schema';
+import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
+import { InstallPathSchema, PackageNameSchema, type InstallPath } from '@uapkg/common-schema';
 import { InstallPathResolver } from '@uapkg/package-manifest';
 import {
   defaultPluginInstallPath,
   PluginManifestSchema,
   type Dependency,
+  type LockDependency,
   type Lockfile,
   type Manifest,
 } from '@uapkg/package-manifest-schema';
 import { SemverSelectionPolicy } from '@uapkg/registry-core';
 import { changedPluginEntries, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
-import { workspaceInstallEntry } from '#installer/core/WorkspaceInstallPath.ts';
+import { containsPath, workspaceInstallEntry } from '#installer/core/WorkspaceInstallPath.ts';
 
 export interface LocalPluginTarget {
   workspace: string;
@@ -80,9 +81,34 @@ export async function matchesReplacementPlugin(path: string, expected: Replaceme
   }
 }
 
+export function declaredLocalPath(name: string, manifest?: Manifest) {
+  for (const bucket of [manifest?.dependencies, manifest?.devDependencies, manifest?.peerDependencies]) {
+    if (bucket && Object.hasOwn(bucket, name) && bucket[name]?.local) return bucket[name].local;
+  }
+}
+
+/** Resolution records the winning selector. A more specific rule replaces the entire bare rule. */
+export function activeOverride(manifest: Manifest | undefined, name: string, entry?: LockDependency) {
+  const overrides = manifest?.kind === 'project' ? manifest.overrides : undefined;
+  const key = entry?.override ?? name;
+  return overrides && Object.hasOwn(overrides, key) ? overrides[key] : undefined;
+}
+
 export function pluginInstallPath(name: string, lockfile: Lockfile | null, manifest?: Manifest): InstallPath {
   const locked = lockfile && lockedPlugin(lockfile, name);
-  return InstallPathResolver.projectPathFor(manifest, name) ?? locked?.git?.path ?? defaultPluginInstallPath(name);
+  if (locked?.local) {
+    for (const folder of [declaredLocalPath(name, manifest), locked.local]) {
+      if (!folder) continue;
+      const path = posix.normalize(folder);
+      if (path.startsWith('Plugins/') || (process.platform === 'win32' && /^Plugins\//i.test(path)))
+        return InstallPathSchema.parse(path);
+    }
+  }
+  return (
+    InstallPathResolver.projectPathFor(manifest, name, locked?.override) ??
+    locked?.git?.path ??
+    defaultPluginInstallPath(name)
+  );
 }
 
 export function lockedPlugin(lockfile: Lockfile, name: string) {
@@ -91,14 +117,10 @@ export function lockedPlugin(lockfile: Lockfile, name: string) {
   return lockfile.packages[PackageNameSchema.parse(name)];
 }
 
-export function containsPath(root: string, other: string) {
-  const path = relative(root, other);
-  return !isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep);
-}
-
 export async function identifyCheckout(target: LocalPluginTarget, checkout: string) {
   const { workspace, name, lockfile, installPath } = target;
   const entry = lockedPlugin(lockfile, name);
+  if (entry.local) throw new Error(`Cannot link local dependency ${name}. Edit its local: path in uapkg.json instead.`);
   const game = await realpath(workspace);
   const requested = resolve(workspace, checkout);
   const source = await realpath(requested).catch((error: NodeJS.ErrnoException) => {
@@ -123,6 +145,9 @@ export async function identifyCheckout(target: LocalPluginTarget, checkout: stri
   }
   const children = await readdir(source, { withFileTypes: true });
   const descriptor = descriptorFromEntries(local, children);
+  if (lockfile.shards && descriptor.toLowerCase() === 'uapkgshardrules') {
+    throw new Error('UapkgShardRules.uplugin is reserved for the project shard build rules.');
+  }
   const expected = target.expectedDescriptor ?? entry.git?.descriptor;
   if (expected && expected.toLowerCase() !== descriptor.toLowerCase()) {
     throw new Error(
@@ -144,42 +169,86 @@ export async function identifyCheckout(target: LocalPluginTarget, checkout: stri
     for (const bucket of [manifest.dependencies, manifest.peerDependencies]) {
       for (const [dependency, requirement] of Object.entries(bucket ?? {})) {
         const child = Object.hasOwn(lockfile.packages, dependency) ? lockedPlugin(lockfile, dependency) : undefined;
-        const overrides = target.manifest?.kind === 'project' ? target.manifest.overrides : undefined;
-        const override = overrides && Object.hasOwn(overrides, dependency) ? overrides[dependency] : undefined;
-        if (!child || !sameRequirement(child, requirement, entry.registry, override, policy)) {
+        const override = activeOverride(target.manifest, dependency, child);
+        if (!child || !(await sameRequirement(game, source, child, requirement, entry.registry, override, policy))) {
           throw new Error(
-            `The plugin in "${local}" requires a version or source of ${dependency} that is missing from uapkg.lock.\nUpdate the project dependencies to include it before linking ${name}.`,
+            `The plugin in "${local}" requires a version or source of ${dependency} that is missing from uapkg.lock.\nUpdate the project dependencies before linking ${name}, or declare it using local: to resolve the checkout's own dependencies.`,
           );
         }
       }
     }
+    await checkPluginShards(game, source, manifest, entry, lockfile, target.manifest);
   }
   return { source, local, descriptor, destination: entryPath };
 }
 
-function sameRequirement(
-  child: ReturnType<typeof lockedPlugin>,
+/** Shards are resolved per consumer. A matching version elsewhere in the project cannot satisfy this edge. */
+export async function checkPluginShards(
+  workspace: string,
+  source: string,
+  manifest: Manifest,
+  entry: LockDependency,
+  lock: Lockfile,
+  project?: Manifest,
+) {
+  const policy = new SemverSelectionPolicy();
+  for (const [name, requirement] of Object.entries(manifest.shards ?? {})) {
+    const id = entry.shards?.[PackageNameSchema.parse(name)];
+    const shard = id && lock.shards?.[id];
+    if (
+      !shard ||
+      shard.name !== name ||
+      !!shard.local !== !!requirement.local ||
+      !(await sameRequirement(
+        workspace,
+        source,
+        shard,
+        requirement,
+        entry.registry,
+        activeOverride(project, name, shard),
+        policy,
+      ))
+    ) {
+      throw new Error(
+        `The shard ${name} required by ${manifest.name} is missing or incompatible in uapkg.lock. Update the upstream plugin and run "uapkg install", or use local: for ${manifest.name} to resolve its own shards.`,
+      );
+    }
+  }
+}
+
+async function sameRequirement(
+  workspace: string,
+  checkout: string,
+  child: LockDependency & { gitSelectors?: readonly string[] },
   requirement: Dependency,
   parentRegistry: string,
-  override: Dependency | undefined,
+  override: ReturnType<typeof activeOverride>,
   policy: SemverSelectionPolicy,
 ) {
-  const source = override?.git ? override : requirement.git ? requirement : undefined;
+  if (requirement.local) {
+    if (!child.local || override?.git) return false;
+    const requested = await realpath(resolve(checkout, requirement.local)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+    });
+    return !!requested && relative(resolve(workspace, child.local), requested) === '';
+  }
+  const effective = override && !override.linkOnly ? override : requirement;
+  const source = effective.git ? effective : undefined;
   if (source) {
     if (
       !child.git ||
       child.git.url !== source.git ||
       child.git.subdirectory !== source.subdirectory ||
       (source.commit && child.git.commit.toLowerCase() !== source.commit.toLowerCase()) ||
-      (source.branch && child.git.branch !== source.branch)
+      (source.branch && child.git.branch !== source.branch && !child.gitSelectors?.includes('branch:' + source.branch))
     )
       return false;
-    return !!requirement.git || (!child.git.plain && policy.matches(child.version, requirement.version));
+    return true;
   }
   return (
     !child.git &&
-    child.registry === (requirement.registry ?? parentRegistry) &&
-    policy.matches(child.version, requirement.version)
+    child.registry === (effective.registry ?? requirement.registry ?? parentRegistry) &&
+    policy.matches(child.version, effective.version)
   );
 }
 

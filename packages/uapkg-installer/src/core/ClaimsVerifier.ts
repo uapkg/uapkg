@@ -1,13 +1,14 @@
 import type { PackageName, PackageVersion } from '@uapkg/common-schema';
 import { DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
 import { claimsFromRegistryVersion, compareClaims, readPackageClaimsFromArchive } from '@uapkg/package-claims';
-import type { RegistryVersion } from '@uapkg/registry-schema';
+import type { RegistryPackageKind, RegistryVersion } from '@uapkg/registry-schema';
 
 export interface ClaimsVerificationInput {
   readonly packageName: PackageName;
   readonly version: PackageVersion;
   readonly archivePath: string;
   readonly registryEntry: RegistryVersion;
+  readonly packageKind?: RegistryPackageKind;
   readonly registryType?: 'public' | 'private';
 }
 
@@ -37,7 +38,12 @@ export class ClaimsVerifier {
       return bag.toFailure();
     }
 
-    const registryClaims = claimsFromRegistryVersion(input.packageName, input.version, input.registryEntry);
+    const registryClaims = claimsFromRegistryVersion(
+      input.packageName,
+      input.version,
+      input.registryEntry,
+      input.packageKind,
+    );
     const comparison = compareClaims(packaged.value, registryClaims);
     if (!comparison.equal) {
       bag.addError(

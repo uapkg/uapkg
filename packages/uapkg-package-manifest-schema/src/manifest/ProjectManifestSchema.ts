@@ -1,8 +1,23 @@
-import { CliVersionSelectorSchema } from '@uapkg/common-schema';
+import { CliVersionSelectorSchema, PackageNameSchema } from '@uapkg/common-schema';
 import { z } from 'zod';
 import { BaseManifestSchema } from '#package-manifest-schema/manifest/BaseManifestSchema.ts';
-import { ProjectOverrideSchema } from '#package-manifest-schema/manifest/ProjectOverride.ts';
+import { CatalogEntrySchema, CatalogNameSchema } from '#package-manifest-schema/manifest/DependencySchema.ts';
+import { OverrideSelectorSchema, ProjectOverrideSchema } from '#package-manifest-schema/manifest/ProjectOverride.ts';
 import { ProjectPatchesSchema } from '#package-manifest-schema/manifest/ProjectPatch.ts';
+
+const catalog = z.record(
+  PackageNameSchema.transform((name): string => name),
+  CatalogEntrySchema,
+);
+const memberPattern = z.string().refine((value) => {
+  const pattern = value.replace(/^!/, '');
+  return (
+    pattern.trim().length > 0 &&
+    !pattern.startsWith('/') &&
+    !/[\\:\p{Cc}]/u.test(pattern) &&
+    !pattern.split('/').includes('..')
+  );
+}, 'Use a relative workspace pattern inside the project, such as "Plugins/Game/*".');
 
 /**
  * Project manifest — the root `uapkg.json` for a project.
@@ -11,9 +26,17 @@ import { ProjectPatchesSchema } from '#package-manifest-schema/manifest/ProjectP
  */
 export const ProjectManifestSchema = BaseManifestSchema.extend({
   kind: z.literal('project'),
+  workspaces: z.array(memberPattern).optional(),
+  catalog: catalog.optional(),
+  catalogs: z
+    .record(
+      CatalogNameSchema.refine((name) => name !== 'default', 'Use catalog for the default catalog.'),
+      catalog,
+    )
+    .optional(),
   /** CLI version or tracked alias selected by the native launcher for this project. */
   uapkgVersion: CliVersionSelectorSchema.optional(),
-  overrides: z.record(z.string(), ProjectOverrideSchema).optional(),
+  overrides: z.record(OverrideSelectorSchema, ProjectOverrideSchema).optional(),
   patchedDependencies: ProjectPatchesSchema.optional(),
   dev: z
     .object({

@@ -3,8 +3,8 @@
  *
  * Equivalent to `json-stable-stringify` but zero-dependency.
  */
-export function stableStringify(value: unknown): string {
-  return JSON.stringify(sortDeep(value));
+export function stableStringify(value: unknown, space = 0): string {
+  return JSON.stringify(sortDeep(value), null, space);
 }
 
 function sortDeep(value: unknown): unknown {

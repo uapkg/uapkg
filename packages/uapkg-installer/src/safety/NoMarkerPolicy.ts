@@ -18,6 +18,7 @@ export class NoMarkerPolicy implements SafetyPolicy {
 
   async evaluate(context: SafetyContext): Promise<SafetyEvaluation> {
     const action = context.action;
+    if (action.local) return { kind: 'allow' }; // Local sources are read-only. Mounts require a matching receipt.
     if (action.git) return { kind: 'allow' }; // Git ownership is verified against the installed file receipt.
     if (action.type !== 'add' && action.type !== 'update') return { kind: 'allow' };
 

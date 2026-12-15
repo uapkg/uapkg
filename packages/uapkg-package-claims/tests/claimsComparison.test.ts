@@ -1,5 +1,5 @@
 import { PackageNameSchema, PackageVersionSchema } from '@uapkg/common-schema';
-import { RegistryVersionSchema } from '@uapkg/registry-schema';
+import { PackageRegistryManifestSchema } from '@uapkg/registry-schema';
 import { describe, expect, it } from 'vite-plus/test';
 import { claimsFromRegistryVersion, compareClaims, normalizePackageClaims, type PackageClaims } from '../src/index.ts';
 
@@ -19,7 +19,8 @@ function packagedClaims(overrides: Partial<Record<string, unknown>> = {}): Packa
 }
 
 function registryEntry(overrides: Partial<Record<string, unknown>> = {}) {
-  return RegistryVersionSchema.parse({
+  const { kind, ...fields } = overrides;
+  const entry = {
     meta: { publishedAt: 1_700_000_000 },
     gitTree: 'a'.repeat(40),
     releaseFiles: {
@@ -29,11 +30,47 @@ function registryEntry(overrides: Partial<Record<string, unknown>> = {}) {
       },
     },
     dependencies: { foo: '^1.0.0' },
-    ...overrides,
-  });
+    ...fields,
+  };
+  return PackageRegistryManifestSchema.parse({
+    name: NAME,
+    kind,
+    packageSource: { type: 'git', url: 'https://example.com/source' },
+    versions: { [VERSION]: entry },
+  }).versions[VERSION];
 }
 
 describe('compareClaims', () => {
+  it('compares shard edges in both directions and rejects package-kind substitution', () => {
+    const shards = { counter: '^2', shared: { git: 'https://example.test/shared.git', branch: 'stable' } };
+    const packaged = packagedClaims({ shards });
+    const projected = claimsFromRegistryVersion(NAME, VERSION, registryEntry({ shards }));
+    expect(compareClaims(packaged, projected).equal).toBe(true);
+    expect(compareClaims(packagedClaims(), projected).differences.map((d) => d.key)).toEqual(['shards']);
+    expect(compareClaims(packaged, claimsFromRegistryVersion(NAME, VERSION, registryEntry())).equal).toBe(false);
+    const shard = packagedClaims({ kind: 'shard', dependencies: undefined, shards });
+    const entry = registryEntry({ dependencies: undefined, shards });
+    const plugin = claimsFromRegistryVersion(NAME, VERSION, entry);
+    expect(compareClaims(shard, plugin).differences.map((d) => d.key)).toEqual(['kind']);
+    expect(compareClaims(shard, claimsFromRegistryVersion(NAME, VERSION, entry, 'shard')).equal).toBe(true);
+    expect(compareClaims(plugin, claimsFromRegistryVersion(NAME, VERSION, entry, 'plugin')).equal).toBe(true);
+  });
+
+  it('rejects remote checkout paths, invalid package kinds and plugin edges on shards', () => {
+    for (const overrides of [
+      { kind: 'unknown' },
+      { kind: 'project' },
+      { kind: 'shard', dependencies: { other: '*' } },
+      { shards: { common: 'local:../Common' } },
+      { shards: { common: { local: '../Common' } } },
+      { dependencies: { mesh: 'link:../Mesh' } },
+      { peerDependencies: { mesh: 'local:../Mesh' } },
+    ]) {
+      expect(normalizePackageClaims({ name: NAME, version: VERSION, ...overrides }).ok).toBe(false);
+      expect(() => registryEntry(overrides)).toThrow();
+    }
+  });
+
   it('matches identical mandatory cores', () => {
     const packaged = packagedClaims();
     const registry = claimsFromRegistryVersion(NAME, VERSION, registryEntry());

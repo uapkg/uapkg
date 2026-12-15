@@ -1,39 +1,15 @@
-import { PackageNameSchema, PackageVersionSchema } from '@uapkg/common-schema';
 import { DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
-import {
-  DependencyDeclarationSchema,
-  normalizeDependencyDeclaration,
-  PluginOverridesSchema,
-} from '@uapkg/package-manifest-schema';
-import { z } from 'zod';
+import { PublishedManifestSchema, type Dependency } from '@uapkg/package-manifest-schema';
 import {
   type ClaimedDependency,
   type PackageClaims,
   PackageClaimsSchema,
 } from '#package-claims/schema/PackageClaimsSchema.ts';
 
-/**
- * Claims-focused manifest view: validates only the fields that publication
- * claims need and tolerates every unknown member, so a manifest written for
- * a newer client still yields claims for this one.
- */
-const ClaimsManifestSchema = z.looseObject({
-  ...PluginOverridesSchema.shape,
-  name: PackageNameSchema,
-  version: PackageVersionSchema,
-  private: z.boolean().optional(),
-  dependencies: z.record(PackageNameSchema, DependencyDeclarationSchema).optional(),
-  devDependencies: z.record(PackageNameSchema, DependencyDeclarationSchema).optional(),
-  peerDependencies: z.record(PackageNameSchema, DependencyDeclarationSchema).optional(),
-});
-
-function normalizeBucket(
-  bucket: Record<string, z.infer<typeof DependencyDeclarationSchema>> | undefined,
-): Record<string, ClaimedDependency> {
+function normalizeBucket(bucket: Record<string, Dependency> | undefined): Record<string, ClaimedDependency> {
   const result: Record<string, ClaimedDependency> = {};
   if (!bucket) return result;
-  for (const [name, declaration] of Object.entries(bucket)) {
-    const normalized = normalizeDependencyDeclaration(declaration);
+  for (const [name, normalized] of Object.entries(bucket)) {
     // `path` is a local install concern and is never part of published claims.
     result[name] = {
       version: normalized.version,
@@ -52,7 +28,7 @@ function normalizeBucket(
  */
 export function normalizePackageClaims(rawManifest: unknown): Result<PackageClaims> {
   const bag = new DiagnosticBag();
-  const parsed = ClaimsManifestSchema.safeParse(rawManifest);
+  const parsed = PublishedManifestSchema.safeParse(rawManifest);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`);
     bag.addError(
@@ -70,6 +46,8 @@ export function normalizePackageClaims(rawManifest: unknown): Result<PackageClai
     PackageClaimsSchema.parse({
       name: manifest.name,
       version: manifest.version,
+      ...(manifest.kind === 'shard' ? { kind: manifest.kind } : {}),
+      ...(manifest.shards ? { shards: normalizeBucket(manifest.shards) } : {}),
       private: manifest.private ?? false,
       dependencies: normalizeBucket(manifest.dependencies),
       devDependencies: normalizeBucket(manifest.devDependencies),

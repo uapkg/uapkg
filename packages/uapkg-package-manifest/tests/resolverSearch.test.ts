@@ -5,6 +5,8 @@ import { SemverSelectionPolicy, type PackageRegistryManifest, type RegistryCore 
 import { PackageRegistryManifestSchema } from '@uapkg/registry-schema';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import type { ResolverOptions } from '../src/contracts/ManifestTypes.ts';
+import { OutdatedChecker } from '../src/core/OutdatedChecker.ts';
+import { LockfileSync } from '../src/resolver/LockfileSync.ts';
 import { Resolver } from '../src/resolver/Resolver.ts';
 import { ResolutionSearch, type Requirement } from '../src/resolver/ResolutionSearch.ts';
 
@@ -20,12 +22,16 @@ function entry(dependencies: Record<string, string> = {}, age = 864_000) {
   };
 }
 
-function fixture(packages: Record<string, Record<string, ReturnType<typeof entry>>>) {
+function fixture(
+  packages: Record<string, Record<string, ReturnType<typeof entry>>>,
+  kinds: Record<string, 'plugin' | 'shard'> = {},
+) {
   const manifests = new Map<string, PackageRegistryManifest>(
     Object.entries(packages).map(([name, versions]) => [
       name,
       PackageRegistryManifestSchema.parse({
         name,
+        ...(Object.hasOwn(kinds, name) ? { kind: kinds[name] } : {}),
         versions,
         packageSource: { type: 'git', url: 'https://example.test/source' },
       }),
@@ -71,6 +77,253 @@ function selected(result: Awaited<ReturnType<typeof resolve>>) {
   if (!result.ok) throw new Error('No solution');
   return Object.fromEntries([...result.value.nodes.values()].map((node) => [node.name, node.version]));
 }
+
+describe('registry package kind', () => {
+  const project = { kind: 'project', name: 'game', version: '0.1.0' };
+  const versions = { '1.0.0': entry(), '2.0.0': entry() };
+
+  it.each([undefined, 'plugin'] as const)('resolves kind %s only as a plugin', async (kind) => {
+    const f = fixture({ mesh: versions }, kind ? { mesh: kind } : {});
+    expect(selected(await resolve(f, { mesh: '^1' }))).toEqual({ mesh: '1.0.0' });
+    const manifest = ManifestSchema.parse({ ...project, shards: { mesh: '^1' } });
+    expect(await new Resolver(f.core).resolve(manifest)).toMatchObject({
+      ok: false,
+      diagnostics: [
+        {
+          code: 'PACKAGE_KIND_MISMATCH',
+          data: { packageName: 'mesh', actualKind: 'plugin', chain: ['game', 'mesh'] },
+          hint: expect.stringContaining('"dependencies"'),
+        },
+      ],
+    });
+  });
+
+  it('rejects a shard in plugin dependencies even when the previous lock pins a matching version', async () => {
+    const f = fixture({ common: versions }, { common: 'shard' });
+    const previousLockfile = lock({ common: '1.0.0' });
+    expect(await resolve(f, { common: '^1' }, { previousLockfile, frozen: true })).toMatchObject({
+      ok: false,
+      diagnostics: [
+        {
+          code: 'PACKAGE_KIND_MISMATCH',
+          data: { packageName: 'common', actualKind: 'shard' },
+          hint: expect.stringContaining('"shards"'),
+        },
+      ],
+    });
+  });
+
+  it.each(['plugin', 'shard'] as const)(
+    'uses the same %s kind for every version and scopes add metadata by registry',
+    async (kind) => {
+      const f = fixture({ common: versions }, { common: kind });
+      const record = await f.read('common');
+      if (!record.ok) throw new Error('Expected registry fixture');
+      f.read.mockClear();
+      const bucket = kind === 'shard' ? 'shards' : 'dependencies';
+      const manifest = ManifestSchema.parse({ ...project, [bucket]: { common: '^1' } });
+      const resolver = new Resolver(f.core);
+      const prefetchedPackage = { name: 'common', registry: 'default', manifest: record.value };
+      const result = await resolver.resolve(manifest, { prefetchedPackage, nowMs: now * 1000 });
+      expect(f.read).not.toHaveBeenCalled();
+      if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+      const locked = new LockfileSync().buildLockfile(result.value);
+      expect(await new OutdatedChecker(f.core).check(manifest, locked)).toMatchObject({
+        ok: true,
+        value: [{ name: 'common', current: '1.0.0', latest: '2.0.0', status: 'outdated-latest' }],
+      });
+      f.read.mockClear();
+      await resolver.resolve(manifest, { prefetchedPackage: { ...prefetchedPackage, registry: 'other' } });
+      expect(f.read).toHaveBeenCalledWith('common', 'default');
+
+      const changed = fixture({ common: versions }, { common: kind === 'shard' ? 'plugin' : 'shard' });
+      expect(await new OutdatedChecker(changed.core).check(manifest, locked)).toMatchObject({
+        ok: false,
+        diagnostics: [{ code: 'PACKAGE_KIND_MISMATCH' }],
+      });
+    },
+  );
+});
+
+describe('authoritative plugin overrides', () => {
+  const project = { kind: 'project', name: 'game', version: '1.0.0' };
+  const release = (dependencies: Record<string, string> = {}) => entry(dependencies, now - 1_700_000_000);
+  const mesh = { '1.0.0': release(), '1.4.0': release(), '2.0.0': release(), '3.0.0': release() };
+  const graph = {
+    terrain: { '1.0.0': release({ mesh: '^1' }) },
+    inventory: { '1.0.0': release({ mesh: '^2' }) },
+    mesh,
+  };
+
+  it('replaces incompatible transitive demands and only warns about consumers of the final graph', async () => {
+    const f = fixture(graph);
+    const manifest = ManifestSchema.parse({
+      ...project,
+      dependencies: { terrain: '*', inventory: '*' },
+      overrides: { mesh: { version: '2.0.0', registry: 'internal' }, unused: '^1' },
+    });
+    const result = await new Resolver(f.core).resolve(manifest);
+    expect(selected(result)).toEqual({ terrain: '1.0.0', inventory: '1.0.0', mesh: '2.0.0' });
+    expect(result.diagnostics).toMatchObject([
+      {
+        code: 'OVERRIDE_RANGE_MISMATCH',
+        level: 'warning',
+        data: { packageName: 'mesh', selector: 'mesh', range: '^1', version: '2.0.0', consumer: 'terrain@1.0.0' },
+      },
+    ]);
+    if (!result.ok) throw new Error('Unable to resolve');
+    expect(result.value.roots.map((item) => item.name)).toEqual(['inventory', 'terrain']);
+    const lock = new LockfileSync().buildLockfile(result.value);
+    expect(lock.packages).toMatchObject({
+      mesh: { version: '2.0.0', registry: 'internal', override: 'mesh' },
+      terrain: { dependencies: { mesh: '2.0.0' } },
+      inventory: { dependencies: { mesh: '2.0.0' } },
+    });
+    expect(f.read).not.toHaveBeenCalledWith('unused', expect.anything());
+  });
+
+  it('makes an explicit pin authoritative even over an exact CLI version', async () => {
+    const result = await resolve(
+      fixture({ mesh }),
+      { mesh: '1.0.0' },
+      {
+        overrides: { mesh: { version: VersionRangeSchema.parse('2.0.0') } },
+        requiredVersions: { mesh: '1.0.0' },
+      },
+    );
+    expect(selected(result)).toEqual({ mesh: '2.0.0' });
+    expect(result.diagnostics).toMatchObject([
+      { code: 'OVERRIDE_RANGE_MISMATCH', data: { consumer: 'game', range: '1.0.0' } },
+    ]);
+  });
+
+  it('matches qualified rules once, preserves their input across installs and reselects on update', async () => {
+    const manifest = ManifestSchema.parse({
+      ...project,
+      dependencies: { mesh: '^1' },
+      overrides: { mesh: '1.0.0', 'mesh@^1': '2.0.0', 'mesh@1.4.0': '3.0.0', 'mesh@3.0.0': '1.0.0' },
+    });
+    const initial = await new Resolver(fixture({ mesh }).core).resolve(manifest);
+    expect(selected(initial)).toEqual({ mesh: '3.0.0' });
+    if (!initial.ok) throw new Error('Unable to resolve');
+    const previousLockfile = LockfileSchema.parse(new LockfileSync().buildLockfile(initial.value));
+    expect(previousLockfile.packages).toMatchObject({
+      mesh: { override: 'mesh@1.4.0', overrideInputs: { root: '1.4.0' } },
+    });
+    const f = fixture({ mesh: { ...mesh, '1.5.0': release() } });
+    const resolver = new Resolver(f.core);
+    for (const frozen of [true, false]) {
+      const next = await resolver.resolve(manifest, { previousLockfile, frozen });
+      expect(selected(next)).toEqual({ mesh: '3.0.0' });
+      expect(next.ok && LockfileSchema.parse(new LockfileSync().buildLockfile(next.value))).toEqual(previousLockfile);
+    }
+    expect(selected(await resolver.resolve(manifest, { previousLockfile, updateTargets: ['mesh'] }))).toEqual({
+      mesh: '2.0.0',
+    });
+    expect(await new OutdatedChecker(f.core).check(manifest, previousLockfile)).toMatchObject({
+      ok: true,
+      value: [{ name: 'mesh', status: 'pinned', current: '3.0.0', wanted: '3.0.0' }],
+    });
+  });
+
+  it('reports the direct plugin range when a transitive selector converges on its version', async () => {
+    const manifest = ManifestSchema.parse({
+      ...project,
+      dependencies: { mesh: '^2', terrain: '*' },
+      overrides: { 'mesh@^1': '2.0.0' },
+    });
+    const initial = await new Resolver(fixture(graph).core).resolve(manifest);
+    if (!initial.ok) throw new Error(JSON.stringify(initial.diagnostics));
+    const lock = new LockfileSync().buildLockfile(initial.value);
+    const f = fixture({ ...graph, mesh: { ...mesh, '2.1.0': release() } });
+    expect(await new OutdatedChecker(f.core).check(manifest, lock)).toMatchObject({
+      ok: true,
+      value: expect.arrayContaining([
+        expect.objectContaining({ name: 'mesh', current: '2.0.0', wanted: '2.1.0', status: 'outdated-range' }),
+      ]),
+    });
+  });
+
+  it('keeps the lock unchanged when a selector matches no incoming version', async () => {
+    const resolver = new Resolver(fixture({ mesh }).core);
+    const manifest = ManifestSchema.parse({
+      ...project,
+      dependencies: { mesh: '^1' },
+      overrides: { 'mesh@^2': '3.0.0' },
+    });
+    const previousLockfile = lock({ mesh: '1.0.0' });
+    const result = await resolver.resolve(manifest, { previousLockfile, frozen: true });
+    expect(result.ok && LockfileSchema.parse(new LockfileSync().buildLockfile(result.value))).toEqual(previousLockfile);
+  });
+
+  it('keeps a bare add selection after its provisional wildcard becomes a caret', async () => {
+    const resolver = new Resolver(fixture({ mesh }).core);
+    const overrides = { 'mesh@3.0.0': '1.0.0' };
+    const initial = await resolver.resolve(
+      ManifestSchema.parse({ ...project, overrides, dependencies: { mesh: '*' } }),
+    );
+    if (!initial.ok) throw new Error('Unable to resolve');
+    const previousLockfile = LockfileSchema.parse(new LockfileSync().buildLockfile(initial.value));
+    const saved = ManifestSchema.parse({ ...project, overrides, dependencies: { mesh: '^3.0.0' } });
+    const frozen = await resolver.resolve(saved, { previousLockfile, frozen: true });
+    expect(frozen.ok && LockfileSchema.parse(new LockfileSync().buildLockfile(frozen.value))).toEqual(previousLockfile);
+    expect(selected(frozen)).toEqual({ mesh: '1.0.0' });
+  });
+
+  it('merges convergent selectors but rejects separate versions or paths for one plugin', async () => {
+    const resolver = new Resolver(fixture(graph).core);
+    const manifest = (second: unknown) =>
+      ManifestSchema.parse({
+        ...project,
+        dependencies: { terrain: '*', inventory: '*' },
+        overrides: { 'mesh@^1': '3.0.0', 'mesh@^2': second },
+      });
+    const merged = await resolver.resolve(manifest('3.0.0'));
+    expect(selected(merged)).toEqual({ terrain: '1.0.0', inventory: '1.0.0', mesh: '3.0.0' });
+    expect(merged.diagnostics).toHaveLength(2);
+    if (!merged.ok) throw new Error('Unable to resolve');
+    const prior = LockfileSchema.parse(new LockfileSync().buildLockfile(merged.value));
+    const frozen = await resolver.resolve(manifest('3.0.0'), { previousLockfile: prior, frozen: true });
+    expect(frozen.ok && LockfileSchema.parse(new LockfileSync().buildLockfile(frozen.value))).toEqual(prior);
+    expect(await resolver.resolve(manifest('2.0.0'))).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'VERSION_CONFLICT' }],
+    });
+    expect(await resolver.resolve(manifest({ version: '3.0.0', path: 'Plugins/Private/Mesh' }))).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'SOURCE_COLLISION' }],
+    });
+  });
+
+  it('does not promote a transitive shard override to a plugin root', async () => {
+    const terrain = { ...release(), shards: { common: '^1' } };
+    const f = fixture(
+      {
+        terrain: { '1.0.0': terrain },
+        common: mesh,
+      },
+      { common: 'shard' },
+    );
+    const manifest = ManifestSchema.parse({
+      ...project,
+      dependencies: { terrain: '*' },
+      overrides: { common: '2.0.0' },
+    });
+    const result = await new Resolver(f.core).resolve(manifest);
+    expect(selected(result)).toEqual({ terrain: '1.0.0' });
+    if (!result.ok) throw new Error('Unable to resolve');
+    const lock = new LockfileSync().buildLockfile(result.value);
+    expect(Object.values(lock.shards ?? {})).toMatchObject([{ name: 'common', version: '2.0.0', override: 'common' }]);
+  });
+
+  it('rejects overlapping conflicting ranges even when no version has been picked', async () => {
+    const manifest = ManifestSchema.parse({ ...project, overrides: { 'mesh@^1': '1.4.0', 'mesh@>=1': '2.0.0' } });
+    expect(await new Resolver(fixture({ mesh }).core).resolve(manifest)).toMatchObject({
+      ok: false,
+      diagnostics: [{ message: expect.stringContaining('Conflicting overlapping override selectors') }],
+    });
+  });
+});
 
 describe('flat graph cooldown search', () => {
   it('identifies an invalid package release age and suggests a supported duration', async () => {

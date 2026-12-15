@@ -1,6 +1,7 @@
 import type { Argv } from 'yargs';
 import { createUAPKGCommandLineFactory } from '#cli/cli/UAPKGCommandLine.ts';
 import type { CommandLineSink, UAPKGCommandModule } from '#cli/cli/parsing/contracts/UAPKGCommandModule.ts';
+import { withWorkspaceOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
 
 export class OutdatedCommandModule implements UAPKGCommandModule {
   private readonly factory = createUAPKGCommandLineFactory();
@@ -10,7 +11,7 @@ export class OutdatedCommandModule implements UAPKGCommandModule {
       'outdated',
       'Show declared dependencies whose installed version lags behind wanted/latest',
       (builder) =>
-        builder.option('json', {
+        withWorkspaceOptions(builder).option('json', {
           type: 'boolean',
           default: false,
           describe: 'Emit a single JSON object on stdout',
@@ -18,6 +19,8 @@ export class OutdatedCommandModule implements UAPKGCommandModule {
       (argv) => {
         sink.set(
           this.factory.createOutdated({
+            workspace: argv.workspace,
+            workspaces: argv.workspaces,
             cwd: process.cwd(),
             outputFormat: argv.json ? 'json' : 'text',
           }),

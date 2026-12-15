@@ -8,7 +8,7 @@ export interface IgnoreRule {
 }
 
 export class IgnoreRuleLoader {
-  load(gitRoot: string, pluginRoot: string): IgnoreRule[] {
+  load(gitRoot: string, pluginRoot: string, excluded: (file: string) => boolean = () => false): IgnoreRule[] {
     const rules: IgnoreRule[] = [];
     const gitExcludePath = path.join(gitRoot, '.git', 'info', 'exclude');
 
@@ -16,7 +16,7 @@ export class IgnoreRuleLoader {
       rules.push(...this.readRuleFile(gitExcludePath, gitRoot));
     }
 
-    for (const directory of this.collectDirectories(gitRoot, pluginRoot)) {
+    for (const directory of this.collectDirectories(gitRoot, pluginRoot, excluded)) {
       for (const fileName of ['.gitignore', '.uapkgignore']) {
         const filePath = path.join(directory, fileName);
         if (fs.existsSync(filePath)) {
@@ -28,7 +28,7 @@ export class IgnoreRuleLoader {
     return rules;
   }
 
-  private collectDirectories(gitRoot: string, pluginRoot: string) {
+  private collectDirectories(gitRoot: string, pluginRoot: string, excluded: (file: string) => boolean) {
     const directories: string[] = [];
     const gitRootResolved = path.resolve(gitRoot);
     const pluginRootResolved = path.resolve(pluginRoot);
@@ -49,11 +49,13 @@ export class IgnoreRuleLoader {
       current = path.join(current, nextSegment);
     }
 
-    this.collectSubdirectories(pluginRootResolved, directories);
+    this.collectSubdirectories(pluginRootResolved, directories, (dir) =>
+      excluded(path.relative(pluginRootResolved, dir).split(path.sep).join('/')),
+    );
     return directories;
   }
 
-  private collectSubdirectories(directoryPath: string, directories: string[]) {
+  private collectSubdirectories(directoryPath: string, directories: string[], excluded: (dir: string) => boolean) {
     const entries = fs.readdirSync(directoryPath, { withFileTypes: true });
     const subdirectories = entries
       .filter((entry) => entry.isDirectory())
@@ -61,8 +63,9 @@ export class IgnoreRuleLoader {
       .sort((left, right) => left.localeCompare(right));
 
     for (const subdirectory of subdirectories) {
+      if (excluded(subdirectory)) continue;
       directories.push(subdirectory);
-      this.collectSubdirectories(subdirectory, directories);
+      this.collectSubdirectories(subdirectory, directories, excluded);
     }
   }
 

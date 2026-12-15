@@ -6,6 +6,7 @@ import { PackageNameSchema } from '@uapkg/common-schema';
 import { withForce } from '@uapkg/common';
 import { ok } from '@uapkg/diagnostics';
 import { patchBase, serializePluginPatch } from '@uapkg/package-manifest';
+import { LockfileSchema } from '@uapkg/package-manifest-schema';
 import { PackageRegistryManifestSchema } from '@uapkg/registry-schema';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { CompositionRoot } from '../../src/app/CompositionRoot.ts';
@@ -27,10 +28,10 @@ it('links the package named by a folder and records its project-relative path', 
   const options = { command: 'link', checkout: folder, outputFormat: 'json' } as const;
   for (const dryRun of [true, false]) {
     expect(await new LocalPluginCommand(root, { ...options, dryRun }).execute()).toBe(0);
-    expect(report.mock.lastCall?.[1]).toMatchObject({ packageName: 'mesh', local: folder });
+    expect(report.mock.lastCall?.[1]).toMatchObject({ packageName: 'mesh', link: folder });
     const project = JSON.parse(await readFile(join(workspace, 'uapkg.json'), 'utf8'));
     if (dryRun) expect(project.overrides).toBeUndefined();
-    else expect(project.overrides.mesh.local).toBe(folder);
+    else expect(project.overrides.mesh).toBe('link:' + folder);
   }
 });
 
@@ -102,7 +103,7 @@ it('explains how to supply a source for a new link or replace a missing recorded
   const fresh = JSON.parse(await fixtureCli(workspace, args, 1));
   expect(fresh.diagnostics[0].message).toContain('uapkg.json has no local folder for mesh.');
   expect(fresh.diagnostics[0].message).toContain('uapkg link mesh <plugin-folder>');
-  const recorded = JSON.stringify({ ...manifest, overrides: { mesh: { local: '../moved-plugin' } } });
+  const recorded = JSON.stringify({ ...manifest, overrides: { mesh: { link: '../moved-plugin' } } });
   await writeFile(projectFile, recorded);
   const source = join(workspace, 'Source');
   await mkdir(source);
@@ -116,7 +117,7 @@ it('explains how to supply a source for a new link or replace a missing recorded
 
 it('keeps the user-written local path when repairing or rechecking a declared link', async () => {
   const file = join(workspace, 'uapkg.json');
-  const original = JSON.stringify({ ...manifest, overrides: { mesh: { local: '../checkout/.' } } }, null, 4);
+  const original = JSON.stringify({ ...manifest, overrides: { mesh: { link: '../checkout/.' } } }, null, 4);
   await writeFile(file, original);
   const repair = new LocalPluginCommand(root, { command: 'link', packageName: 'mesh' });
   expect(await repair.execute()).toBe(0);
@@ -220,10 +221,81 @@ it('previews a first link without creating project state, a lockfile, or its des
       projectFiles: expect.arrayContaining(['uapkg.json', 'uapkg.lock', 'Game.uproject']),
       installPath: 'Plugins/uapkg/mesh',
     }),
+    [],
   );
   expect(await readFile(project)).toEqual(original);
   expect(await readFile(join(workspace, 'Game.uproject'))).toEqual(host);
   expect(await readdir(workspace)).toEqual(before);
+});
+
+it('directs a cold plugin link to install missing shard bindings and sources, even with a saved lock', async () => {
+  const id = 'a'.repeat(64);
+  const release = { version: '1.0.0', registry: 'default', integrity: 'sha256:' + '1'.repeat(64) };
+  const resolved = LockfileSchema.parse({
+    lockfileVersion: 4,
+    packages: { mesh: { ...release, shards: { common: id } } },
+    shards: { [id]: { ...release, name: 'common', path: 'ThirdParty/Common' } },
+  });
+  vi.spyOn(root.packageManifest, 'preparePluginOperation').mockResolvedValue(ok(resolved));
+  const report = vi.spyOn(root.json, 'emitSuccess');
+  await rm(join(workspace, 'uapkg.lock'));
+  await write(join(checkout, 'uapkg.json'), { ...plugin, shards: { common: '^1' } });
+  const before = await readdir(checkout);
+  const run = async (dryRun = false) => {
+    expect(
+      await new LocalPluginCommand(root, {
+        command: 'link',
+        packageName: 'mesh',
+        checkout,
+        outputFormat: 'json',
+        dryRun,
+      }).execute(),
+    ).toBe(0);
+    return report.mock.lastCall?.[1];
+  };
+  const notice = { installRequired: true, message: expect.stringContaining('"uapkg install"') };
+  expect(await run(true)).toMatchObject(notice);
+  expect(await run()).toMatchObject(notice);
+  expect(await run()).toMatchObject(notice);
+  expect(await readdir(checkout)).toEqual(before);
+
+  for (const file of [
+    '.uapkg/state/shards/bindings.json',
+    'Plugins/uapkg/UapkgShardRules/Source/UapkgShardRules.Build.cs',
+    'ThirdParty/Common/include/shard.h',
+  ]) {
+    const path = join(workspace, file);
+    await mkdir(join(path, '..'), { recursive: true });
+    await writeFile(path, '');
+  }
+  expect(await run()).not.toHaveProperty('installRequired');
+  await rm(join(workspace, 'ThirdParty/Common/include/shard.h'));
+  expect(await run()).toMatchObject(notice);
+});
+
+it('reports a sibling dependency that was resolved but has not been installed', async () => {
+  const release = { version: '1.0.0', registry: 'default', integrity: 'sha256:' + '1'.repeat(64) };
+  const resolved = LockfileSchema.parse({
+    lockfileVersion: 1,
+    packages: { mesh: { ...release, dependencies: { tools: '1.0.0' } }, tools: release },
+  });
+  vi.spyOn(root.packageManifest, 'preparePluginOperation').mockResolvedValue(ok(resolved));
+  const report = vi.spyOn(root.json, 'emitSuccess');
+  const run = async () => {
+    expect(
+      await new LocalPluginCommand(root, {
+        command: 'link',
+        packageName: 'mesh',
+        checkout,
+        outputFormat: 'json',
+      }).execute(),
+    ).toBe(0);
+    return report.mock.lastCall?.[1];
+  };
+  expect(await run()).toMatchObject({ installRequired: true });
+  expect(await run()).toMatchObject({ installRequired: true });
+  await mkdir(join(workspace, 'Plugins/uapkg/tools'));
+  expect(await run()).not.toHaveProperty('installRequired');
 });
 
 it('warns when a switch affects files in the Git index and leaves that index unchanged', async () => {
@@ -356,9 +428,7 @@ it('enables a directly linked descriptor before any ordinary install and retains
     { Name: 'Other', Enabled: true },
     { Name: 'Mesh', Enabled: true },
   ]);
-  expect(JSON.parse(await readFile(join(workspace, 'uapkg.json'), 'utf8')).overrides.mesh).toEqual({
-    local: '../checkout',
-  });
+  expect(JSON.parse(await readFile(join(workspace, 'uapkg.json'), 'utf8')).overrides.mesh).toBe('link:../checkout');
   expect((await lstat(join(workspace, 'Plugins/uapkg/mesh'))).isSymbolicLink()).toBe(true);
   const ledger = await readFile(join(workspace, '.uapkg/integration-ownership.json'), 'utf8');
   expect(JSON.parse(ledger).plugins).toContainEqual(
@@ -413,7 +483,7 @@ it('detaches a removed dependency, keeps its patch declaration and external edit
   await write(join(workspace, 'uapkg.json'), {
     ...manifest,
     dependencies: {},
-    overrides: { mesh: { local: '../checkout' } },
+    overrides: { mesh: { link: '../checkout' } },
     patchedDependencies: patch,
   });
   const files = await readFile(join(workspace, 'uapkg.json'));
@@ -433,6 +503,7 @@ it('detaches a removed dependency, keeps its patch declaration and external edit
   expect(json).toHaveBeenCalledWith(
     'unlink',
     expect.objectContaining({ message: expect.stringContaining('mesh@1.0.0. Run "uapkg patch remove mesh"') }),
+    [],
   );
   await expect(lstat(join(workspace, 'Plugins/uapkg/mesh'))).rejects.toMatchObject({ code: 'ENOENT' });
   expect(await readFile(join(checkout, 'edited.txt'), 'utf8')).toBe('my changes');
@@ -461,7 +532,7 @@ it('keeps the current link and lock if the patch file changes after unlink stage
   await writeFile(join(workspace, path), text);
   const original = JSON.stringify({
     ...manifest,
-    overrides: { mesh: { local: '../checkout' } },
+    overrides: { mesh: { link: '../checkout' } },
     patchedDependencies: { 'mesh@1.0.0': path },
   });
   await writeFile(join(workspace, 'uapkg.json'), original);

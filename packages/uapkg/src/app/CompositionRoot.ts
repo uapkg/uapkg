@@ -1,3 +1,4 @@
+import type { WorkspaceSelection } from '#cli/app/WorkspaceSelection.ts';
 import { ConfigInstance } from '@uapkg/config';
 import { Installer } from '@uapkg/installer';
 import type { Recorder } from '@uapkg/session';
@@ -12,6 +13,8 @@ import { JsonReporter } from '#cli/reporting/JsonReporter.ts';
 
 export interface CompositionRootOptions {
   readonly cwd: string;
+  readonly initCwd?: string;
+  readonly selection?: WorkspaceSelection;
   readonly minimumReleaseAge?: string;
   readonly invocation?: readonly string[];
   readonly session?: Recorder;
@@ -50,6 +53,14 @@ export class CompositionRoot {
 
   public get invocation(): readonly string[] | undefined {
     return this.options.invocation;
+  }
+
+  public get selection() {
+    return this.options.selection;
+  }
+
+  public get initCwd() {
+    return this.options.initCwd ?? this.options.cwd;
   }
 
   public get cwd(): string {

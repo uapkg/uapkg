@@ -24,14 +24,11 @@ export interface ResolvedInstallPath {
  */
 export class InstallPathResolver {
   /** An explicit project destination, before falling back to a locked Git path or the default. */
-  static projectPathFor(manifest: Manifest | undefined, name: string): InstallPath | undefined {
+  static projectPathFor(manifest: Manifest | undefined, name: string, selector = name): InstallPath | undefined {
     if (manifest?.kind !== 'project') return undefined;
-    for (const bucket of [
-      manifest.overrides,
-      manifest.dependencies,
-      manifest.devDependencies,
-      manifest.peerDependencies,
-    ]) {
+    if (manifest.overrides && Object.hasOwn(manifest.overrides, selector) && manifest.overrides[selector]?.path)
+      return manifest.overrides[selector].path;
+    for (const bucket of [manifest.dependencies, manifest.devDependencies, manifest.peerDependencies]) {
       if (bucket && Object.hasOwn(bucket, name) && bucket[name]?.path) return bucket[name].path;
     }
     return undefined;

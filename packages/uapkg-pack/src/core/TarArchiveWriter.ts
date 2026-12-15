@@ -1,28 +1,38 @@
-import * as tar from 'tar';
+import { createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { Header, Pack, ReadEntry } from 'tar';
 
 export class TarArchiveWriter {
-  async write(options: { archivePath: string; pluginRoot: string; rootPrefix: string; files: string[] }) {
-    await (tar as { create: (options: Record<string, unknown>, files: string[]) => Promise<void> }).create(
-      {
-        file: options.archivePath,
-        cwd: options.pluginRoot,
-        gzip: true,
-        portable: true,
-        noMtime: true,
-        noPax: true,
-        follow: true,
-        preservePaths: false,
-        strict: true,
-        prefix: options.rootPrefix,
-        uid: 0,
-        gid: 0,
-        uname: '',
-        gname: '',
-        mode: 0o644,
-        dmode: 0o755,
-        fmode: 0o644,
-      },
-      options.files,
-    );
+  async write(options: {
+    archivePath: string;
+    pluginRoot: string;
+    rootPrefix: string;
+    files: string[];
+    manifest?: Buffer;
+  }) {
+    const archive = new Pack({
+      cwd: options.pluginRoot,
+      gzip: true,
+      portable: true,
+      noMtime: true,
+      noPax: true,
+      follow: true,
+      preservePaths: false,
+      strict: true,
+      prefix: options.rootPrefix,
+    });
+    const done = pipeline(archive, createWriteStream(options.archivePath, { mode: 0o644 }));
+    for (const file of options.files) {
+      if (file === 'uapkg.json' && options.manifest) {
+        // Stream the validated manifest at its sorted position without replacing the source file.
+        const entry = new ReadEntry(
+          new Header({ path: file, type: 'File', mode: 0o644, size: options.manifest.length }),
+        );
+        archive.add(entry);
+        entry.end(options.manifest);
+      } else archive.add(file);
+    }
+    archive.end();
+    await done;
   }
 }

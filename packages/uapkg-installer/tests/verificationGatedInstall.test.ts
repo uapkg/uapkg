@@ -14,6 +14,7 @@ import { PackageRegistryManifestSchema } from '@uapkg/registry-schema';
 import { c as createTar } from 'tar';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { Installer } from '../src/core/Installer.ts';
+import { InstallPlanner } from '../src/core/InstallPlanner.ts';
 import type { InstallPackageObservation } from '../src/contracts/InstallerTypes.ts';
 import { PackageExtractor } from '../src/core/PackageExtractor.ts';
 import { textPatch } from '../src/patch/ApplyPluginPatch.ts';
@@ -31,6 +32,7 @@ interface FixtureArtifact {
 interface RegistryFixtureVersion {
   readonly artifact: FixtureArtifact;
   readonly recordDependencies?: Record<string, string>;
+  readonly recordShards?: Record<string, string>;
   readonly recordPrivate?: boolean;
   readonly omitGitTree?: boolean;
 }
@@ -127,6 +129,7 @@ function buildRegistryCore(
   fixtures: Map<string, RegistryFixtureVersion>,
   shortId: string,
   url = 'https://github.com/team/registry',
+  kind?: 'plugin' | 'shard',
 ): RegistryCore {
   return {
     getOrCreateRegistry: () =>
@@ -153,6 +156,7 @@ function buildRegistryCore(
                 },
               },
               ...(fixture.recordDependencies ? { dependencies: fixture.recordDependencies } : {}),
+              ...(fixture.recordShards ? { shards: fixture.recordShards } : {}),
             };
           }
           if (Object.keys(versions).length === 0) {
@@ -161,6 +165,7 @@ function buildRegistryCore(
           // Parse like production so dependency declarations normalize identically.
           const parsed = PackageRegistryManifestSchema.parse({
             name: packageName,
+            ...(kind && { kind }),
             packageSource: { type: 'git', url: 'https://example.com/source' },
             versions,
           });
@@ -235,6 +240,86 @@ function fixtureKey(name: string, version: string): string {
 }
 
 describe('verification-gated partial installation', () => {
+  it.each([undefined, 'plugin', 'shard'] as const)(
+    'checks the package kind (%s) before downloading any version',
+    async (kind) => {
+      const name = PackageNameSchema.parse('mesh');
+      const versions = ['1.0.0', '2.0.0'];
+      const fixture = { artifact: { url: baseUrl + '/never.tgz', sha256: 'a'.repeat(64), size: 12 } };
+      const fixtures = new Map(versions.map((version) => [fixtureKey(name, version), fixture]));
+      const planner = new InstallPlanner(buildRegistryCore(fixtures, 'testshortid', undefined, kind));
+      const expected = kind ?? 'plugin';
+      for (const version of versions) {
+        const locked = buildLockfile({ [name]: { version, sha256: fixture.artifact.sha256 } }).packages[name];
+        expect(await planner.fetchAssetMeta(locked, name, expected)).toMatchObject({
+          ok: true,
+          value: { packageKind: expected },
+        });
+        const wrong = expected === 'plugin' ? 'shard' : 'plugin';
+        expect(await planner.fetchAssetMeta(locked, name, wrong)).toMatchObject({
+          ok: false,
+          diagnostics: [{ code: 'INSTALL_PACKAGE_KIND_MISMATCH' }],
+        });
+      }
+    },
+  );
+
+  it('rejects a shard archive when the registry package omitted its kind', async () => {
+    const name = PackageNameSchema.parse('counter');
+    const version = '1.0.0';
+    const artifact = await makeArtifact(name, version, { name, version, kind: 'shard' });
+    const { result } = await runInstall(
+      new Map([[fixtureKey(name, version), { artifact }]]),
+      buildLockfile({ [name]: { version, sha256: artifact.sha256 } }),
+      [name],
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      value: { failed: [name], installed: [] },
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'INSTALL_MANIFEST_CLAIMS_MISMATCH' })]),
+    });
+  });
+
+  it.each(['new', 'old', 'changed'])(
+    'revalidates retained package claims before accepting %s shard edges',
+    async (change) => {
+      const name = PackageNameSchema.parse('mesh');
+      const version = '1.0.0';
+      const artifact = await makeArtifact(name, version, { kind: 'plugin', name, version });
+      const fixtures = new Map<string, RegistryFixtureVersion>([[fixtureKey(name, version), { artifact }]]);
+      const installer = new Installer({
+        registryCore: buildRegistryCore(fixtures, 'testshortid'),
+        config: buildConfig(),
+      });
+      const manifestRoot = await makeTempDir('uapkg-shard-claims-');
+      const plain = buildLockfile({ [name]: { version, sha256: artifact.sha256 } });
+      const initial = await installer.execute(plain, null, { manifestRoot });
+      expect(initial).toMatchObject({ ok: true, value: { installed: [name] } });
+      const id = 'd'.repeat(64);
+      const graph = LockfileSchema.parse({
+        lockfileVersion: 4,
+        packages: { mesh: { ...plain.packages[name], shards: { common: id } } },
+        shards: { [id]: { ...plain.packages[name], name: 'common' } },
+      });
+      fixtures.set(fixtureKey(name, version), {
+        artifact: change === 'changed' ? { ...artifact, sha256: 'e'.repeat(64) } : artifact,
+        recordShards: { common: '^1' },
+      });
+      const result = await installer.execute(change === 'old' ? plain : graph, change === 'old' ? graph : plain, {
+        manifestRoot,
+      });
+      expect(result).toMatchObject({
+        ok: true,
+        value: { failed: [name], verifiedReleases: [] },
+        diagnostics: expect.arrayContaining([
+          expect.objectContaining({
+            code: change === 'changed' ? 'INSTALL_INTEGRITY_MISMATCH' : 'INSTALL_MANIFEST_CLAIMS_MISMATCH',
+          }),
+        ]),
+      });
+    },
+  );
+
   it('can install pristine upstream after a conflict, record it accurately and retry the saved patch', async () => {
     const name = PackageNameSchema.parse('mesh');
     const version = '1.0.0';
@@ -377,7 +462,7 @@ describe('verification-gated partial installation', () => {
     expect(existsSync(join(folder, 'uapkg.json'))).toBe(false);
     expect(await readFile(join(folder, 'notes.txt'), 'utf8')).toBe('local file');
   });
-  it('previews the effect of activating a local override on an occupied install path', async () => {
+  it('previews the effect of activating a link override on an occupied install path', async () => {
     const version = '1.0.0';
     const plugin = { name: 'mesh', kind: 'plugin', version };
     const artifact = await makeArtifact('mesh', version, plugin);
@@ -396,7 +481,7 @@ describe('verification-gated partial installation', () => {
       kind: 'project',
       name: 'sandbox',
       version,
-      overrides: { mesh: { local: 'Local/Mesh' } },
+      overrides: { mesh: { link: 'Local/Mesh' } },
     });
     for (const path of ['Plugins/uapkg/mesh', 'Local/Mesh']) {
       const directory = join(manifestRoot, path);

@@ -37,6 +37,7 @@ export { LocalPluginLinks, preservedPluginName, type PluginSwitchEffect } from '
 export { describeSwitchEffects, switchRequiresForce } from '#installer/core/PluginSwitchPreview.ts';
 export { observePluginLink, type ObservedPluginLink } from '#installer/core/ObservedPluginLink.ts';
 export { checkoutDescriptor, lockedPlugin, pluginInstallPath } from '#installer/core/LocalPluginCheckout.ts';
+export { protectLocalSources } from '#installer/core/LocalSources.ts';
 export { packageFiles } from '#installer/core/ManagedPluginTree.ts';
 export { recoverPluginTransactions } from '#installer/core/PluginTransaction.ts';
 export { installedWithPatch, patchRemovalInstallPath } from '#installer/core/VerifiedReleaseStore.ts';
@@ -57,6 +58,11 @@ export {
   type PatchSelection,
   type PluginPatchChange,
 } from '#installer/patch/CapturePluginPatch.ts';
+
+export { withShardUpstream } from '#installer/shards/InstallShards.ts';
+export { shardLocations, type ShardLocation } from '#installer/shards/ShardLocation.ts';
+export { recordShardPatch, verifyShardOwnership } from '#installer/shards/ShardStore.ts';
+export { removeShardPatch } from '#installer/shards/RemoveShardPatch.ts';
 
 // Safety
 export { NoMarkerPolicy } from '#installer/safety/NoMarkerPolicy.ts';

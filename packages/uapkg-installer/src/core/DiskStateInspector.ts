@@ -1,13 +1,27 @@
 import { workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
-import { readFile, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile, realpath, stat } from 'node:fs/promises';
+import { join, relative, resolve } from 'node:path';
 import { safeJsonParse } from '@uapkg/common';
 import type { InstallPath, PackageName, PackageVersion } from '@uapkg/common-schema';
 import { DiagnosticBag, type Result } from '@uapkg/diagnostics';
+import { localPlugins, readLocalPackage, type WorkspaceContext } from '@uapkg/package-manifest';
 import { type Lockfile, type Manifest, ManifestSchema } from '@uapkg/package-manifest-schema';
 import { LocalPluginLinks, type PluginSwitchEffect } from '#installer/core/LocalPluginLinks.ts';
-import { pluginInstallPath, type LocalPluginTarget } from '#installer/core/LocalPluginCheckout.ts';
+import {
+  activeOverride,
+  checkPluginShards,
+  declaredLocalPath,
+  pluginInstallPath,
+  type LocalPluginTarget,
+} from '#installer/core/LocalPluginCheckout.ts';
 import { describeSwitchEffects, switchRequiresForce } from '#installer/core/PluginSwitchPreview.ts';
+import {
+  inspectLocalPlugin,
+  localMounts,
+  pluginSearchRoots,
+  type LocalMount,
+  type LocalPlugin,
+} from '#installer/core/LocalPluginMounts.ts';
 
 /**
  * What we found at a given install path on disk.
@@ -19,6 +33,7 @@ export interface DiskStateEntry {
   readonly installedName?: PackageName;
   readonly installedVersion?: PackageVersion;
   readonly checkout?: { local: string; descriptor: string; installedPath: string };
+  readonly local?: LocalPlugin;
 }
 
 /**
@@ -40,23 +55,100 @@ export class DiskStateInspector {
       local: string,
       effects: PluginSwitchEffect[],
     ) => ReturnType<LocalPluginLinks['link']>,
+    mounts?: ReadonlyMap<PackageName, LocalMount>,
+    workspaces?: WorkspaceContext,
   ): Promise<Result<Map<PackageName, DiskStateEntry>>> {
     const result = new Map<PackageName, DiskStateEntry>();
     const bag = new DiagnosticBag();
+    let sources, roots;
+    if (Object.values(lockfile.packages).some((entry) => entry.local)) {
+      try {
+        mounts ??= await localMounts(manifestRoot);
+        roots = await pluginSearchRoots(manifestRoot);
+        sources = manifest && (await localPlugins(manifestRoot, manifest, workspaces));
+      } catch (error) {
+        bag.addError('INSTALL_PATH_INVALID', String(error), { workspace: manifestRoot });
+        return bag.toFailure();
+      }
+    }
 
+    // Membership alone never mounts a plugin. Index explicit uses once, including
+    // those declared by transitive local plugins outside the workspace.
+    const referenced = new Set<string>();
+    if (workspaces && sources) {
+      for (const owner of [workspaces.manifest, ...Array.from(sources.values(), (pkg) => pkg.manifest)]) {
+        const development = owner === workspaces.manifest || sources.get(owner.name)?.member;
+        for (const bucket of [owner.dependencies, owner.peerDependencies, development && owner.devDependencies]) {
+          if (!bucket) continue;
+          for (const [name, declaration] of Object.entries(bucket)) if (declaration.local) referenced.add(name);
+        }
+      }
+    }
     for (const [pkgName, entry] of Object.entries(lockfile.packages)) {
       const relPath = pluginInstallPath(pkgName, lockfile, manifest);
       try {
-        const local =
-          manifest?.kind === 'project' && manifest.overrides && Object.hasOwn(manifest.overrides, pkgName)
-            ? manifest.overrides[pkgName]?.local
-            : undefined;
-        if (local) {
+        const name = pkgName as PackageName;
+        const mount = mounts?.get(name);
+        const link = activeOverride(manifest, pkgName, entry)?.link;
+        if (entry.local) {
+          if (link || (manifest?.kind === 'project' && manifest.patchedDependencies?.[pkgName])) {
+            throw new Error(`Local dependency ${pkgName} cannot be patched or linked. Edit its checkout directly.`);
+          }
+          const pkg = sources
+            ? sources.get(pkgName)
+            : await readLocalPackage(manifestRoot, entry.local, pkgName, 'plugin');
+          if (!pkg)
+            throw new Error(`Local dependency ${pkgName} is missing from the project's local dependency graph.`);
+          const dependencies = pkg.member
+            ? { ...pkg.manifest.dependencies, ...pkg.manifest.devDependencies }
+            : (pkg.manifest.dependencies ?? {});
+          if (
+            Object.keys(dependencies).some((child) => !Object.hasOwn(entry.dependencies ?? {}, child)) ||
+            Object.entries(entry.dependencies ?? {}).some(
+              ([child, version]) =>
+                (!Object.hasOwn(dependencies, child) && !Object.hasOwn(pkg.manifest.peerDependencies ?? {}, child)) ||
+                lockfile.packages[child as PackageName]?.version !== version,
+            )
+          ) {
+            throw new Error(`Dependencies for local plugin ${pkgName} do not match uapkg.lock. Run "uapkg install".`);
+          }
+          const local = await inspectLocalPlugin(
+            manifestRoot,
+            relPath,
+            entry,
+            pkg,
+            roots!,
+            mount,
+            declaredLocalPath(pkgName, manifest),
+            !pkg.member || referenced.has(pkgName),
+          );
+          if (pkg.manifest.shards)
+            await checkPluginShards(
+              await realpath(manifestRoot),
+              local.source,
+              pkg.manifest,
+              entry,
+              lockfile,
+              manifest,
+            );
+          result.set(name, {
+            path: relPath,
+            exists: local.current,
+            hasManifest: true,
+            installedName: name,
+            installedVersion: entry.version,
+            local,
+          });
+          continue;
+        }
+        if (link) {
+          if (mount)
+            throw new Error(`Remove the previous local dependency ${pkgName} before using a development link.`);
           const target = { workspace: manifestRoot, name: pkgName, lockfile, installPath: relPath, manifest, force };
           const effects: PluginSwitchEffect[] = [];
           const found = previewLink
-            ? await previewLink(target, local, effects)
-            : await new LocalPluginLinks().inspect(target, local);
+            ? await previewLink(target, link, effects)
+            : await new LocalPluginLinks().inspect(target, link);
           if (switchRequiresForce(effects)) {
             const impact = describeSwitchEffects(pkgName, effects).join('\n');
             const data = { packageName: pkgName, path: relPath, dryRun: true, requiresForce: true, effects };
@@ -70,8 +162,13 @@ export class DiskStateInspector {
             hasManifest: false,
             installedName: pkgName as PackageName,
             installedVersion: entry.version,
-            checkout: { local, descriptor: found.descriptor, installedPath: found.destination },
+            checkout: { local: link, descriptor: found.descriptor, installedPath: found.destination },
           });
+          continue;
+        }
+        if (mount && relative(resolve(manifestRoot, mount.path), resolve(manifestRoot, relPath)) === '') {
+          // Switching back to a managed release. The verified mount is retired only after source verification.
+          result.set(name, { path: relPath, exists: false, hasManifest: false });
           continue;
         }
         const absPath = await workspaceInstallPath(manifestRoot, relPath);

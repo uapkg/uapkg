@@ -51,6 +51,9 @@ export class InstallCommand implements Command {
     const resolvePackages = () =>
       pm.installWithReport({
         ...this.options.resolution,
+        ...(this.options.resolution &&
+          this.root.selection?.member && { member: this.root.selection.member.original.name }),
+        ...(this.options.resolution && this.root.selection?.all && { allMembers: true }),
         preview: this.options.dryRun,
         deferGitWrites: true,
         frozen: this.options.frozen,
@@ -81,6 +84,8 @@ export class InstallCommand implements Command {
     const execution = this.root.installer.execute(lockfile, previousLockfile, {
       manifest,
       manifestRoot: this.root.cwd,
+      ...(installResult.value.workspaces && { workspaces: installResult.value.workspaces }),
+      ...(this.options.frozen ? { frozen: true } : {}),
       force,
       ignorePatchFailures: this.options.ignorePatchFailures,
       suggestIgnorePatchFailures: !this.options.frozen,
@@ -102,6 +107,38 @@ export class InstallCommand implements Command {
       if (!committed.ok)
         return this.fail([...commandDiagnostics, ...executeResult.diagnostics, ...committed.diagnostics]);
     }
+    const shardLinks = manifest.kind === 'project' ? manifest.overrides : undefined;
+    const shards = Object.entries(lockfile.shards ?? {}).map(([id, entry]) => ({
+      id,
+      name: entry.name,
+      version: entry.version,
+      source: entry.local ? 'local:' + entry.local : (entry.git?.url ?? entry.registry),
+      ...(lockfile.workspaces?.members[entry.name]?.shardId === id && { workspace: entry.name }),
+      ...(entry.path && { path: entry.path }),
+      ...(entry.override && { override: entry.override }),
+      ...(shardLinks?.[entry.override ?? entry.name]?.link && { link: shardLinks[entry.override ?? entry.name].link }),
+      ...(entry.patch && { patch: entry.patch.path }),
+      action: previousLockfile?.shards?.[id]
+        ? previousLockfile.shards[id].path !== entry.path
+          ? 'move'
+          : 'unchanged'
+        : 'add',
+    }));
+    for (const [id, entry] of Object.entries(previousLockfile?.shards ?? {}))
+      if (!lockfile.shards?.[id])
+        shards.push({
+          id,
+          name: entry.name,
+          version: entry.version,
+          source: entry.local ? 'local:' + entry.local : (entry.git?.url ?? entry.registry),
+          ...(previousLockfile?.workspaces?.members[entry.name]?.shardId === id && { workspace: entry.name }),
+          action: 'remove',
+        });
+    const locals = Object.fromEntries(
+      Object.entries(lockfile.packages).flatMap(([name, entry]) =>
+        entry.local && lockfile.workspaces?.members[name]?.path !== entry.local ? [[name, entry.local]] : [],
+      ),
+    );
     const revisions = plan.actions.flatMap((action) =>
       action.git &&
       action.type !== 'unchanged' &&
@@ -118,12 +155,20 @@ export class InstallCommand implements Command {
     const gitOperation = [lockfile, previousLockfile].some((lock) =>
       Object.values(lock?.packages ?? {}).some((entry) => entry.git),
     );
+    const selection = this.root.selection;
+    const members = installResult.value.workspaces?.members;
+    const prepackMembers = selection?.all
+      ? members
+      : selection?.member
+        ? members?.filter((member) => member.original.name === selection.member?.original.name)
+        : undefined;
     const postDiagnostics =
       this.options.dryRun || (gitOperation && hasBranchFailures)
         ? []
         : await this.root.lifecycle.install({
             report,
             manifest,
+            prepackMembers,
             frozen: this.options.frozen,
             ignoreScripts: this.options.ignoreScripts === true,
             refresh: this.commandName === 'update',
@@ -139,6 +184,9 @@ export class InstallCommand implements Command {
         data: {
           plan: plan.summary,
           installed: report.installed,
+          ...(lockfile.workspaces && { workspaces: lockfile.workspaces }),
+          ...(shards.length ? { shards } : {}),
+          ...(Object.keys(locals).length ? { localDependencies: locals } : {}),
           ...(report.preservedPaths?.length ? { preservedPaths: report.preservedPaths } : {}),
           ...(suspendedPatches.length ? { suspendedPatches } : {}),
           ...(report.ignoredPatchFailures?.length ? { ignoredPatchFailures: report.ignoredPatchFailures } : {}),
@@ -164,6 +212,19 @@ export class InstallCommand implements Command {
       plan.summary,
       this.options.dryRun || hasBranchFailures || report.incompleteClosure.length > 0,
     );
+    for (const row of shards)
+      process.stdout.write(
+        '  shard ' +
+          row.name +
+          '@' +
+          row.version +
+          ' (' +
+          row.action +
+          ')' +
+          (row.link ? ' → ' + row.link : row.path ? ' in ' + row.path : '') +
+          (row.link && row.patch ? ' (saved patch suspended)' : '') +
+          '\n',
+      );
     for (const revision of revisions) {
       process.stdout.write(
         `${revision.name}  ${revision.previous?.slice(0, 12) ?? '(new)'} -> ${revision.current.slice(0, 12)}\n`,

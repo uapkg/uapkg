@@ -1,3 +1,4 @@
+import { SOURCE_LOCKFILE_VERSION, WORKSPACE_LOCKFILE_VERSION } from '@uapkg/package-manifest-schema';
 import type { LockDependency, Lockfile } from '@uapkg/package-manifest-schema';
 import type { PackageNode, ResolvedGraph } from '#package-manifest/contracts/ManifestTypes.ts';
 
@@ -11,11 +12,19 @@ export class LockfileSync {
 
     for (const node of graph.nodes.values()) {
       const key = node.name;
-      packages[key] = this.nodeToLockEntry(node);
+      const shards = graph.shardGraph?.owners[key];
+      packages[key] = { ...this.nodeToLockEntry(node), ...(shards ? { shards } : {}) };
     }
 
     return {
-      lockfileVersion: 1,
+      lockfileVersion: graph.workspaces
+        ? WORKSPACE_LOCKFILE_VERSION
+        : graph.shardGraph || Object.values(packages).some((entry) => entry.local)
+          ? SOURCE_LOCKFILE_VERSION
+          : 1,
+      ...(graph.workspaces ? { workspaces: graph.workspaces } : {}),
+      ...(graph.shardGraph?.rootShards ? { rootShards: graph.shardGraph.rootShards } : {}),
+      ...(graph.shardGraph?.shards ? { shards: graph.shardGraph.shards } : {}),
       ...(previous?.lifecycleRuntimes ? { lifecycleRuntimes: previous.lifecycleRuntimes } : {}),
       packages: packages as Lockfile['packages'],
     };
@@ -29,8 +38,11 @@ export class LockfileSync {
 
     return {
       version: node.version,
+      ...(node.override ? { override: node.override } : {}),
+      ...(node.overrideInputs ? { overrideInputs: node.overrideInputs } : {}),
       registry: node.registry,
       integrity: node.integrity,
+      ...(node.local ? { local: node.local } : {}),
       ...(node.gitTree !== undefined ? { gitTree: node.gitTree } : {}),
       ...(node.git !== undefined ? { git: node.git } : {}),
       dependencies: Object.keys(childDeps).length > 0 ? childDeps : undefined,

@@ -1,6 +1,7 @@
 import type { Argv } from 'yargs';
 import { createUAPKGCommandLineFactory } from '#cli/cli/UAPKGCommandLine.ts';
 import type { CommandLineSink, UAPKGCommandModule } from '#cli/cli/parsing/contracts/UAPKGCommandModule.ts';
+import { withWorkspaceOption } from '#cli/cli/parsing/modules/sharedOptions.ts';
 
 export class PackCommandModule implements UAPKGCommandModule {
   private readonly factory = createUAPKGCommandLineFactory();
@@ -10,7 +11,7 @@ export class PackCommandModule implements UAPKGCommandModule {
       'pack',
       'Create a .tgz package archive and integrity file',
       (builder) =>
-        builder
+        withWorkspaceOption(builder)
           .option('ignore-scripts', {
             type: 'boolean',
             default: false,
@@ -33,6 +34,7 @@ export class PackCommandModule implements UAPKGCommandModule {
       (argv) => {
         sink.set(
           this.factory.createPack({
+            workspace: argv.workspace,
             cwd: process.cwd(),
             ignoreScripts: argv['ignore-scripts'],
             dryRun: argv['dry-run'],

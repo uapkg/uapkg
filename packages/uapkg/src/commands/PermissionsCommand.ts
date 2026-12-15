@@ -20,6 +20,7 @@ export class PermissionsCommand {
       const read = await this.root.packageManifest.readManifest();
       if (!read.ok) throw new Error(read.diagnostics.map((d) => d.message).join('\n'));
       const manifest = read.value;
+      if (manifest.kind === 'shard') throw new Error('Shard packages do not run lifecycle hooks or grant permissions.');
       const grants = manifest.permissions?.releases ?? [];
       if (options.command === 'permissions' && options.action === 'list') {
         if (!grants.length) process.stdout.write('No workspace release permissions.\n');

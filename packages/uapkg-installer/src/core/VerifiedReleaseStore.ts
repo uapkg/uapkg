@@ -61,6 +61,8 @@ async function physicalLocation(workspace: string, target: string, expectedIdent
 export interface InstalledLocation {
   version: PackageVersion;
   path: InstallPath;
+  /** Only a mount may be retired for this source. */
+  local?: string;
 }
 
 function relativeInstallPath(workspace: string, name: string, destination: unknown): InstallPath {
@@ -175,6 +177,7 @@ export class VerifiedReleaseStore {
     registryId: string | undefined,
     installPath: string,
   ): VerifiedRelease {
+    if (item.local) throw new Error('Cannot create a managed release for local dependency ' + name);
     if (item.git)
       registryId = createHash('sha256')
         .update(JSON.stringify(['git', item.git.url, item.git.subdirectory ?? '', item.git.commit]))

@@ -32,6 +32,17 @@ it('enforces Git submission policy only on the new version and skips Git reachab
     expect((await denied.planAddPackageVersion(request)).diagnostics.map((d) => d.code)).toContain(
       'REGISTRY_TOOLS_GIT_DEPENDENCY_DENIED',
     );
+    const gitShard = {
+      ...request,
+      registryVersion: RegistryVersionSchema.parse({
+        ...makeVersion(false),
+        shards: { common: { git: 'https://example.test/common.git' } },
+      }),
+    };
+    expect((await allowed.planAddPackageVersion(gitShard)).ok).toBe(true);
+    expect((await denied.planAddPackageVersion(gitShard)).diagnostics).toMatchObject([
+      { code: 'REGISTRY_TOOLS_GIT_DEPENDENCY_DENIED', data: { bucket: 'shards', dependency: 'common' } },
+    ]);
     const previous = PackageRegistryManifestSchema.parse({
       name: packageName,
       packageSource: source,

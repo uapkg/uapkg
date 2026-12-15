@@ -46,6 +46,16 @@ describe('Git install and local project state', () => {
     const packaged = join(repo, 'Plugins', 'PackagedMesh');
     await cp(join(repo, 'Plugins', 'Mesh'), packaged, { recursive: true });
     await writeFile(join(packaged, 'uapkg.json'), JSON.stringify({ kind: 'plugin', name: 'mesh', version: '1.0.0' }));
+    const shard = join(repo, 'Common');
+    await mkdir(join(shard, 'include'), { recursive: true });
+    await writeFile(join(shard, 'uapkg.json'), JSON.stringify({ kind: 'shard', name: 'common', version: '2.0.0' }));
+    await writeFile(join(shard, 'include', 'shard.h'), '#pragma once\nnamespace UAPKG_SHARD_NAMESPACE {}\n');
+    const scoped = join(repo, 'Legacy');
+    await cp(shard, scoped, { recursive: true });
+    await writeFile(
+      join(scoped, 'uapkg.json'),
+      JSON.stringify({ kind: 'shard', name: '@scope/legacy', version: '1.0.0' }),
+    );
     git(repo, 'add', '.');
     git(repo, 'commit', '-m', 'first');
     const port = await new Promise<number>((resolve, reject) => {
@@ -103,6 +113,151 @@ describe('Git install and local project state', () => {
     );
     return { game, checkout };
   }
+  it('infers both kinds for Git catalogs and installs an optional member dev plugin without activation', async () => {
+    const game = join(root, 'git-workspaces');
+    const member = join(game, 'Plugins', 'Inventory');
+    await mkdir(member, { recursive: true });
+    await writeFile(join(game, 'Game.uproject'), '{}');
+    await writeFile(
+      join(game, 'uapkg.json'),
+      JSON.stringify({
+        kind: 'project',
+        name: 'game',
+        version: '1.0.0',
+        workspaces: ['Plugins/*'],
+        catalog: { mesh: { git: url, branch: 'engine', subdirectory: 'Plugins/PackagedMesh' } },
+        catalogs: { legacy: { '@scope/legacy': { git: url, branch: 'engine', subdirectory: 'Legacy' } } },
+      }),
+    );
+    await writeFile(join(member, 'Inventory.uplugin'), '{}');
+    await writeFile(
+      join(member, 'uapkg.json'),
+      JSON.stringify({ kind: 'plugin', name: 'inventory', version: '1.0.0' }),
+    );
+    await fixtureCli(game, ['add', 'mesh@catalog:', '--dev', '--workspace', 'inventory']);
+    await fixtureCli(member, ['add', '@scope/legacy@catalog:legacy']);
+    const manifest = JSON.parse(await readFile(join(member, 'uapkg.json'), 'utf8'));
+    expect(manifest.shards).toEqual({ '@scope/legacy': 'catalog:legacy' });
+    expect(manifest.devDependencies).toEqual({ mesh: 'catalog:' });
+    await fixtureCli(member, ['install', '--frozen']);
+    expect(await readFile(join(game, 'Game.uproject'), 'utf8')).toBe('{}');
+    expect(await readFile(join(game, 'Plugins/uapkg/mesh/asset.txt'), 'utf8')).toBe('old');
+    const lock = JSON.parse(await readFile(join(game, 'uapkg.lock'), 'utf8'));
+    const owner = lock.workspaces.members.inventory;
+    expect(owner.devDependencies).toEqual({ mesh: '1.0.0' });
+    expect(lock.shards[owner.shards['@scope/legacy']].git.commit).toBe(git(repo, 'rev-parse', 'HEAD'));
+  }, 60000);
+  it('overrides a registry shard with a Git checkout and verifies the commit on frozen installs', async () => {
+    const game = join(root, 'overridden-shard');
+    await mkdir(game);
+    await writeFile(join(game, 'Game.uproject'), '{}');
+    await writeFile(
+      join(game, 'uapkg.json'),
+      JSON.stringify({
+        kind: 'project',
+        name: 'game',
+        version: '1.0.0',
+        shards: { common: '^1' },
+        overrides: { common: { git: url, branch: 'engine', subdirectory: 'Common', path: 'ThirdParty/Shared' } },
+      }),
+    );
+    const result = JSON.parse(await fixtureCli(game, ['install', '--json']));
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'OVERRIDE_RANGE_MISMATCH',
+        data: expect.objectContaining({ range: '^1', version: '2.0.0' }),
+      }),
+    );
+    const lock = JSON.parse(await readFile(join(game, 'uapkg.lock'), 'utf8'));
+    expect(lock.shards[lock.rootShards.common].git.commit).toBe(git(repo, 'rev-parse', 'HEAD'));
+    expect(lock.packages).toEqual({});
+    expect(await readFile(join(game, 'ThirdParty/Shared/include/shard.h'), 'utf8')).toContain('UAPKG_SHARD_NAMESPACE');
+    await fixtureCli(game, ['install', '--frozen']);
+  }, 60000);
+  it('pins Git shards and keeps edited sources in one project', async () => {
+    const game = join(root, 'shard-game');
+    await mkdir(game);
+    await writeFile(join(game, 'Game.uproject'), '{}');
+    await writeFile(join(game, 'uapkg.json'), JSON.stringify({ kind: 'project', name: 'game', version: '1.0.0' }));
+    await fixtureCli(game, ['add', url, '--shard', '--subdirectory', 'Common', '--branch', 'engine']);
+    const lock = JSON.parse(await readFile(join(game, 'uapkg.lock'), 'utf8'));
+    const id = lock.rootShards.common;
+    expect(id).toMatch(/^[a-f0-9]{64}$/);
+    expect(lock.shards[id].git.commit).toBe(git(repo, 'rev-parse', 'HEAD'));
+    const pinned = join(game, 'Plugins', 'Inventory');
+    await mkdir(pinned, { recursive: true });
+    await writeFile(join(pinned, 'Inventory.uplugin'), '{}');
+    await writeFile(
+      join(pinned, 'uapkg.json'),
+      JSON.stringify({
+        kind: 'plugin',
+        name: 'inventory',
+        version: '1.0.0',
+        shards: { common: { git: url, subdirectory: 'Common', commit: lock.shards[id].git.commit } },
+      }),
+    );
+    await fixtureCli(game, ['add', './Plugins/Inventory']);
+    const shared = JSON.parse(await readFile(join(game, 'uapkg.lock'), 'utf8'));
+    expect(shared.packages.inventory.shards.common).toBe(id);
+    expect(Object.keys(shared.shards)).toHaveLength(1);
+    await fixtureCli(game, ['install', '--frozen']);
+    await fixtureCli(game, ['remove', 'inventory']);
+    const relativeHeader = join('Plugins/uapkg/.shards/common', '2.0.0-' + id.slice(0, 8), 'include/shard.h');
+    const header = join(game, relativeHeader);
+    const original = await readFile(header, 'utf8');
+    await writeFile(header, '// local edit\n' + original);
+    expect(await fixtureCli(game, ['install', '--json'])).toContain('SHARD_MODIFIED');
+    expect(await fixtureCli(game, ['install', '--frozen', '--json'], 1)).toContain('pristine');
+    const other = join(root, 'clean-shard-game');
+    await mkdir(other);
+    for (const file of ['Game.uproject', 'uapkg.json', 'uapkg.lock']) await cp(join(game, file), join(other, file));
+    await fixtureCli(other, ['install', '--frozen']);
+    expect(await readFile(join(other, relativeHeader), 'utf8')).toBe(original);
+    await fixtureCli(game, ['remove', '--shard', 'common']);
+    expect(await readFile(header, 'utf8')).toContain('local edit');
+    await fixtureCli(other, ['remove', '--shard', 'common']);
+    await expect(readFile(join(other, relativeHeader))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  }, 60000);
+
+  it('captures a scoped Git shard patch by commit and replays it during a clean frozen install', async () => {
+    const game = join(root, 'patched-shard');
+    await mkdir(game);
+    await writeFile(join(game, 'Game.uproject'), '{}');
+    await writeFile(join(game, 'uapkg.json'), JSON.stringify({ kind: 'project', name: 'game', version: '1.0.0' }));
+    await fixtureCli(game, ['add', url, '--shard', '--subdirectory', 'Legacy', '--branch', 'engine', '--pin']);
+    const lock = JSON.parse(await readFile(join(game, 'uapkg.lock'), 'utf8'));
+    const id = lock.rootShards['@scope/legacy'];
+    expect(lock.shards[id].override).toBe('@scope/legacy');
+    const selector = '@scope/legacy@' + lock.shards[id].git.commit;
+    const directory = join('Plugins/uapkg/.shards/@scope/legacy', '1.0.0-' + id.slice(0, 8));
+    const header = join(directory, 'include/shard.h');
+    const original = await readFile(join(game, header), 'utf8');
+    const edited = '// patched\n' + original;
+    await writeFile(join(game, header), edited);
+    const addedSource = join(directory, 'src', 'added.cpp');
+    await mkdir(join(game, addedSource, '..'), { recursive: true });
+    await writeFile(join(game, addedSource), '// added\n');
+    expect(await fixtureCli(game, ['patch', 'update', '@scope/legacy'])).toContain('regenerate shard bindings');
+    const manifest = JSON.parse(await readFile(join(game, 'uapkg.json'), 'utf8'));
+    const patch = manifest.patchedDependencies[selector];
+    expect(patch).toMatch(/\.patch$/);
+    expect(await fixtureCli(game, ['patch', 'show', selector, '--json'])).toContain('patched');
+    const other = join(root, 'patched-shard-clean');
+    await mkdir(join(other, 'patches'), { recursive: true });
+    for (const file of ['Game.uproject', 'uapkg.json', 'uapkg.lock', patch])
+      await cp(join(game, file), join(other, file));
+    await fixtureCli(other, ['install', '--frozen']);
+    expect(await readFile(join(other, header), 'utf8')).toBe(edited);
+    expect(await readFile(join(other, addedSource), 'utf8')).toBe('// added\n');
+    expect(await fixtureCli(other, ['patch', 'remove', selector])).toContain('regenerate shard bindings');
+    await expect(readFile(join(other, addedSource))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(join(other, header), 'utf8')).toBe(original);
+    await fixtureCli(other, ['install', '--frozen']);
+    expect(await readFile(join(game, header), 'utf8')).toBe(edited);
+  }, 60000);
+
   it('restores a patched plain Git plugin after switching between plugin folders', async () => {
     const { game, checkout } = await createGitProject('patched-game', 'Plugins/Mesh');
     await patchedPluginRoundTrip(game, checkout);

@@ -4,7 +4,15 @@ import { createReadStream } from 'node:fs';
 import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { resolveActiveUapkgProfileRoot } from '@uapkg/common';
-import { PluginManifestSchema, type PluginManifest } from '@uapkg/package-manifest-schema';
+import {
+  PublishedPluginManifestSchema,
+  PublishedShardManifestSchema,
+  isShardSourceFile,
+  validateShardFiles,
+  validateShardCpp,
+  type PluginManifest,
+  type ShardManifest,
+} from '@uapkg/package-manifest-schema';
 
 export interface GitSource {
   readonly url: string;
@@ -15,17 +23,25 @@ export interface GitSource {
 }
 
 export interface GitSourceOptions {
+  readonly kind?: 'plugin' | 'shard' | 'auto';
   readonly cacheRoot?: string;
   /** Expected digest from the lockfile, if one exists. */
   readonly expectedIntegrity?: string;
 }
 
-export interface GitSourceSnapshot {
+interface VerifiedGitSnapshot {
   readonly commit: string;
   readonly snapshotDir: string;
   readonly integrity: string;
+}
+
+export interface GitSourceSnapshot extends VerifiedGitSnapshot {
   readonly descriptorName: string;
   readonly manifest?: PluginManifest;
+}
+
+export interface GitShardSnapshot extends VerifiedGitSnapshot {
+  readonly manifest: ShardManifest;
 }
 
 const pointerHeader = 'version https://git-lfs.github.com/spec/v1\n';
@@ -117,7 +133,7 @@ async function git(args: readonly string[], cwd?: string): Promise<string> {
 }
 
 /** Walk only regular files. Reject links rather than copying content outside the checkout. */
-async function files(root: string, allowGitMetadata = false): Promise<string[]> {
+async function files(root: string, allowGitMetadata = false, skip?: ReadonlySet<string>): Promise<string[]> {
   const result: string[] = [];
   async function walk(dir: string, prefix: string): Promise<void> {
     for (const entry of (await readdir(dir, { withFileTypes: true })).sort((a, b) =>
@@ -128,6 +144,7 @@ async function files(root: string, allowGitMetadata = false): Promise<string[]> 
         throw new Error('Git package snapshot contains Git metadata.');
       }
       const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (skip?.has(path)) continue;
       const absolute = join(dir, entry.name);
       if (entry.isSymbolicLink()) throw new Error(`Git package contains an unsupported symbolic link: ${path}`);
       if (entry.isDirectory()) await walk(absolute, path);
@@ -150,10 +167,31 @@ export async function gitSnapshotIntegrity(root: string): Promise<string> {
   return `sha256:${hash.digest('hex')}`;
 }
 
-async function inspect(snapshotDir: string, commit: string, expectedIntegrity?: string): Promise<GitSourceSnapshot> {
+/** Check a shard's file layout without ever following links into another tree. */
+export async function validateShardSource(directory: string, options: { local?: boolean } = {}): Promise<void> {
+  const skip = options.local
+    ? new Set(['Plugins/uapkg/.shards', 'Plugins/uapkg/UapkgShardRules', '.uapkg/state', 'node_modules'])
+    : undefined;
+  await checkShardFiles(directory, await files(directory, options.local, skip));
+}
+
+async function checkShardFiles(directory: string, paths: readonly string[]): Promise<void> {
+  validateShardFiles(paths);
+  for (const file of paths) {
+    if (isShardSourceFile(file)) validateShardCpp(file, await readFile(join(directory, file), 'utf8'));
+  }
+}
+
+async function inspect(
+  snapshotDir: string,
+  commit: string,
+  kind: 'plugin' | 'shard',
+  expectedIntegrity?: string,
+): Promise<GitSourceSnapshot | GitShardSnapshot> {
   const paths = await files(snapshotDir);
   const descriptors = paths.filter((path) => !path.includes('/') && path.toLowerCase().endsWith('.uplugin'));
-  if (descriptors.length !== 1) throw new Error('Git plugin must contain exactly one .uplugin file at its root.');
+  if (kind === 'shard') await checkShardFiles(snapshotDir, paths);
+  else if (descriptors.length !== 1) throw new Error('Git plugin must contain exactly one .uplugin file at its root.');
   for (const path of paths) {
     const file = join(snapshotDir, ...path.split('/'));
     const stat = await lstat(file);
@@ -163,27 +201,30 @@ async function inspect(snapshotDir: string, commit: string, expectedIntegrity?: 
         throw new Error(`Git LFS content is missing for ${path}; install Git LFS and check access to its objects.`);
     }
   }
-  let manifest: PluginManifest | undefined;
+  let raw: unknown;
   if (paths.includes('uapkg.json')) {
-    let raw: unknown;
     try {
       raw = JSON.parse(await readFile(join(snapshotDir, 'uapkg.json'), 'utf8'));
     } catch {
-      throw new Error('Git plugin has an invalid uapkg.json.');
+      throw new Error(`Git ${kind} has an invalid uapkg.json.`);
     }
-    const parsed = PluginManifestSchema.safeParse(raw);
-    if (!parsed.success) throw new Error(`Git plugin has an invalid uapkg.json: ${parsed.error.message}`);
-    manifest = parsed.data;
   }
   const integrity = await gitSnapshotIntegrity(snapshotDir);
   if (expectedIntegrity && integrity !== expectedIntegrity)
     throw new Error('Git package snapshot failed integrity verification.');
+  if (kind === 'shard') {
+    const manifest = PublishedShardManifestSchema.safeParse(raw);
+    if (!manifest.success) throw new Error(`Git shard requires a valid shard uapkg.json: ${manifest.error.message}`);
+    return { commit, snapshotDir, integrity, manifest: manifest.data };
+  }
+  const manifest = PublishedPluginManifestSchema.optional().safeParse(raw);
+  if (!manifest.success) throw new Error(`Git plugin has an invalid uapkg.json: ${manifest.error.message}`);
   return {
     commit,
     snapshotDir,
     integrity,
     descriptorName: basename(descriptors[0]!).replace(/\.uplugin$/i, ''),
-    ...(manifest ? { manifest } : {}),
+    ...(manifest.data ? { manifest: manifest.data } : {}),
   };
 }
 
@@ -235,9 +276,28 @@ async function resolveCommit(source: GitSource): Promise<string> {
 }
 
 /** Resolve a Git source to a verified, Git-free content snapshot in a managed cache. */
-export async function acquireGitSource(source: GitSource, options: GitSourceOptions = {}): Promise<GitSourceSnapshot> {
+export function acquireGitSource(
+  source: GitSource,
+  options: GitSourceOptions & { kind: 'shard' },
+): Promise<GitShardSnapshot>;
+export function acquireGitSource(
+  source: GitSource,
+  options?: GitSourceOptions & { kind?: 'plugin' },
+): Promise<GitSourceSnapshot>;
+export function acquireGitSource(
+  source: GitSource,
+  options: GitSourceOptions & { kind: 'auto' },
+): Promise<GitSourceSnapshot | GitShardSnapshot>;
+export async function acquireGitSource(
+  source: GitSource,
+  options: GitSourceOptions = {},
+): Promise<GitSourceSnapshot | GitShardSnapshot> {
   validateSource(source);
-  const cacheRoot = resolve(options.cacheRoot ?? join(resolveActiveUapkgProfileRoot(), 'cache', 'git'));
+  const requested = options.kind ?? 'plugin';
+  // Isolate incompatible validation rules so a mistaken request cannot evict a valid snapshot.
+  const root = resolve(options.cacheRoot ?? join(resolveActiveUapkgProfileRoot(), 'cache', 'git'));
+  const cacheFor = (kind: 'plugin' | 'shard') => (kind === 'shard' ? join(root, 'shards') : root);
+  const candidates = requested === 'auto' ? (['plugin', 'shard'] as const) : [requested];
   if (source.branch) {
     try {
       await git(['check-ref-format', `refs/heads/${source.branch}`]);
@@ -245,18 +305,19 @@ export async function acquireGitSource(source: GitSource, options: GitSourceOpti
       throw new Error('Invalid Git branch.');
     }
   }
-  await mkdir(cacheRoot, { recursive: true });
+  await mkdir(root, { recursive: true });
   const resolvedCommit = await resolveCommit(source);
-  {
+  for (const kind of candidates) {
+    const cacheRoot = cacheFor(kind);
     const key = cacheKey(source, resolvedCommit);
     const directory = join(cacheRoot, key);
-    let cached: GitSourceSnapshot | undefined;
+    let cached: GitSourceSnapshot | GitShardSnapshot | undefined;
     let entryExists = false;
     try {
       await lstat(directory);
       entryExists = true;
       const recorded = (await readFile(join(directory, 'integrity'), 'utf8')).trim();
-      cached = await inspect(join(directory, 'snapshot'), resolvedCommit, recorded);
+      cached = await inspect(join(directory, 'snapshot'), resolvedCommit, kind, recorded);
     } catch {
       // A damaged entry must not prevent a subsequent clean fetch from publishing.
       // Do not quarantine a cache miss: another fetch may publish it meanwhile.
@@ -276,7 +337,7 @@ export async function acquireGitSource(source: GitSource, options: GitSourceOpti
       return cached;
     }
   }
-  const temp = await mkdtemp(join(cacheRoot, '.fetch-'));
+  const temp = await mkdtemp(join(root, '.fetch-'));
   try {
     const repo = join(temp, 'repo');
     try {
@@ -333,8 +394,18 @@ export async function acquireGitSource(source: GitSource, options: GitSourceOpti
     // Check before copying so symlinks cannot escape the checkout.
     await files(pluginRoot, true);
     await cp(pluginRoot, stage, { recursive: true, filter: (path) => basename(path).toLowerCase() !== '.git' });
+    // A Git catalog entry may name either kind. Select its validator and cache
+    // from this checkout, without fetching the branch again for a second guess.
+    const kind =
+      requested === 'auto'
+        ? (await readdir(stage)).some((file) => /\.uplugin$/i.test(file))
+          ? 'plugin'
+          : 'shard'
+        : requested;
+    const cacheRoot = cacheFor(kind);
+    await mkdir(cacheRoot, { recursive: true });
     try {
-      await inspect(stage, commit);
+      await inspect(stage, commit, kind);
     } catch (error) {
       if (!(error instanceof Error) || !error.message.includes('Git LFS content is missing')) throw error;
       for (const subrepo of repositories) {
@@ -354,7 +425,7 @@ export async function acquireGitSource(source: GitSource, options: GitSourceOpti
       await files(pluginRoot, true);
       await cp(pluginRoot, stage, { recursive: true, filter: (path) => basename(path).toLowerCase() !== '.git' });
     }
-    const snapshot = await inspect(stage, commit, options.expectedIntegrity);
+    const snapshot = await inspect(stage, commit, kind, options.expectedIntegrity);
     const directory = join(cacheRoot, cacheKey(source, commit));
     await writeFile(join(temp, 'integrity'), snapshot.integrity);
     const ready = join(temp, 'ready');
@@ -366,7 +437,7 @@ export async function acquireGitSource(source: GitSource, options: GitSourceOpti
     } catch {
       // A concurrent fetch may have published this key. Verify before reusing it.
       try {
-        return await inspect(join(directory, 'snapshot'), commit, snapshot.integrity);
+        return await inspect(join(directory, 'snapshot'), commit, kind, snapshot.integrity);
       } catch {
         // Replace a damaged entry without exposing a partially written snapshot.
         const quarantine = join(cacheRoot, `.damaged-${cacheKey(source, commit)}-${randomUUID()}`);
@@ -376,7 +447,7 @@ export async function acquireGitSource(source: GitSource, options: GitSourceOpti
           await rename(ready, directory);
         } catch {
           // Another writer may have replaced it first.
-          return await inspect(join(directory, 'snapshot'), commit, snapshot.integrity);
+          return await inspect(join(directory, 'snapshot'), commit, kind, snapshot.integrity);
         }
       }
     }

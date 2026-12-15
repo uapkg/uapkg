@@ -1,9 +1,12 @@
 import type { PackageName, PackageVersion, RegistryName } from '@uapkg/common-schema';
 import { DEFAULT_REGISTRY_ALIAS } from '@uapkg/common-schema';
-import { DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
+import { createPackageKindMismatchDiagnostic, DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
 import { resolverOverrides, type Lockfile, type Manifest } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import { SemverSelectionPolicy } from '@uapkg/registry-core';
+import { OverrideSelection } from '#package-manifest/resolver/OverrideSelection.ts';
+import { catalogInputKey } from '#package-manifest/resolver/WorkspaceLock.ts';
+import type { WorkspaceContext } from '#package-manifest/workspaces/Workspace.ts';
 
 /**
  * Classification for a package in the `outdated` table.
@@ -18,7 +21,9 @@ export type OutdatedStatus =
  * One row in the `uapkg outdated` report.
  */
 export interface OutdatedEntry {
+  readonly member?: string;
   readonly name: PackageName;
+  readonly kind?: 'shard';
   readonly current: PackageVersion;
   readonly wanted: PackageVersion;
   readonly latest: PackageVersion;
@@ -38,58 +43,116 @@ export class OutdatedChecker {
 
   constructor(private readonly registryCore: RegistryCore) {}
 
-  async check(manifest: Manifest, lockfile: Lockfile): Promise<Result<OutdatedEntry[]>> {
+  async check(
+    project: Manifest,
+    lockfile: Lockfile,
+    context?: WorkspaceContext,
+    member?: string,
+    allMembers = false,
+  ): Promise<Result<OutdatedEntry[]>> {
     const bag = new DiagnosticBag();
     const rows: OutdatedEntry[] = [];
+    const overrides = project.kind === 'project' ? (resolverOverrides(project.overrides) ?? {}) : {};
+    let selection: OverrideSelection;
+    try {
+      selection = new OverrideSelection(project.kind === 'project' ? project.overrides : undefined);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      bag.addError('SOURCE_RESOLUTION_FAILED', reason, { reason });
+      return bag.toFailure();
+    }
+    const owners =
+      member || allMembers
+        ? (context?.members ?? [])
+            .filter((owner) => !member || owner.manifest.name === member)
+            .map((owner) => owner.manifest)
+        : [project];
+    for (const manifest of owners) {
+      const isMember = manifest !== project;
+      const entry = isMember ? lockfile.workspaces?.members[manifest.name] : undefined;
+      const declared = { ...manifest.peerDependencies, ...manifest.dependencies, ...manifest.devDependencies };
+      const roots = [
+        ...Object.entries(declared).map(([name, decl]) => ({
+          name,
+          locked: Object.hasOwn(lockfile.packages, name) ? lockfile.packages[name as PackageName] : undefined,
+          decl,
+          shard: false,
+        })),
+        ...Object.entries((isMember ? entry?.shards : lockfile.rootShards) ?? {}).map(([name, id]) => ({
+          name,
+          locked: lockfile.shards?.[id],
+          decl: manifest.shards?.[name],
+          shard: true,
+        })),
+      ];
+      for (const { name, locked, decl, shard } of roots) {
+        if (!decl || !locked || locked.local || decl.local || locked.git) continue;
+        // A shared node can record another consumer's selector. Match only the root's
+        // original input. Git and multi-bucket declarations use hashed keys instead.
+        const multiple =
+          !shard &&
+          [manifest.dependencies, manifest.devDependencies, manifest.peerDependencies].filter(
+            (bucket) => bucket && Object.hasOwn(bucket, name),
+          ).length > 1;
+        const owner =
+          decl.catalog !== undefined
+            ? catalogInputKey(decl.catalog, name)
+            : entry?.shardId
+              ? 'shard:' + entry.shardId
+              : isMember
+                ? 'plugin:' + manifest.name
+                : 'root';
+        const selector =
+          decl.git || multiple
+            ? (locked.override ?? name)
+            : selection.select(name, locked.overrideInputs?.[owner])?.selector;
+        const override = selector && Object.hasOwn(overrides, selector) ? overrides[selector] : undefined;
+        const effective = override ?? decl;
+        if (effective.git) continue;
 
-    const declared = { ...manifest.dependencies, ...manifest.devDependencies };
-    const overrides = manifest.kind === 'project' ? (resolverOverrides(manifest.overrides) ?? {}) : {};
-    const pkgs = lockfile.packages as Record<
-      string,
-      { version: PackageVersion; registry: RegistryName; git?: unknown }
-    >;
+        // Follow the same source and range used by the resolver for both package kinds.
+        const declaredRegistry = effective.registry ?? (override ? locked.registry : DEFAULT_REGISTRY_ALIAS);
+        const registryResult = this.registryCore.getOrCreateRegistry(declaredRegistry);
+        if (!registryResult.ok) {
+          bag.mergeArray(registryResult.diagnostics);
+          continue;
+        }
+        const registry = registryResult.value;
+        const pkgResult = await registry.getPackageManifest(name, declaredRegistry);
+        if (!pkgResult.ok) {
+          bag.mergeArray(pkgResult.diagnostics);
+          continue;
+        }
+        const kind = pkgResult.value.kind ?? 'plugin';
+        if ((kind === 'shard') !== shard) {
+          bag.add(createPackageKindMismatchDiagnostic(name, kind));
+          continue;
+        }
+        const available = Object.keys(pkgResult.value.versions) as PackageVersion[];
 
-    for (const [name, locked] of Object.entries(pkgs)) {
-      const decl = declared[name];
-      if (!decl) continue; // transitive — skip
-      if (locked.git || decl.git || overrides[name]?.git) continue; // Git revisions are not registry releases.
+        const wanted =
+          this.policy.selectBest(available, effective.version, locked.version) ?? (locked.version as PackageVersion);
+        const latest =
+          this.policy.selectBest(available, '*' as unknown as import('@uapkg/common-schema').VersionRange, undefined) ??
+          wanted;
 
-      // Root-level absence means the configured default alias.
-      const declaredRegistry = decl.registry ?? DEFAULT_REGISTRY_ALIAS;
-      const registryResult = this.registryCore.getOrCreateRegistry(declaredRegistry);
-      if (!registryResult.ok) {
-        bag.mergeArray(registryResult.diagnostics);
-        continue;
-      }
-      const registry = registryResult.value;
-      const pkgResult = await registry.getPackageManifest(name, declaredRegistry);
-      if (!pkgResult.ok) {
-        bag.mergeArray(pkgResult.diagnostics);
-        continue;
-      }
-      const available = Object.keys(pkgResult.value.versions) as PackageVersion[];
-
-      const wanted =
-        this.policy.selectBest(available, decl.version, locked.version) ?? (locked.version as PackageVersion);
-      const latest =
-        this.policy.selectBest(available, '*' as unknown as import('@uapkg/common-schema').VersionRange, undefined) ??
-        wanted;
-
-      rows.push({
-        name: name as PackageName,
-        current: locked.version,
-        wanted,
-        latest,
-        registry: locked.registry,
-        status: this.classify({
+        rows.push({
+          ...(isMember ? { member: manifest.name } : {}),
+          name: name as PackageName,
+          ...(shard ? { kind: 'shard' as const } : {}),
           current: locked.version,
           wanted,
           latest,
-          pinned: name in overrides,
-        }),
-      });
+          registry: locked.registry,
+          status: this.classify({
+            current: locked.version,
+            wanted,
+            latest,
+            pinned: !!override,
+          }),
+        });
+      }
     }
-
     if (bag.hasErrors()) return bag.toFailure();
     return ok(rows);
   }

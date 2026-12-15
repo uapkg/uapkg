@@ -1,5 +1,5 @@
 import type { Argv } from 'yargs';
-import { PackageNameSchema } from '@uapkg/common-schema';
+import { splitOverrideSelector } from '@uapkg/package-manifest-schema';
 import type { CommandLineSink, UAPKGCommandModule } from '#cli/cli/parsing/contracts/UAPKGCommandModule.ts';
 
 export class LocalPluginCommandModule implements UAPKGCommandModule {
@@ -7,22 +7,22 @@ export class LocalPluginCommandModule implements UAPKGCommandModule {
     return parser
       .command(
         'link <target> [folder]',
-        'Use a local plugin folder, or repair the link recorded in uapkg.json',
+        'Use a local plugin or shard folder, or repair a recorded link',
         (args) =>
           args
             .positional('target', {
               type: 'string',
               demandOption: true,
-              describe: 'Package name or plugin folder such as ../MeshTools',
+              describe: 'Package selector (common@^2) or checkout folder (../MeshTools)',
             })
-            .positional('folder', { type: 'string', describe: 'Plugin folder to use instead of the recorded folder' })
+            .positional('folder', { type: 'string', describe: 'Package folder to use instead of the recorded folder' })
             .option('dry-run', { type: 'boolean', describe: 'Show what would change in the project' })
             .option('json', { type: 'boolean', describe: 'Emit machine-readable output' }),
         (args) =>
           sink.set({
             command: 'link',
             cwd: process.cwd(),
-            ...(args.folder === undefined && !PackageNameSchema.safeParse(args.target).success
+            ...(args.folder === undefined && !splitOverrideSelector(args.target)
               ? { checkout: args.target }
               : { packageName: args.target, checkout: args.folder }),
             ...(args['dry-run'] && { dryRun: true }),
@@ -31,7 +31,7 @@ export class LocalPluginCommandModule implements UAPKGCommandModule {
       )
       .command(
         'unlink <package>',
-        'Install the project dependency and apply its saved patch',
+        'Restore a plugin or shard dependency and apply its saved patch',
         (args) =>
           args
             .positional('package', { type: 'string', demandOption: true })
@@ -56,12 +56,12 @@ export class LocalPluginCommandModule implements UAPKGCommandModule {
             .option('include', {
               type: 'string',
               array: true,
-              describe: 'Select plugin-relative files, folders or quoted glob patterns',
+              describe: 'Select package-relative files, folders or quoted glob patterns',
             })
             .option('exclude', {
               type: 'string',
               array: true,
-              describe: 'Exclude plugin-relative files, folders or quoted glob patterns',
+              describe: 'Exclude package-relative files, folders or quoted glob patterns',
             })
             .option('include-binary-changes', {
               type: 'boolean',

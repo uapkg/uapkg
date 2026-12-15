@@ -1,6 +1,7 @@
 import type { Argv } from 'yargs';
 import { createUAPKGCommandLineFactory } from '#cli/cli/UAPKGCommandLine.ts';
 import type { CommandLineSink, UAPKGCommandModule } from '#cli/cli/parsing/contracts/UAPKGCommandModule.ts';
+import { withWorkspaceOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
 
 export class RunCommandModule implements UAPKGCommandModule {
   private readonly factory = createUAPKGCommandLineFactory();
@@ -10,7 +11,7 @@ export class RunCommandModule implements UAPKGCommandModule {
       'run [name]',
       'List scripts or run a uapkg.json script, forwarding arguments after --',
       (builder) =>
-        builder
+        withWorkspaceOptions(builder)
           .parserConfiguration({ 'populate--': true, 'parse-positional-numbers': false })
           .positional('name', { type: 'string', describe: 'Script name' })
           .option('if-present', {
@@ -22,6 +23,11 @@ export class RunCommandModule implements UAPKGCommandModule {
             type: 'boolean',
             default: false,
             describe: 'Use scripts from the enclosing game project',
+          })
+          .check((argv) => {
+            if (argv.project && (argv.workspace || argv.workspaces))
+              throw new Error('--project cannot be used with --workspace or --workspaces');
+            return true;
           })
           .option('dry-run', {
             type: 'boolean',
@@ -36,6 +42,8 @@ export class RunCommandModule implements UAPKGCommandModule {
       (argv) => {
         sink.set(
           this.factory.createRun(argv.name, {
+            workspace: argv.workspace,
+            workspaces: argv.workspaces,
             ifPresent: argv['if-present'],
             project: argv.project,
             dryRun: argv['dry-run'],

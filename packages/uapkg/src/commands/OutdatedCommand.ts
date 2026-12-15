@@ -20,7 +20,10 @@ export class OutdatedCommand implements Command {
   ) {}
 
   public async execute(): Promise<number> {
-    const result = await this.root.packageManifest.checkOutdated();
+    const result = await this.root.packageManifest.checkOutdated(
+      this.root.selection?.member?.original.name,
+      this.root.selection?.all,
+    );
 
     if (this.options.outputFormat === 'json') {
       this.root.json.emit({
@@ -43,7 +46,7 @@ export class OutdatedCommand implements Command {
     const outdated = rows.filter((r) => r.status !== 'up-to-date');
     for (const row of rows) {
       process.stdout.write(
-        `${row.status.padEnd(16)} ${row.name.padEnd(32)} ${row.current} → ${row.wanted} (latest ${row.latest})\n`,
+        `${row.member ? `[${row.member}] ` : ''}${row.status.padEnd(16)} ${(row.kind === 'shard' ? 'shard ' + row.name : row.name).padEnd(32)} ${row.current} → ${row.wanted} (latest ${row.latest})\n`,
       );
     }
     return outdated.length > 0 ? 2 : 0;

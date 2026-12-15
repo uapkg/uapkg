@@ -22,8 +22,19 @@ export interface RetryTarget {
 
 export interface WorkspaceLifecycleOptions {
   workspaceRoot: string;
-  report: Pick<InstallReport, 'verifiedReleases' | 'failed' | 'skipped' | 'incompleteClosure' | 'linkedPlugins'>;
+  report: Pick<
+    InstallReport,
+    | 'verifiedReleases'
+    | 'failed'
+    | 'skipped'
+    | 'incompleteClosure'
+    | 'linkedPlugins'
+    | 'localSources'
+    | 'hostDependencies'
+  >;
   manifest: Manifest;
+  /** A member-scoped update refreshes those prepack pins instead of the project's own entry. */
+  prepackMembers?: readonly { directory: string; manifest: Manifest }[];
   refresh: boolean;
   ignoreScripts: boolean;
   invocation: readonly string[];
@@ -77,6 +88,7 @@ export async function runWorkspaceLifecycle(input: WorkspaceLifecycleOptions): P
   const blocked = new Set<string>(report.incompleteClosure);
   let complete = !retry && !report.failed.length && !report.skipped.length && !blocked.size;
   const linked = report.linkedPlugins ?? [];
+  const host = report.hostDependencies && new Set(report.hostDependencies);
   const directPlugins = linked
     .filter((link) => Object.hasOwn(manifest.dependencies ?? {}, link.packageName))
     .map((link) => ({ owner: 'dependency/' + link.registryId + '/' + link.packageName, pluginName: link.descriptor }));
@@ -84,12 +96,16 @@ export async function runWorkspaceLifecycle(input: WorkspaceLifecycleOptions): P
   const retainOwners = new Set<string>();
   const ready: DiscoveredRelease[] = [];
   const retryCommand = formatRetryCommand(input.invocation);
-  const authoredNode = manifest.lifecycle?.runtime?.node;
-  if (input.refresh && !input.ignoreScripts && authoredNode) {
-    try {
-      if (discoverEntries(workspaceRoot, manifest, ['prepack']).prepack) await runtime.pin(authoredNode);
-    } catch (error) {
-      diagnostics.push(failed(error, manifest.name, 'prepack'));
+  if (input.refresh && !input.ignoreScripts) {
+    const authors = input.prepackMembers ?? [{ directory: workspaceRoot, manifest }];
+    for (const { directory, manifest: author } of authors) {
+      const selector = author.lifecycle?.runtime?.node;
+      if (!selector) continue;
+      try {
+        if (discoverEntries(directory, author, ['prepack']).prepack) await runtime.pin(selector);
+      } catch (error) {
+        diagnostics.push(failed(error, author.name, 'prepack'));
+      }
     }
   }
   let retrySeen = false;
@@ -175,7 +191,7 @@ export async function runWorkspaceLifecycle(input: WorkspaceLifecycleOptions): P
         const node = { release, owner: 'integration/' + owner, ...(await readReleaseEntries(source)) };
         capability = 'postinstall';
         await invoke(node, 'postinstall', source);
-        if (manifest.kind === 'project') ready.push(node);
+        if (manifest.kind === 'project' && (!host || host.has(release.packageName))) ready.push(node);
       });
     } catch (e) {
       complete = false;
@@ -204,11 +220,15 @@ export async function runWorkspaceLifecycle(input: WorkspaceLifecycleOptions): P
       ),
     );
   try {
+    if (manifest.kind === 'shard') return diagnostics;
     await reconcileWorkspaceIntegration({
       workspaceRoot,
       workspaceKind: manifest.kind,
       directPlugins,
-      installedRoots: [...report.verifiedReleases, ...linked].map((release) => release.installedPath),
+      installedRoots: [
+        ...(report.localSources ?? []),
+        ...[...report.verifiedReleases, ...linked].map((release) => release.installedPath),
+      ],
       integrations,
       complete,
       retainOwners: [...retainOwners],

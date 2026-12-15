@@ -76,6 +76,7 @@ export class PackageLister {
       }
       summaries.push({
         name,
+        kind: read.value.kind ?? 'plugin',
         manifestPath,
         versionCount: Object.keys(read.value.versions).length,
       });

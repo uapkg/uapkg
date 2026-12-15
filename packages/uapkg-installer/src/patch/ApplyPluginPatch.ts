@@ -1,3 +1,6 @@
+import type { DiagnosticBag } from '@uapkg/diagnostics';
+import type { InstallerOptions } from '#installer/contracts/InstallerTypes.ts';
+import type { LockDependency } from '@uapkg/package-manifest-schema';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, readFile, rename, rmdir, unlink } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -5,6 +8,8 @@ import { applyPatch, createTwoFilesPatch, FILE_HEADERS_ONLY, formatPatch, parseP
 import { descriptorPatchIssue, isRootDescriptor } from '#installer/patch/PatchDescriptor.ts';
 import {
   assertPatchBase,
+  readProjectPatch,
+  patchBase,
   parsePluginPatch,
   patchHash,
   patchTreePath,
@@ -114,6 +119,65 @@ export function applyPatchFile(file: PatchFile, before: Buffer | null, packageNa
   const problem = descriptorPatchIssue(file.path, before, after, file.binary);
   if (problem) throw new Error(file.path + ': ' + problem);
   return after;
+}
+
+export async function applyLockedPatch(
+  workspace: string,
+  root: string,
+  release: { packageName: string; registryId?: string },
+  entry: LockDependency,
+  checkRemainingEntriesOnConflict = false,
+) {
+  const locked = entry.patch;
+  if (!locked) return;
+  const saved = await readProjectPatch(workspace, locked.path);
+  const binaries = Object.entries(saved.binaryDigests);
+  if (
+    saved.digest !== locked.digest ||
+    saved.base.registryId !== locked.registryId ||
+    binaries.length !== Object.keys(locked.binaryDigests).length ||
+    binaries.some(([file, hash]) => !Object.hasOwn(locked.binaryDigests, file) || locked.binaryDigests[file] !== hash)
+  )
+    throw new Error(
+      `Patch "${locked.path}" changed while preparing ${release.packageName}. Run "uapkg install" to verify the current file and update uapkg.lock.`,
+    );
+  await applyPluginPatch(
+    root,
+    saved.text,
+    patchBase(release.packageName, entry, release.registryId),
+    checkRemainingEntriesOnConflict,
+  );
+}
+
+/** Both package kinds may fall back only after a validated patch conflicts with verified upstream bytes. */
+export async function handlePatchConflict(
+  error: unknown,
+  diagnostics: DiagnosticBag,
+  packageName: string,
+  locked: LockDependency,
+  options: Pick<InstallerOptions, 'ignorePatchFailures' | 'suggestIgnorePatchFailures'>,
+  restorePristine: () => Promise<void>,
+): Promise<boolean> {
+  if (!(error instanceof PatchConflictError) || !locked.patch) throw error;
+  const selector = `${packageName}@${locked.git?.commit ?? locked.version}`;
+  const data = { packageName, selector, path: locked.patch.path, reason: error.message };
+  if (!options.ignorePatchFailures) {
+    if (!options.suggestIgnorePatchFailures) throw error;
+    diagnostics.addError(
+      'PROJECT_PATCH_APPLY_CONFLICT',
+      `Cannot apply patch "${locked.patch.path}" to ${selector}. ${error.message}`,
+      data,
+      'To use the verified upstream package without this patch for this run, rerun this command with --ignore-patch-failures.',
+    );
+    return false;
+  }
+  await restorePristine();
+  diagnostics.addWarning(
+    'PROJECT_PATCH_APPLY_SKIPPED',
+    `Installed ${selector} without patch "${locked.patch.path}". ${error.message}`,
+    data,
+  );
+  return true;
 }
 
 /** The caller supplies private verified staging. The upstream copy and the live installation are never patched in place. */

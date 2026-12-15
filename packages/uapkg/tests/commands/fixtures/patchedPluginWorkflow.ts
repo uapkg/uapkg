@@ -108,15 +108,15 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   expect((await lstat(installed)).isSymbolicLink()).toBe(true);
   expect(await listedMesh()).toMatchObject({ link: { state: 'linked' }, patch: { state: 'suspended' } });
   const linked = JSON.parse(await readFile(manifestPath, 'utf8'));
-  expect(linked.overrides.mesh.local).toBe(relative(game, checkout).replaceAll('\\', '/'));
+  expect(linked.overrides.mesh.slice(5)).toBe(relative(game, checkout).replaceAll('\\', '/'));
   expect(linked.patchedDependencies).toEqual(manifest.patchedDependencies);
   expect(await readFile(join(installed, file), 'utf8')).toBe(upstream);
   await writeFile(join(installed, file), 'developer edit\n');
   await unlink(installed);
   const repair = JSON.parse(await fixtureCli(invocationDir, ['link', 'mesh', '--json'])).data;
-  expect(repair).toMatchObject({ local: linked.overrides.mesh.local, alreadyLinked: false, patchSuspended: true });
+  expect(repair).toMatchObject({ link: linked.overrides.mesh.slice(5), alreadyLinked: false, patchSuspended: true });
   expect((await fixtureCli(invocationDir, ['link', 'mesh'])).trim()).toBe(
-    `mesh is already linked to ${linked.overrides.mesh.local}. The saved patch is suspended while linked.`,
+    `mesh is already linked to ${linked.overrides.mesh.slice(5)}. The saved patch is suspended while linked.`,
   );
   expect(await realpath(installed)).toBe(await realpath(checkout));
   expect(await readFile(join(installed, file), 'utf8')).toBe('developer edit\n');
@@ -128,11 +128,11 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   expect(switched.trim()).toBe('Linked mesh to ../OtherMeshTools. The saved patch is suspended while linked.');
   expect(await realpath(installed)).toBe(await realpath(alternate));
   const alternateManifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-  expect(alternateManifest.overrides.mesh.local).toBe('../OtherMeshTools');
+  expect(alternateManifest.overrides.mesh).toBe('link:../OtherMeshTools');
   expect(await readFile(join(checkout, file), 'utf8')).toBe('developer edit\n');
   expect(await readFile(lockPath)).toEqual(savedLock);
   expect(await readFile(patchPath)).toEqual(savedPatch);
-  // A hand-edited local override takes effect on the next install.
+  // A hand-edited link override takes effect on the next install.
   await writeFile(manifestPath, JSON.stringify(linked));
   expect(await fixtureCli(game, ['install', '--json'])).toContain('suspendedPatches');
   expect(await realpath(installed)).toBe(await realpath(checkout));
@@ -163,7 +163,7 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   expect(await readFile(join(alternate, file), 'utf8')).toBe('alternate checkout edit\n');
   expect(await readFile(join(installed, file), 'utf8')).toBe('updated patch\n');
   expect(await readFile(join(secondGame, 'Plugins', 'uapkg', 'mesh', file), 'utf8')).toBe('game patch\n');
-  expect(JSON.parse(await readFile(manifestPath, 'utf8')).overrides?.mesh?.local).toBeUndefined();
+  expect(JSON.parse(await readFile(manifestPath, 'utf8')).overrides?.mesh).toBeUndefined();
   const updatedLock = await readFile(lockPath);
   expect(JSON.parse(updatedLock.toString()).packages.mesh.patch).toMatchObject({
     path: newPatchPath,
@@ -213,7 +213,7 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   expect(await readFile(join(installed, file), 'utf8')).toBe('updated patch\n');
 
   const withLocal = JSON.parse(await readFile(manifestPath, 'utf8'));
-  withLocal.overrides = { mesh: { local: relative(game, checkout).replaceAll('\\', '/') } };
+  withLocal.overrides = { mesh: { link: relative(game, checkout).replaceAll('\\', '/') } };
   // The user can declare a link without having switched the installed folder yet.
   await writeFile(manifestPath, JSON.stringify(withLocal));
   await writeFile(join(installed, file), 'discard this edit during unlink\n');

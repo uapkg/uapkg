@@ -92,6 +92,10 @@ export type DependencyNotFoundDiagnostic = DiagnosticBase<
 
 /** Union of all manifest diagnostics. */
 export type ManifestDiagnostic =
+  | DiagnosticBase<'WORKSPACE_MANAGED_DIRECTORY', { pattern: string }>
+  | DiagnosticBase<'WORKSPACE_ROOT_SOURCE', { pattern: string }>
+  | DiagnosticBase<'WORKSPACE_MANIFEST_MISSING', { pattern: string }>
+  | DiagnosticBase<'WORKSPACE_INVALID', { root: string }>
   | ManifestInvalidDiagnostic
   | LockfileInvalidDiagnostic
   | LockfileMissingDiagnostic

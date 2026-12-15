@@ -30,7 +30,8 @@ pub struct Invocation {
 pub(crate) fn cli_option_takes_value(text: &str) -> bool {
     matches!(
         text,
-        "--registry"
+        "--workspace"
+            | "--registry"
             | "--config"
             | "--branch"
             | "--commit"
@@ -288,7 +289,7 @@ pub fn discover_project(cwd: &Path) -> Result<Option<Project>> {
         let value: serde_json::Value = serde_json::from_slice(&content)
             .with_context(|| format!("Invalid JSON in {}.", manifest.display()))?;
         match value.get("kind").and_then(|v| v.as_str()) {
-            Some("plugin") => continue,
+            Some("plugin" | "shard") => continue,
             Some("project") => {
                 let version = match value.get("uapkgVersion") {
                     None => None,
@@ -306,7 +307,7 @@ pub fn discover_project(cwd: &Path) -> Result<Option<Project>> {
                 return Ok(Some(Project { manifest, version }));
             }
             _ => bail!(
-                "{} must declare kind: project or kind: plugin.",
+                "{} must declare kind: project, plugin or shard.",
                 manifest.display()
             ),
         }

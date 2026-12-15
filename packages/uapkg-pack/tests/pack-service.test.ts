@@ -20,6 +20,122 @@ function writeBasicPluginFixture(root: string) {
 }
 
 describe('PackService', () => {
+  it('keeps in-tree local plugins and shards private after switching the manifest to registry versions', async () => {
+    const root = createTempDir();
+    try {
+      writeBasicPluginFixture(root);
+      const manifest = {
+        kind: 'plugin',
+        name: 'pkg',
+        version: '1.0.0',
+        dependencies: { mesh: '^1' },
+        shards: { counter: '^2' },
+      };
+      fs.writeFileSync(path.join(root, 'uapkg.json'), JSON.stringify(manifest));
+      const local = { version: '1.0.0', registry: 'default', integrity: 'sha256:' + 'a'.repeat(64) };
+      const lock = {
+        lockfileVersion: 4,
+        packages: { mesh: { ...local, local: './Vendor/Mesh/' }, external: { ...local, local: '../Vendor/Public' } },
+        shards: {
+          ['a'.repeat(64)]: { ...local, name: 'counter', local: 'Vendor/Counter' },
+          ['b'.repeat(64)]: { ...local, name: 'common', path: 'Vendor/CustomShard' },
+        },
+      };
+      fs.writeFileSync(path.join(root, 'uapkg.lock'), JSON.stringify(lock));
+      for (const folder of ['Mesh', 'Counter', 'Public', 'CounterExample', 'CustomShard']) {
+        const dir = path.join(root, 'Vendor', folder);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'source.h'), '// source');
+      }
+      const result = await new PackService().pack({ cwd: root, dryRun: true });
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      if (!result.ok) return;
+      expect(result.value.files).not.toContain('Vendor/Mesh/source.h');
+      expect(result.value.files).not.toContain('Vendor/Counter/source.h');
+      expect(result.value.files).not.toContain('Vendor/CustomShard/source.h');
+      expect(result.value.files).toContain('Vendor/Public/source.h');
+      expect(result.value.files).toContain('Vendor/CounterExample/source.h');
+      expect(fs.readFileSync(path.join(root, 'Vendor/Counter/source.h'), 'utf8')).toBe('// source');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('packs source-only shards while keeping installed shards, generated rules and workstation state private', async () => {
+    const root = createTempDir();
+    try {
+      const manifest = { name: 'counter', version: '2.0.0', kind: 'shard', shards: { common: '^1' } };
+      const write = (file: string, text: string) => {
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.writeFileSync(path.join(root, file), text);
+      };
+      write('uapkg.json', JSON.stringify(manifest));
+      write('include/shard.h', 'namespace UAPKG_SHARD_NAMESPACE { int Next(); }');
+      write(
+        'src/internal/Counter.cpp',
+        'namespace UAPKG_SHARD_NAMESPACE { int Next(){ static int value = 0; return ++value; } }',
+      );
+      write('LICENSE', 'License text');
+      write('Plugins/uapkg/.shards/common/include/shard.h', 'do not redistribute');
+      write('Plugins/uapkg/UapkgShardRules/Rules.uplugin', '{}');
+      write('.uapkg/state/shards.json', '{}');
+      const result = await new PackService().pack({ cwd: root });
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      if (result.ok)
+        expect(result.value.files.sort((a, b) => a.localeCompare(b))).toEqual([
+          'include/shard.h',
+          'LICENSE',
+          'src/internal/Counter.cpp',
+          'uapkg.json',
+        ]);
+      const dry = () => new PackService().pack({ cwd: root, dryRun: true });
+      for (const file of ['Invalid.uplugin', 'src/Module.Build.cs', 'Other/Forbidden.uasset', 'Counter.cpp']) {
+        write(file, 'throw new Error("must not execute")');
+        expect(await dry()).toMatchObject({ ok: false, diagnostics: [{ code: 'PACK_SHARD_INVALID' }] });
+        fs.unlinkSync(path.join(root, file));
+      }
+      write('.uapkg/lifecycle/prepack.mjs', 'throw new Error("must not execute")');
+      expect(await new PackService().pack({ cwd: root })).toMatchObject({
+        ok: false,
+        diagnostics: [{ code: 'PACK_LIFECYCLE_INVALID' }],
+      });
+      fs.unlinkSync(path.join(root, '.uapkg/lifecycle/prepack.mjs'));
+      for (const source of ['UCLASS() class UCounter {};', 'IMPLEMENT_MODULE(FMyModule, MyModule)']) {
+        write('include/shard.h', source);
+        expect(await dry()).toMatchObject({ ok: false, diagnostics: [{ code: 'PACK_SHARD_INVALID' }] });
+      }
+      write('include/shard.h', '// UCLASS() is not supported');
+      expect((await dry()).ok).toBe(true);
+      write('.uapkgignore', 'include/shard.h\n');
+      expect(await dry()).toMatchObject({ ok: false, diagnostics: [{ code: 'PACK_SHARD_INVALID' }] });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects authored local declarations and unknown kinds before executing prepack', async () => {
+    const root = createTempDir();
+    try {
+      writeBasicPluginFixture(root);
+      for (const fields of [
+        { shards: { common: 'local:../Common' } },
+        { dependencies: { mesh: { local: '../Mesh' } } },
+        { kind: 'other' },
+      ]) {
+        fs.writeFileSync(
+          path.join(root, 'uapkg.json'),
+          JSON.stringify({ name: 'plugin', version: '1.0.0', ...fields }),
+        );
+        expect(await new PackService().pack({ cwd: root })).toMatchObject({
+          ok: false,
+          diagnostics: [{ code: 'MANIFEST_INVALID' }],
+        });
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('includes inert patch examples while rejecting project declarations from plugins', async () => {
     const root = createTempDir();
     try {
@@ -44,7 +160,7 @@ describe('PackService', () => {
                 issues: [
                   expect.stringContaining(
                     'dependencies' in fields
-                      ? 'overrides.<package>.local'
+                      ? 'Distributed packages cannot use local dependencies'
                       : "Move patchedDependencies to the project's uapkg.json",
                   ),
                 ],

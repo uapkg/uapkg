@@ -1,6 +1,6 @@
 import type { AssetHash, InstallPath, PackageName, PackageVersion, RegistryName } from '@uapkg/common-schema';
 import type { LockDependency, Manifest } from '@uapkg/package-manifest-schema';
-import type { RegistryVersion } from '@uapkg/registry-schema';
+import type { RegistryPackageKind, RegistryVersion } from '@uapkg/registry-schema';
 
 /**
  * The kind of change the installer will perform for a single package.
@@ -30,6 +30,8 @@ export type InstallPackageObservation = ObservedPackage &
 export interface InstallAction {
   readonly type: InstallActionType;
   readonly git?: LockDependency['git'];
+  /** Source only. Neither this path nor a mount's target belongs to the installer. */
+  readonly local?: string;
   readonly packageName: PackageName;
   readonly path: InstallPath;
   /** Target version (for add / update / unchanged). */
@@ -44,6 +46,8 @@ export interface InstallAction {
   readonly downloadUrl?: string;
   /** Registry version record used for claims verification (add / update). */
   readonly registryEntry?: RegistryVersion;
+  /** The registry package's kind applies to every version. */
+  readonly packageKind?: RegistryPackageKind;
   /** Immutable registry type from the projected registry metadata, when known. */
   readonly registryType?: 'public' | 'private';
 }
@@ -103,6 +107,10 @@ export interface VerifiedRelease {
  * one failed branch never rolls back or blocks unrelated verified branches.
  */
 export interface InstallReport {
+  /** Packages reachable through actual project edges. Member-only installs cannot run host integrations. */
+  readonly hostDependencies?: readonly string[];
+  /** Physical developer-owned plugin, link and shard source directories protected from workspace edits. */
+  readonly localSources?: readonly string[];
   /** Packages activated from pristine upstream after a patch conflict. */
   readonly ignoredPatchFailures?: readonly string[];
   /** Project-relative paths of entries preserved when activating local links. */
@@ -133,7 +141,9 @@ export interface InstallReport {
  * the installer reads `network.maxConcurrentDownloads` from config.
  */
 export interface InstallerOptions {
+  readonly workspaces?: import('@uapkg/package-manifest').WorkspaceContext;
   readonly manifest?: Manifest;
+  readonly frozen?: boolean;
   readonly ignorePatchFailures?: boolean;
   /** Offer a one-run bypass when the invoking command supports it. */
   readonly suggestIgnorePatchFailures?: boolean;

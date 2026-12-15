@@ -2,9 +2,18 @@ import { lstat, realpath } from 'node:fs/promises';
 import { join, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { InstallPath } from '@uapkg/common-schema';
 
-function outside(root: string, target: string): boolean {
+export function containsPath(root: string, target: string): boolean {
   const path = relative(root, target);
-  return path === '..' || path.startsWith('..' + sep) || isAbsolute(path);
+  return path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path);
+}
+
+/** Protect the shard cache and build helper, including a plugin trying to own their parent. */
+export function overlapsShardStorage(root: string, target: string) {
+  return ['.shards', 'UapkgShardRules'].some((folder) => {
+    const reserved = join(root, 'Plugins', 'uapkg', folder).toLowerCase();
+    const candidate = target.toLowerCase();
+    return containsPath(reserved, candidate) || containsPath(candidate, reserved);
+  });
 }
 
 /** Resolve a package destination against the workspace, including existing linked parent directories. */
@@ -22,14 +31,20 @@ export async function workspaceInstallPath(workspace: string, installPath: Insta
 export async function workspaceInstallEntry(workspace: string, installPath: InstallPath): Promise<string> {
   const root = resolve(workspace);
   const target = resolve(root, installPath);
-  if (target === root || outside(root, target)) throw new Error('Install path is outside the workspace: ' + target);
+  if (isAbsolute(installPath) || !relative(root, target) || !containsPath(root, target))
+    throw new Error('Install path is outside the workspace: ' + target);
   if (
+    overlapsShardStorage(root, target) ||
     relative(root, target)
       .split(sep)
-      .some((part) => ['.git', '.uapkg'].includes(part.toLowerCase()))
+      .some(
+        (part) =>
+          ['.git', '.uapkg'].includes(part.toLowerCase()) ||
+          (process.platform === 'win32' && (part.includes(':') || /[. ]$/.test(part))),
+      )
   )
     throw new Error('Reserved plugin installation path: ' + target);
-  for (let ancestor = dirname(target); ancestor !== root; ancestor = dirname(ancestor)) {
+  for (let ancestor = dirname(target); relative(root, ancestor); ancestor = dirname(ancestor)) {
     try {
       if ((await lstat(ancestor)).isSymbolicLink()) throw new Error('Install parent is a symbolic link: ' + ancestor);
       await lstat(join(ancestor, '.git'));
@@ -44,7 +59,7 @@ export async function workspaceInstallEntry(workspace: string, installPath: Inst
   let parent = dirname(target);
   while (true) {
     try {
-      if (outside(physicalRoot, await realpath(parent)))
+      if (!containsPath(physicalRoot, await realpath(parent)))
         throw new Error('Install parent is outside the workspace: ' + parent);
       break;
     } catch (error) {

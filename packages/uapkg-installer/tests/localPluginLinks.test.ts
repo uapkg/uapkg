@@ -38,7 +38,7 @@ const release = () => releases.release(workspace, 'mesh', entry, 'b'.repeat(64),
 const save = async (local?: string) => {
   await writeFile(
     join(workspace, 'uapkg.json'),
-    JSON.stringify({ ...game, ...(local ? { overrides: { mesh: { local } } } : {}) }),
+    JSON.stringify({ ...game, ...(local ? { overrides: { mesh: { link: local } } } : {}) }),
   );
 };
 const restore = () =>
@@ -79,10 +79,10 @@ it('suspends a clean patched activation, preserves checkout edits, and restores 
   await links.link(target(), canonical, save);
   expect(await realpath(installed)).toBe(await realpath(canonical));
   expect(await readFile(join(checkout, 'working.cpp'), 'utf8')).toBe('local edit');
-  expect(JSON.parse(await readFile(join(workspace, 'uapkg.json'), 'utf8')).overrides.mesh.local).toBe('../canonical');
+  expect(JSON.parse(await readFile(join(workspace, 'uapkg.json'), 'utf8')).overrides.mesh.link).toBe('../canonical');
   await links.link(target(), checkout, save);
   expect(await realpath(installed)).toBe(recorded);
-  expect(JSON.parse(await readFile(join(workspace, 'uapkg.json'), 'utf8')).overrides.mesh.local).toBe('../checkout');
+  expect(JSON.parse(await readFile(join(workspace, 'uapkg.json'), 'utf8')).overrides.mesh.link).toBe('../checkout');
   await expect(workspaceInstallPath(workspace, installPath)).rejects.toThrow('symbolic link');
   await restore();
   expect(await readFile(join(checkout, 'working.cpp'), 'utf8')).toBe('local edit');
@@ -154,7 +154,7 @@ it('moves the link to a free install path and rolls a failed move back to its re
   expect(await realpath(dest)).toBe(await realpath(canonical));
 });
 
-it('unlinks using the recorded checkout with a stale local override and restores at the current install path', async () => {
+it('unlinks using the recorded checkout with a stale link override and restores at the current install path', async () => {
   await links.link(target(), checkout, save);
   await save('../missing-checkout');
   const moved = { ...target(), installPath: InstallPathSchema.parse('Plugins/Other') };
@@ -335,6 +335,26 @@ it('shows the patch selection for a new root file and allows linking after its p
   expect((await links.link(target(), checkout, save)).preservedPaths).toEqual([]);
 });
 
+it('uses the qualified override for retry commands, including after a link-only rule is removed', async () => {
+  await writeFile(join(installed, 'local.cpp'), 'work');
+  const qualified = LockfileSchema.parse({
+    ...lockfile,
+    packages: { mesh: { ...entry, override: 'mesh@^1' } },
+  });
+  await expect(links.link({ ...target(), lockfile: qualified }, checkout, save)).rejects.toThrow(
+    'uapkg link "mesh@^1" ../checkout --force',
+  );
+  const afterRemoval = { ...target(), selector: 'mesh@>=1 <2' };
+  await expect(
+    links.unlink(
+      afterRemoval,
+      '../checkout',
+      (use) => use(canonical, release()),
+      () => save(),
+    ),
+  ).rejects.toThrow('uapkg unlink "mesh@>=1 <2" --force');
+});
+
 it('suggests the shortest patch command that captures the changed files', async () => {
   await writeFile(join(installed, 'asset.txt'), 'baseline');
   await releases.record(workspace, release(), await packageFiles(installed));
@@ -370,7 +390,7 @@ it('rolls back a partially applied project edit after interruption, keeping late
   await links.link(target(), checkout, save);
   const manifestPath = join(workspace, 'uapkg.json');
   const original = await readFile(manifestPath, 'utf8');
-  const next = JSON.stringify({ ...game, overrides: { mesh: { local: '../canonical' } } });
+  const next = JSON.stringify({ ...game, overrides: { mesh: { link: '../canonical' } } });
   const state = join(
     workspace,
     '.uapkg',
@@ -583,7 +603,7 @@ it.each([
   },
 );
 
-it('discards installed edits on forced unlink when the local override was never activated', async () => {
+it('discards installed edits on forced unlink when the link override was never activated', async () => {
   await save('../checkout');
   const manifest = ProjectManifestSchema.parse(JSON.parse(await readFile(join(workspace, 'uapkg.json'), 'utf8')));
   const current = { ...target(), manifest };
@@ -659,7 +679,7 @@ it.each(['.git', '.uapkg'])('keeps a matching replacement with nested %s in plac
     ),
   ).rejects.toThrow(/Protected|protected/);
   expect(await readFile(join(protectedData, 'keep'), 'utf8')).toBe('project data');
-  expect(JSON.parse(await readFile(join(workspace, 'uapkg.json'), 'utf8')).overrides.mesh.local).toBe('../checkout');
+  expect(JSON.parse(await readFile(join(workspace, 'uapkg.json'), 'utf8')).overrides.mesh.link).toBe('../checkout');
 });
 
 it('rechecks both install paths and recovers both replacement plugins when unlink cannot commit', async () => {
@@ -874,8 +894,8 @@ it('checks descriptor collisions and repairs two missing links in the same proje
   const manifest = ProjectManifestSchema.parse({
     ...game,
     overrides: {
-      mesh: { version: '*', path: 'Plugins/Mesh', local: '../checkout' },
-      other: { version: '*', path: 'Plugins/Other', local: '../other-checkout' },
+      mesh: { version: '*', path: 'Plugins/Mesh', link: '../checkout' },
+      other: { version: '*', path: 'Plugins/Other', link: '../other-checkout' },
     },
   });
   const meshTarget = { ...target(), lockfile: graph, manifest };
@@ -949,6 +969,73 @@ it('validates identity and the locked graph, including a plain Git plugin by its
   await links.link({ ...target(), lockfile: plain }, checkout, save);
   expect(await realpath(installed)).toBe(await realpath(checkout));
   expect(pluginInstallPath('mesh', plain)).toBe('Plugins/uapkg/mesh');
+});
+
+it('validates linked shard requirements against the pinned consumer edge, including source and version', async () => {
+  const id = 'a'.repeat(64);
+  const other = 'b'.repeat(64);
+  const graph = LockfileSchema.parse({
+    lockfileVersion: 4,
+    packages: { mesh: { ...entry, shards: { common: id } } },
+    shards: { [id]: { ...entry, name: 'common' }, [other]: { ...entry, name: 'common', version: '2.0.0' } },
+  });
+  const check = async (shards: Record<string, unknown>) => {
+    await writeFile(join(checkout, 'uapkg.json'), JSON.stringify({ ...plugin, shards }));
+    return links.inspect({ ...target(), lockfile: graph }, checkout);
+  };
+  expect(await check({ common: '^1' })).toMatchObject({ descriptor: 'Mesh' });
+  for (const value of [
+    { common: '^2' },
+    { missing: '*' },
+    { common: { version: '^1', registry: 'private' } },
+    { common: { git: 'https://example.com/shard.git' } },
+    { common: 'local:../common' },
+  ]) {
+    await expect(check(value)).rejects.toThrow(/shard .*incompatible.*local:/);
+  }
+  expect(await readFile(join(installed, 'uapkg.json'), 'utf8')).toBe(JSON.stringify(plugin));
+});
+
+it('accepts a branch that resolved to the same locked shard commit as another consumer', async () => {
+  const id = 'a'.repeat(64),
+    url = 'https://example.com/shard.git',
+    commit = 'a'.repeat(40);
+  const graph = LockfileSchema.parse({
+    lockfileVersion: 4,
+    packages: { mesh: { ...entry, shards: { common: id } } },
+    shards: {
+      [id]: {
+        ...entry,
+        name: 'common',
+        git: { url, commit, requestedCommit: commit },
+        gitSelectors: ['commit:' + commit, 'branch:main'],
+      },
+    },
+  });
+  const check = async (branch: string) => {
+    await writeFile(
+      join(checkout, 'uapkg.json'),
+      JSON.stringify({ ...plugin, shards: { common: { git: url, branch } } }),
+    );
+    return links.inspect({ ...target(), lockfile: graph }, checkout);
+  };
+  expect(await check('main')).toMatchObject({ descriptor: 'Mesh' });
+  await expect(check('other')).rejects.toThrow('incompatible');
+});
+
+it('a linked plugin can only use a local dependency already locked at the same physical path', async () => {
+  const graph = LockfileSchema.parse({
+    lockfileVersion: 4,
+    packages: { mesh: entry, other: { ...entry, local: '../other' } },
+  });
+  await mkdir(join(temp, 'other'));
+  const check = async (spec: string) => {
+    await writeFile(join(checkout, 'uapkg.json'), JSON.stringify({ ...plugin, dependencies: { other: spec } }));
+    return links.inspect({ ...target(), lockfile: graph }, checkout);
+  };
+  expect(await check('local:../other')).toMatchObject({ descriptor: 'Mesh' });
+  await expect(check('local:../canonical')).rejects.toThrow('local:');
+  await expect(check('local:../missing')).rejects.toThrow('local:');
 });
 
 it('scopes link receipts to each game and rejects self-links and unmanaged destinations', async () => {

@@ -1,7 +1,7 @@
 import type { Argv } from 'yargs';
 import { createUAPKGCommandLineFactory } from '#cli/cli/UAPKGCommandLine.ts';
 import type { CommandLineSink, UAPKGCommandModule } from '#cli/cli/parsing/contracts/UAPKGCommandModule.ts';
-import { withPatchPolicyOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
+import { withWorkspaceOption, withPatchPolicyOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
 
 export class AddCommandModule implements UAPKGCommandModule {
   private readonly factory = createUAPKGCommandLineFactory();
@@ -11,10 +11,10 @@ export class AddCommandModule implements UAPKGCommandModule {
       'add <source>',
       'Add a dependency to uapkg.json and install it',
       (builder) =>
-        withPatchPolicyOptions(builder)
+        withWorkspaceOption(withPatchPolicyOptions(builder))
           .positional('source', {
             type: 'string',
-            describe: 'Package name with an optional version range, or a Git URL',
+            describe: 'Package with optional range, workspace: or catalog: reference, Git URL, or local folder',
             demandOption: true,
           })
           .option('branch', { type: 'string', requiresArg: true, describe: 'Use this Git branch' })
@@ -23,9 +23,14 @@ export class AddCommandModule implements UAPKGCommandModule {
           .option('subdirectory', {
             type: 'string',
             requiresArg: true,
-            describe: 'Plugin folder inside the Git repository',
+            describe: 'Package folder inside the Git repository',
           })
           .option('name', { type: 'string', requiresArg: true, describe: 'Package name for a plain Unreal Git plugin' })
+          .option('shard', {
+            type: 'boolean',
+            default: false,
+            describe: 'Require a shard. Optional for registry packages and local folders, required for Git shards',
+          })
           .option('ignore-scripts', {
             type: 'boolean',
             default: false,
@@ -56,7 +61,9 @@ export class AddCommandModule implements UAPKGCommandModule {
       (argv) => {
         sink.set(
           this.factory.createAdd(String(argv.source), {
+            workspace: argv.workspace,
             cwd: process.cwd(),
+            shard: argv.shard,
             branch: argv.branch,
             commit: argv.commit,
             subdirectory: argv.subdirectory,

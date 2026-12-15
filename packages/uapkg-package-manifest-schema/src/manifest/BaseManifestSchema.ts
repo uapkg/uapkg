@@ -34,6 +34,12 @@ export const BaseManifestSchema = z.looseObject({
   dependencies: z.record(z.string(), DependencySchema).optional(),
   devDependencies: z.record(z.string(), DependencySchema).optional(),
   peerDependencies: z.record(z.string(), DependencySchema).optional(),
+  shards: z
+    .record(
+      PackageNameSchema.transform((name): string => name),
+      DependencySchema.refine((source) => !source.path, 'Shards have no install path override.'),
+    )
+    .optional(),
 });
 
 export type BaseManifest = z.infer<typeof BaseManifestSchema>;

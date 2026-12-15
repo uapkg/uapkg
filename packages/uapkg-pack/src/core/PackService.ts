@@ -10,6 +10,7 @@ import {
   type Result,
 } from '@uapkg/diagnostics';
 import Log, { createLogger } from '@uapkg/log';
+import { validateShardFiles, isShardSourceFile, validateShardCpp } from '@uapkg/package-manifest-schema';
 import semver from 'semver';
 import type { PackOptions, PackResult } from '#pack/contracts/PackTypes.ts';
 import { FileCrawler } from '#pack/core/FileCrawler.ts';
@@ -51,21 +52,28 @@ export class PackService {
     }
     const roots = rootsResult.value;
 
-    const manifestResult = this.manifestReader.read(roots.pluginRoot);
+    const manifestResult = await this.manifestReader.read(roots.pluginRoot);
     if (!manifestResult.ok) {
       bag.mergeArray(manifestResult.diagnostics);
       return bag.toFailure();
     }
+    let ranHook: boolean;
     try {
-      await runPrepack(roots.pluginRoot, manifestResult.value, options);
+      ranHook = await runPrepack(
+        roots.pluginRoot,
+        manifestResult.value.manifest,
+        options,
+        manifestResult.value.workspace?.root,
+      );
     } catch (error) {
       bag.addError('PACK_PREPACK_FAILED', String(error), { pluginRoot: roots.pluginRoot });
       return bag.toFailure();
     }
     // The author hook may generate metadata or change package contents.
-    const releaseManifest = this.manifestReader.read(roots.pluginRoot);
+    const releaseManifest = ranHook ? await this.manifestReader.read(roots.pluginRoot) : manifestResult;
     if (!releaseManifest.ok) return releaseManifest;
-    const manifest = releaseManifest.value;
+    bag.mergeArray(releaseManifest.diagnostics);
+    const { manifest, contents, workspace } = releaseManifest.value;
 
     // Installers strip one archive component, including for scoped package names.
     const rootPrefix = `${encodeURIComponent(manifest.name)}-${semver.clean(manifest.version)}`;
@@ -80,7 +88,7 @@ export class PackService {
     let excluded: (file: string) => boolean;
     let runtimeFiles: Set<string>;
     try {
-      excluded = excludedPackagePaths(roots.pluginRoot, manifest);
+      excluded = excludedPackagePaths(roots.pluginRoot, manifest, workspace);
       runtimeFiles = await releaseEntryFiles(roots.pluginRoot, manifest, excluded);
     } catch (error) {
       bag.addError('PACK_LIFECYCLE_INVALID', String(error), { pluginRoot: roots.pluginRoot });
@@ -93,14 +101,16 @@ export class PackService {
     }
 
     const allFiles = crawlResult.value;
-    const descriptorResult = this.descriptorGuard.validate(roots.pluginRoot, allFiles);
-    if (!descriptorResult.ok) {
-      bag.mergeArray(descriptorResult.diagnostics);
-      return bag.toFailure();
+    if (manifest.kind !== 'shard') {
+      const descriptorResult = this.descriptorGuard.validate(roots.pluginRoot, allFiles);
+      if (!descriptorResult.ok) {
+        bag.mergeArray(descriptorResult.diagnostics);
+        return bag.toFailure();
+      }
     }
 
     const generatedArtifacts = this.artifactExcluder.collect(roots.pluginRoot, archivePath, allFiles);
-    const rules = this.ruleLoader.load(roots.gitRoot, roots.pluginRoot);
+    const rules = this.ruleLoader.load(roots.gitRoot, roots.pluginRoot, excluded);
 
     const filtered = allFiles.filter((file) => {
       if (generatedArtifacts.has(file.relativePath)) {
@@ -153,7 +163,18 @@ export class PackService {
         return bag.toFailure();
       }
     }
-    if (!included.some((file) => !file.includes('/') && file.toLowerCase().endsWith('.uplugin'))) {
+    if (manifest.kind === 'shard') {
+      try {
+        validateShardFiles(included);
+        for (const file of included) {
+          if (isShardSourceFile(file))
+            validateShardCpp(file, fs.readFileSync(path.join(roots.pluginRoot, file), 'utf8'));
+        }
+      } catch (error) {
+        bag.addError('PACK_SHARD_INVALID', String(error), { pluginRoot: roots.pluginRoot });
+        return bag.toFailure();
+      }
+    } else if (!included.some((file) => !file.includes('/') && file.toLowerCase().endsWith('.uplugin'))) {
       bag.addError(
         'PACK_DESCRIPTOR_EXCLUDED',
         'The plugin descriptor in the package root must be included in the archive.',
@@ -182,7 +203,7 @@ export class PackService {
         this.logger.info(`${rootPrefix}/${relativePath}`);
       }
 
-      return ok({
+      return bag.toResult({
         pluginRoot: roots.pluginRoot,
         archivePath,
         files: sortedFiles,
@@ -198,6 +219,7 @@ export class PackService {
     await this.tarWriter.write({
       archivePath,
       pluginRoot: roots.pluginRoot,
+      manifest: contents,
       rootPrefix,
       files: sortedFiles,
     });
@@ -205,7 +227,7 @@ export class PackService {
     const integrityPath = this.integrityWriter.write(archivePath);
     Log.info(`[uapkg] Packed ${sortedFiles.length} files into ${archivePath}`);
 
-    return ok({
+    return bag.toResult({
       pluginRoot: roots.pluginRoot,
       archivePath,
       integrityPath,
@@ -221,8 +243,22 @@ export class PackService {
   private resolveArchivePath(cwd: string, outFile?: string): Result<string> {
     const resolved = outFile ? path.resolve(cwd, outFile) : path.resolve(cwd, 'package.tgz');
 
-    if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
-      return { ok: false, diagnostics: [createOutFileIsDirectoryDiagnostic(resolved)] };
+    // The output can be in a different member or the project root. Protect metadata
+    // there too, including aliases and a linked integrity sidecar.
+    for (const file of [resolved, resolved + '.integrity']) {
+      const entry = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (entry?.isDirectory()) return { ok: false, diagnostics: [createOutFileIsDirectoryDiagnostic(file)] };
+      const linked = entry && (!entry.isFile() || entry.nlink > 1);
+      const name = path.basename(entry && !linked ? fs.realpathSync.native(file) : file);
+      if (linked || /^(?:uapkg\.(?:json|lock)|.*\.(?:uproject|uplugin))$/i.test(name)) {
+        const bag = new DiagnosticBag();
+        bag.addError(
+          'PACK_UNSAFE_OUTPUT',
+          'Choose an archive path that does not replace project metadata or a link: ' + file,
+          { file },
+        );
+        return bag.toFailure();
+      }
     }
 
     return ok(resolved);

@@ -5,12 +5,19 @@ import { normalizeUrl } from '@uapkg/common';
 import { officialRegistryUrl } from '@uapkg/config';
 import type { PackageName, RegistryName } from '@uapkg/common-schema';
 import { DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
-import { defaultPluginInstallPath, type Lockfile, type LockDependency } from '@uapkg/package-manifest-schema';
+import type { Lockfile, LockDependency } from '@uapkg/package-manifest-schema';
 import { getRegistryRepoPath, type RegistryCore } from '@uapkg/registry-core';
-import { type RegistryMeta, RegistryMetaSchema, type RegistryType, type RegistryVersion } from '@uapkg/registry-schema';
+import {
+  type RegistryMeta,
+  RegistryMetaSchema,
+  type RegistryPackageKind,
+  type RegistryType,
+  type RegistryVersion,
+} from '@uapkg/registry-schema';
 import type { InstallAction, InstallPlan, InstallSummary } from '#installer/contracts/InstallerTypes.ts';
 import type { InstalledLocation } from '#installer/core/VerifiedReleaseStore.ts';
 import type { DiskStateEntry } from '#installer/core/DiskStateInspector.ts';
+import { pluginInstallPath } from '#installer/core/LocalPluginCheckout.ts';
 
 /**
  * Diffs (previousLockfile, currentLockfile, diskState) → InstallPlan.
@@ -50,7 +57,24 @@ export class InstallPlanner {
     for (const [rawName, locked] of Object.entries(current)) {
       const name = rawName as PackageName;
       const state = diskState.get(name);
-      const path = state?.path ?? locked.git?.path ?? defaultPluginInstallPath(name);
+      const path = state?.path ?? pluginInstallPath(name, currentLockfile);
+
+      if (locked.local) {
+        const prior = previous && Object.hasOwn(previous, name) ? previous[name] : undefined;
+        actions.push({
+          type: !prior
+            ? 'add'
+            : state?.exists && prior.local === locked.local && prior.integrity === locked.integrity
+              ? 'unchanged'
+              : 'update',
+          packageName: name,
+          path,
+          local: locked.local,
+          targetVersion: locked.version,
+          currentVersion: prior?.version,
+        });
+        continue;
+      }
 
       if (state?.checkout) {
         actions.push({
@@ -99,6 +123,7 @@ export class InstallPlanner {
           sizeBytes: meta.value.sizeBytes,
           downloadUrl: meta.value.downloadUrl,
           registryEntry: meta.value.registryEntry,
+          packageKind: meta.value.packageKind,
           registryType: meta.value.registryType,
         });
         continue;
@@ -122,6 +147,7 @@ export class InstallPlanner {
           sizeBytes: meta.value.sizeBytes,
           downloadUrl: meta.value.downloadUrl,
           registryEntry: meta.value.registryEntry,
+          packageKind: meta.value.packageKind,
           registryType: meta.value.registryType,
         });
         continue;
@@ -142,16 +168,18 @@ export class InstallPlanner {
       if (!Object.hasOwn(current, name) && !removals.has(name as PackageName))
         removals.set(name as PackageName, {
           version: entry.version,
-          path: entry.git?.path ?? defaultPluginInstallPath(name),
+          path: pluginInstallPath(name, previousLockfile),
+          ...(entry.local ? { local: entry.local } : {}),
         });
     }
-    for (const [name, { version, path }] of removals) {
+    for (const [name, { version, path, local }] of removals) {
       if (Object.hasOwn(current, name)) continue;
       actions.push({
         type: 'remove',
         packageName: name,
         path,
         currentVersion: version,
+        ...(local ? { local } : {}),
       });
     }
 
@@ -177,11 +205,13 @@ export class InstallPlanner {
   async fetchAssetMeta(
     locked: LockDependency,
     name: PackageName,
+    expectedKind: RegistryPackageKind = 'plugin',
   ): Promise<
     Result<{
       readonly downloadUrl: string;
       readonly sizeBytes?: number;
       readonly registryEntry: RegistryVersion;
+      readonly packageKind: RegistryPackageKind;
       readonly registryType?: RegistryType;
     }>
   > {
@@ -194,6 +224,15 @@ export class InstallPlanner {
     const pkgManifest = await registryResult.value.getPackageManifest(name, locked.registry);
     if (!pkgManifest.ok) {
       bag.mergeArray(pkgManifest.diagnostics);
+      return bag.toFailure();
+    }
+    const packageKind = pkgManifest.value.kind ?? 'plugin';
+    if (packageKind !== expectedKind) {
+      bag.addError(
+        'INSTALL_PACKAGE_KIND_MISMATCH',
+        `Expected "${name}" to be a ${expectedKind}, but registry "${locked.registry}" declares a ${packageKind}.`,
+        { packageName: name, registry: locked.registry, expectedKind, packageKind },
+      );
       return bag.toFailure();
     }
     const versionEntry = (pkgManifest.value.versions as Record<string, RegistryVersion>)[
@@ -235,6 +274,7 @@ export class InstallPlanner {
       downloadUrl: versionEntry.releaseFiles.package.url,
       sizeBytes: versionEntry.releaseFiles.package.integrity.size,
       registryEntry: versionEntry,
+      packageKind,
       registryType,
     });
   }

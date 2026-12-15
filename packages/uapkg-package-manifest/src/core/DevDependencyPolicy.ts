@@ -3,9 +3,8 @@ import type { Dependency, Manifest } from '@uapkg/package-manifest-schema';
 /**
  * Policy codifying the uapkg rule:
  *
- *   `devDependencies` only apply when the manifest is the **root** of the
- *   dependency graph under development (the project manifest, or a plugin
- *   manifest that the developer is currently building locally).
+ *   `devDependencies` apply at development roots. These include the
+ *   top-level manifest and every explicitly configured workspace plugin.
  *
  * Transitive `devDependencies` of installed packages are never resolved or
  * installed. This mirrors npm and cargo.
@@ -13,8 +12,7 @@ import type { Dependency, Manifest } from '@uapkg/package-manifest-schema';
 export class DevDependencyPolicy {
   /**
    * @param manifest The manifest being walked.
-   * @param isRoot True only for the very top of the walk (the manifest the
-   *   user invoked the command from).
+   * @param isRoot Whether this package is a development root.
    * @returns The set of dependency buckets to walk for this node.
    */
   pickBuckets(

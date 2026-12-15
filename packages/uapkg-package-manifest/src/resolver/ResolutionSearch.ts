@@ -1,9 +1,10 @@
+import { sha256 } from '@uapkg/common';
 import type { Diagnostic, Result } from '@uapkg/diagnostics';
 import {
   createCircularDepDiagnostic,
   createDiagnostic,
+  createPackageKindMismatchDiagnostic,
   createRegistryNameCollisionDiagnostic,
-  createUnresolvedRegistryDiagnostic,
   createVersionConflictDiagnostic,
   createVersionNotFoundDiagnostic,
   fail,
@@ -20,6 +21,10 @@ import {
   type RegistryVersion,
 } from '@uapkg/registry-core';
 import semver from 'semver';
+import { OverrideSelection } from '#package-manifest/resolver/OverrideSelection.ts';
+import type { LocalPackage } from '#package-manifest/resolver/LocalPackage.ts';
+import { readRegistryPackage } from '#package-manifest/resolver/RegistryPackage.ts';
+import { catalogInputKey } from '#package-manifest/resolver/WorkspaceLock.ts';
 import type { ResolverOptions } from '#package-manifest/contracts/ManifestTypes.ts';
 import { acquireGitSource, type GitSourceSnapshot } from '#package-manifest/git/GitSource.ts';
 
@@ -33,6 +38,10 @@ export interface GitRequirement {
 
 export interface Requirement {
   readonly name: string;
+  /** Owning development root. Absent for project-scoped requirements. */
+  readonly member?: string;
+  readonly catalog?: string;
+  readonly local?: boolean;
   readonly registry: string;
   readonly range: string;
   readonly root: string;
@@ -42,9 +51,14 @@ export interface Requirement {
   readonly source?: GitRequirement;
   /** False when the declaration itself has no semver requirement. */
   readonly semver?: boolean;
+  /** Keep the declaration for diagnostics even when a project override replaces it. */
+  readonly selector?: string;
+  readonly originalRange?: string;
+  readonly input?: { key: string; version: string };
 }
 
 export interface PackageDemand {
+  readonly selector?: string;
   readonly key: string;
   readonly name: string;
   readonly registry: string;
@@ -80,10 +94,8 @@ export function packageIdentity(registry: string, name: string, source?: GitRequ
  * Chooses one published version of each package for the whole project. If two
  * packages depend on package `mesh`, they must both accept the same version of `mesh`.
  *
- * Suppose the project pins `mesh` to 1.0.0. The search tries version 1.2.0 of
- * package `terrain`, discovers that it requires `mesh` 2.x, and tries the next
- * eligible `terrain` release. If `terrain` 1.1.0 accepts `mesh` 1.x, the two can
- * be installed together. The requirement for `mesh` 2.x applied only to `terrain` 1.2.0.
+ * Project overrides replace matching requirements before the search intersects
+ * the ranges. Original ranges are retained for warnings on the winning graph.
  *
  * After each choice, the search follows the dependencies of the selected releases
  * again to see which packages need each plugin. If the project turns off the
@@ -99,7 +111,9 @@ export class ResolutionSearch {
   private readonly potentialDependencies = new Map<string, ReadonlySet<string> | null>();
   private readonly candidateCache = new Map<string, readonly string[]>();
   private readonly targetedRoots: ReadonlySet<string>;
-  private readonly directIdentities: ReadonlySet<string>;
+  private readonly baselineVersions = new Map<string, string>();
+  private readonly multipleRootRanges = new Set<string>();
+  private readonly catalogRefresh = new Set<string>();
   public rejectedForAge = false;
   public exploredStates = 0;
   public repairBudget = Number.POSITIVE_INFINITY;
@@ -110,14 +124,26 @@ export class ResolutionSearch {
     private readonly options: ResolverOptions,
     private readonly minimumAgeMs: number,
     private readonly nowMs: number,
+    readonly locals: ReadonlyMap<string, LocalPackage> = new Map(),
+    private readonly overrides = new OverrideSelection(options.overrides),
   ) {
     for (const [name, entry] of Object.entries(options.previousLockfile?.packages ?? {})) {
-      this.previous.set(packageIdentity(entry.registry, name), entry);
+      if (entry.local === locals.get(name)?.local) this.previous.set(packageIdentity(entry.registry, name), entry);
     }
-    this.targetedRoots = new Set(
-      options.updateTargets?.length === 0 ? roots.map((root) => root.root) : options.updateTargets,
-    );
-    this.directIdentities = new Set(roots.map((root) => packageIdentity(root.registry, root.name, root.source)));
+    this.targetedRoots = new Set(options.updateTargets);
+    const seen = new Set<string>();
+    const record = (name: string, member?: string, catalog?: string) => {
+      const key = JSON.stringify([member, name]);
+      if (seen.has(key)) this.multipleRootRanges.add(key);
+      seen.add(key);
+      if (catalog !== undefined && this.isUpdating({ name, member, root: name, direct: true }))
+        this.catalogRefresh.add(catalogInputKey(catalog, name));
+    };
+    for (const item of roots) if (item.direct) record(item.name, item.member, item.catalog);
+    for (const { manifest } of options.workspaces?.members ?? []) {
+      for (const bucket of [manifest.dependencies, manifest.peerDependencies, manifest.devDependencies])
+        for (const [name, dep] of Object.entries(bucket ?? {})) record(name, manifest.name, dep.catalog);
+    }
   }
 
   async solve(ignoreAge: boolean, lockOnly = false, maximumCompatibleDowngrades = 0): Promise<SearchOutcome> {
@@ -204,7 +230,13 @@ export class ResolutionSearch {
       failed.set(state, failure);
       return failure;
     };
-    return search(new Map());
+    // Member source identities and versions are immutable during this solve.
+    // Seed their assignments instead of branching through a single candidate
+    // per workspace member on every backtracking attempt.
+    const initial = new Map<string, string>();
+    for (const [name, local] of this.locals)
+      if (local.member) initial.set(packageIdentity(DEFAULT_REGISTRY_ALIAS, name), local.manifest.version);
+    return search(initial);
   }
 
   async getManifest(
@@ -212,15 +244,39 @@ export class ResolutionSearch {
   ): Promise<Result<PackageRegistryManifest>> {
     const existing = this.manifests.get(demand.key);
     if (existing) return existing;
+    const local = this.locals.get(demand.name);
+    if (local) {
+      if (demand.source)
+        return fail([
+          createDiagnostic(
+            'SOURCE_COLLISION',
+            'error',
+            'Cannot combine Git and local sources for ' + demand.name + '.',
+            { packageName: demand.name, sources: [local.local, demand.source.url] },
+          ),
+        ]);
+      const { manifest, integrity } = local;
+      const entry = {
+        meta: { publishedAt: 0 },
+        private: true,
+        releaseFiles: { package: { integrity: { hash: integrity, size: 0 } } },
+        dependencies: manifest.dependencies,
+        shards: manifest.shards,
+      };
+      const result: Result<PackageRegistryManifest> = {
+        ok: true,
+        value: { versions: { [manifest.version]: entry } } as unknown as PackageRegistryManifest,
+        diagnostics: [],
+      };
+      this.manifests.set(demand.key, Promise.resolve(result));
+      return result;
+    }
     if (demand.source) {
       const result = this.gitManifest(demand);
       this.manifests.set(demand.key, result);
       return result;
     }
-    const registry = this.registryCore.getOrCreateRegistry(demand.registry);
-    const result = registry.ok
-      ? registry.value.getPackageManifest(demand.name, demand.registry)
-      : Promise.resolve(fail([createUnresolvedRegistryDiagnostic(demand.registry, demand.name)]));
+    const result = readRegistryPackage(this.registryCore, demand.registry, demand.name, this.options.prefetchedPackage);
     this.manifests.set(demand.key, result);
     return result;
   }
@@ -242,13 +298,7 @@ export class ResolutionSearch {
       old.requestedCommit === source.commit &&
       old.subdirectory === source.subdirectory;
     if (same && previous) this.previous.set(demand.key, previous);
-    const updating =
-      this.options.updateTargets !== undefined &&
-      demand.requirements.some(
-        (requirement) =>
-          this.targetedRoots.has(requirement.root) &&
-          (requirement.direct || this.options.recursive || this.options.updateTargets?.length === 0),
-      );
+    const updating = demand.requirements.some((item) => this.isUpdating(item));
     const useLock = same && (!updating || this.options.frozen);
     if (this.options.frozen && !useLock)
       return fail([
@@ -282,6 +332,7 @@ export class ResolutionSearch {
         private: false,
         releaseFiles: { package: { url: source.url, integrity: { hash: snapshot.integrity, size: 0 } } },
         dependencies: snapshot.manifest?.dependencies ?? {},
+        shards: snapshot.manifest?.shards,
       };
       return {
         ok: true,
@@ -301,19 +352,21 @@ export class ResolutionSearch {
   }
 
   ageAllowed(demand: PackageDemand, version: string, entry: RegistryVersion): boolean {
-    if (demand.source) return true;
+    if (demand.source || this.locals.has(demand.name)) return true;
     if (this.options.ignoreReleaseAge || this.minimumAgeMs === 0 || this.options.frozen) return true;
     if (this.previous.get(demand.key)?.version === version) return true;
     if (this.requiredVersion(demand) === version) return true;
     if (
       demand.requirements.some(
-        (requirement) => requirement.direct && exactDeclaredVersion(requirement.range) === version,
+        (requirement) =>
+          (requirement.direct || requirement.selector) && exactDeclaredVersion(requirement.range) === version,
       )
     )
       return true;
     if (
       demand.requirements.some(
-        (requirement) => requirement.direct && explicitMinimumVersion(requirement.range) === version,
+        (requirement) =>
+          (requirement.direct || requirement.selector) && explicitMinimumVersion(requirement.range) === version,
       )
     )
       return true;
@@ -338,18 +391,24 @@ export class ResolutionSearch {
   }
 
   private requiredVersion(demand: PackageDemand): string | undefined {
-    return demand.requirements.some((requirement) => requirement.direct) &&
-      this.options.requiredVersions !== undefined &&
-      Object.hasOwn(this.options.requiredVersions, demand.name)
-      ? this.options.requiredVersions[demand.name]
-      : undefined;
+    const versions = this.options.requiredVersions;
+    if (this.options.shardTargets || !versions || !Object.hasOwn(versions, demand.name)) return;
+    const version = versions[demand.name]!;
+    // Respect the typed exact version within a compatible override range. A
+    // conflicting project override wins over both the manifest and CLI range.
+    if (
+      demand.requirements.some((item) => item.direct) &&
+      demand.requirements.every((item) => !item.selector || (!item.source && this.policy.matches(version, item.range)))
+    )
+      return version;
   }
 
   private matches(demand: PackageDemand, version: string): boolean {
     if (
       demand.source &&
       !this.gitSnapshots.get(demand.key)?.manifest &&
-      (this.requiredVersion(demand) !== undefined || demand.requirements.some((r) => r.semver !== false))
+      (this.requiredVersion(demand) !== undefined ||
+        demand.requirements.some((r) => r.semver !== false || r.originalRange))
     )
       return false;
     const required = this.requiredVersion(demand);
@@ -372,7 +431,17 @@ export class ResolutionSearch {
     const requirements = [
       ...new Set(
         demand.requirements.map((requirement) =>
-          JSON.stringify([requirement.range, requirement.root, requirement.newTree, requirement.direct]),
+          JSON.stringify([
+            requirement.range,
+            requirement.root,
+            requirement.member,
+            requirement.catalog,
+            requirement.newTree,
+            requirement.direct,
+            requirement.selector,
+            requirement.semver,
+            requirement.originalRange,
+          ]),
         ),
       ),
     ].sort();
@@ -390,9 +459,14 @@ export class ResolutionSearch {
     ignoreAge: boolean,
     lockOnly: boolean,
   ): string[] {
+    if (manifest.kind === 'shard') return [];
     const locked = this.previous.get(demand.key)?.version;
     const ranges = demand.requirements.map((requirement) => requirement.range);
     const matches = (version: string): boolean => this.matches(demand, version);
+    if (this.locals.has(demand.name)) {
+      const version = this.locals.get(demand.name)!.manifest.version;
+      return matches(version) && (!(this.options.frozen || lockOnly) || version === locked) ? [version] : [];
+    }
     if (this.options.frozen || lockOnly)
       return locked !== undefined && Object.hasOwn(versionEntries(manifest), locked) && matches(locked) ? [locked] : [];
     let candidates = this.policy.rankCandidates(Object.keys(manifest.versions), ranges, locked).filter(matches);
@@ -411,15 +485,81 @@ export class ResolutionSearch {
         return eligible;
       });
     }
-    const updating =
-      this.options.updateTargets !== undefined &&
-      demand.requirements.some(
-        (requirement) =>
-          this.targetedRoots.has(requirement.root) &&
-          (requirement.direct || this.options.recursive || this.options.updateTargets?.length === 0),
-      );
+    const updating = demand.requirements.some((item) => this.isUpdating(item));
     if (compatibleLock && !updating) candidates = [locked, ...candidates.filter((version) => version !== locked)];
     return candidates;
+  }
+
+  private isUpdating(item: Pick<Requirement, 'name' | 'root' | 'direct' | 'member' | 'catalog'>): boolean {
+    if (item.catalog !== undefined) return this.catalogRefresh.has(catalogInputKey(item.catalog, item.name));
+    return (
+      this.options.updateTargets !== undefined &&
+      !this.options.frozen &&
+      (this.options.allMembers ? !!item.member : this.options.member === item.member) &&
+      (this.options.updateTargets.length === 0 || this.targetedRoots.has(item.root)) &&
+      (item.direct || !!this.options.recursive || this.options.updateTargets.length === 0)
+    );
+  }
+
+  /** Resolve selectors against the original candidate, never the replacement.
+   * Retain that input across installs even when the replacement satisfies the
+   * original range or the registry has gained another matching release. */
+  private async applyOverride(item: Requirement): Promise<Requirement | SearchFailure> {
+    const { name } = item;
+    const key = packageIdentity(item.registry, name, item.source);
+    let input: Requirement['input'];
+    if (this.overrides.hasSelectors(name)) {
+      // A bare add changes the root declaration from * to a caret after selection.
+      // Other buckets may contribute distinct ranges, so keep those inputs separate.
+      const catalog = item.catalog === undefined ? undefined : catalogInputKey(item.catalog, name);
+      const direct = item.direct && !item.source && !this.multipleRootRanges.has(JSON.stringify([item.member, name]));
+      const owner = direct ? (item.member ? 'plugin:' + item.member : 'root') : undefined;
+      const signature =
+        (!item.source && (catalog ?? owner)) ||
+        sha256(JSON.stringify([key, item.range, item.root, catalog ?? item.parent]));
+      const cacheKey = JSON.stringify([key, signature, this.isUpdating(item)]);
+      const previous = this.options.previousLockfile?.packages;
+      const prior = previous && Object.hasOwn(previous, name) ? previous[name as keyof typeof previous] : undefined;
+      const locked = !this.isUpdating(item) && prior?.overrideInputs?.[signature];
+      let version =
+        this.baselineVersions.get(cacheKey) ??
+        (locked && (item.source || this.policy.matches(locked, item.range)) ? locked : undefined);
+      if (!version) {
+        const base = { ...item, key, requirements: [item] };
+        const manifest = await this.getManifest(base);
+        const involved = new Set([key, ...(item.parent ? [item.parent] : [])]);
+        if (!manifest.ok) return { diagnostics: manifest.diagnostics, involved };
+        if (manifest.value.kind === 'shard')
+          return { diagnostics: [createPackageKindMismatchDiagnostic(name, 'shard')], involved };
+        version = this.candidates(base, manifest.value, false, false)[0];
+        if (version) this.baselineVersions.set(cacheKey, version);
+      }
+      if (version) input = { key: signature, version };
+    }
+    const rule = this.overrides.select(name, input?.version);
+    if (!rule) return item;
+    const { selector, value } = rule;
+    if (value.linkOnly) return selector === name ? item : { ...item, selector, input };
+    return {
+      ...item,
+      selector,
+      input,
+      originalRange: item.semver === false ? undefined : item.range,
+      range: value.version,
+      registry: value.git
+        ? (this.options.gitDefaultRegistry ?? DEFAULT_REGISTRY_ALIAS)
+        : (value.registry ?? item.registry),
+      source: value.git
+        ? {
+            url: value.git,
+            branch: value.branch,
+            commit: value.commit,
+            subdirectory: value.subdirectory,
+            path: value.path ?? item.source?.path,
+          }
+        : undefined,
+      semver: !value.git,
+    };
   }
 
   private async closure(assignments: ReadonlyMap<string, string>): Promise<
@@ -435,35 +575,76 @@ export class ResolutionSearch {
     const expanded = new Set<string>();
     const queue = [...this.roots];
     for (let index = 0; index < queue.length; index++) {
-      const requirement = queue[index]!;
-      const override = this.options.overrides?.[requirement.name];
-      const registry = override?.git
-        ? (this.options.gitDefaultRegistry ?? DEFAULT_REGISTRY_ALIAS)
-        : requirement.registry;
-      const source = override?.git
-        ? {
-            url: override.git,
-            branch: override.branch,
-            commit: override.commit,
-            subdirectory: override.subdirectory,
-            path: override.path ?? requirement.source?.path,
-          }
-        : requirement.source;
+      const item = queue[index]!;
+      // Plain ranges never silently acquire a workspace source. A plugin
+      // cannot have a registry and a workspace provider in the same project.
+      const local = this.locals.get(item.name);
+      if (local?.member && !item.local) {
+        const parent = item.parent && demands.get(item.parent);
+        const involved = new Set(parent ? this.parents(parent, demands) : []);
+        return {
+          diagnostics: [
+            createDiagnostic(
+              'SOURCE_COLLISION',
+              'error',
+              'Package "' +
+                item.name +
+                '" is provided by the workspace but ' +
+                (parent ? parent.name : 'the project') +
+                ' requests a different source. Use "workspace:*" for the member or change the workspace configuration.',
+              { packageName: item.name, sources: [local.local, item.source?.url ?? item.registry] },
+            ),
+          ],
+          involved,
+        };
+      }
+      const requirement =
+        this.overrides.has(item.name) && !this.locals.has(item.name) ? await this.applyOverride(item) : item;
+      if ('diagnostics' in requirement) return requirement;
+      const { registry, source } = requirement;
       const key = packageIdentity(registry, requirement.name, source);
       const contribution = JSON.stringify([
         requirement.root,
+        requirement.member,
         requirement.parent,
         requirement.range,
         requirement.direct,
         requirement.newTree,
         requirement.semver,
+        requirement.originalRange,
+        requirement.selector,
+        requirement.input?.key,
       ]);
       const incoming = requirements.get(key) ?? new Map<string, Requirement>();
       if (incoming.has(contribution)) continue;
       incoming.set(contribution, requirement);
       requirements.set(key, incoming);
+      const prior = demands.get(key);
+      const previousSelector = prior?.selector ?? item.name;
+      const nextSelector = requirement.selector ?? item.name;
+      if (prior && previousSelector !== nextSelector) {
+        const first = this.options.overrides?.[previousSelector];
+        const second = this.options.overrides?.[nextSelector];
+        if (first?.path !== second?.path || first?.link !== second?.link) {
+          return {
+            diagnostics: [
+              createDiagnostic(
+                'SOURCE_COLLISION',
+                'error',
+                `Selectors "${previousSelector}" and "${nextSelector}" require different links or destinations for the same plugin.`,
+                { packageName: requirement.name, sources: [previousSelector, nextSelector] },
+              ),
+            ],
+            involved: new Set([
+              key,
+              ...[...incoming.values()].flatMap((entry) => (entry.parent ? [entry.parent] : [])),
+            ]),
+          };
+        }
+      }
       const demand = {
         key,
+        selector: prior?.selector ?? requirement.selector,
         name: requirement.name,
         registry,
         source,
@@ -478,7 +659,7 @@ export class ResolutionSearch {
       const version = assignments.get(key);
       if (!version) continue;
       const newTree = requirement.newTree && !this.previous.has(key);
-      const expansion = JSON.stringify([key, requirement.root, newTree]);
+      const expansion = local?.member ? key : JSON.stringify([key, requirement.root, requirement.member, newTree]);
       if (expanded.has(expansion)) continue;
       expanded.add(expansion);
       const manifest = await this.getManifest(demand);
@@ -486,22 +667,30 @@ export class ResolutionSearch {
       const entry = versionEntries(manifest.value)[version];
       if (!entry)
         return { diagnostics: [this.conflict(demand, manifest.value)], involved: this.parents(demand, demands) };
-      for (const [name, dep] of Object.entries(entry.dependencies ?? {}).sort(([left], [right]) =>
-        left.localeCompare(right, 'en'),
-      )) {
+      const peerDependencies = local?.manifest.peerDependencies;
+      const member = local?.member ? demand.name : requirement.member;
+      for (const [name, dep] of [
+        ...Object.entries(entry.dependencies ?? {}),
+        ...Object.entries(peerDependencies ?? {}),
+        ...Object.entries(local?.member ? (local.manifest.devDependencies ?? {}) : {}),
+      ].sort(([left], [right]) => left.localeCompare(right, 'en'))) {
         queue.push({
           name,
-          registry: dep.registry ?? registry,
+          registry:
+            dep.registry ?? (local?.member && dep.git ? this.options.gitDefaultRegistry : undefined) ?? registry,
           range: dep.version,
+          catalog: local?.member && 'catalog' in dep && typeof dep.catalog === 'string' ? dep.catalog : undefined,
+          ...('local' in dep && dep.local ? { semver: false, local: true } : {}),
           ...(dep.git
             ? {
                 source: { url: dep.git, branch: dep.branch, commit: dep.commit, subdirectory: dep.subdirectory },
                 semver: false,
               }
             : {}),
-          root: requirement.root,
-          newTree,
-          direct: false,
+          root: local?.member ? name : requirement.root,
+          member,
+          newTree: local?.member ? this.options.member === member && !!this.options.newRoots?.includes(name) : newTree,
+          direct: !!local?.member,
           parent: key,
         });
       }
@@ -587,7 +776,7 @@ export class ResolutionSearch {
     );
     if (directTarget) return 0;
     if (targeted && (this.options.recursive || this.options.updateTargets?.length === 0)) return 1;
-    return this.directIdentities.has(demand.key) ? 2 : 3;
+    return demand.requirements.some((item) => item.direct) ? 2 : 3;
   }
 
   private parents(demand: PackageDemand, demands: ReadonlyMap<string, PackageDemand>): ReadonlySet<string> {
@@ -644,6 +833,7 @@ export class ResolutionSearch {
 
   private conflict(demand?: PackageDemand, manifest?: PackageRegistryManifest): Diagnostic {
     if (!demand) return createVersionNotFoundDiagnostic('(graph)', '*', '(unknown)', []);
+    if (manifest?.kind === 'shard') return createPackageKindMismatchDiagnostic(demand.name, manifest.kind);
     const ranges = [...new Set(demand.requirements.map((requirement) => requirement.range))];
     const versions = manifest ? Object.keys(manifest.versions) : [];
     if (

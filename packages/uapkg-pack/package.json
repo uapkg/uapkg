@@ -29,6 +29,7 @@
   },
   "dependencies": {
     "@uapkg/lifecycle": "workspace:^",
+    "@uapkg/package-manifest": "workspace:^",
     "@uapkg/package-manifest-schema": "workspace:^",
     "@uapkg/diagnostics": "workspace:^",
     "@uapkg/log": "workspace:^",

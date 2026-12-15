@@ -24,7 +24,7 @@ it.each(['uninstalled', 'linked'])('removes an unused patch from a %s project wi
     name: 'sample',
     version: '1.0.0',
     dependencies: { mesh: { version: '2.0.0', path: 'Plugins/Mesh' } },
-    ...(state === 'linked' ? { overrides: { mesh: { local: 'dev' } } } : {}),
+    ...(state === 'linked' ? { overrides: { mesh: { link: 'dev' } } } : {}),
     patchedDependencies: { 'mesh@1.0.0': 'old.patch', ...(state === 'linked' && { 'mesh@1.1.0': 'dev/inside.patch' }) },
   });
   const text = JSON.stringify(manifest);
@@ -135,7 +135,7 @@ it.each(['no lock', 'linked with a lock'])('recognizes an uppercase Git selector
     kind: 'project',
     name: 'sample',
     version: '1.0.0',
-    overrides: { mesh: { local: 'dev' } },
+    overrides: { mesh: { link: 'dev' } },
     patchedDependencies: { ['mesh@' + commit.toUpperCase()]: 'Mesh.patch' },
   });
   const manifestText = JSON.stringify(manifest);
@@ -198,7 +198,7 @@ it.each(['registry', 'git'])(
       kind: 'project',
       name: 'sample',
       version: '1.0.0',
-      overrides: { mesh: { local: 'dev' } },
+      overrides: { mesh: { link: 'dev' } },
       patchedDependencies: { ['mesh@' + (source === 'git' ? commit : base.version)]: 'Mesh.patch' },
     });
     const lockText = JSON.stringify({

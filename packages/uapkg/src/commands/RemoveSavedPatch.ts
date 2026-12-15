@@ -1,9 +1,11 @@
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useForce } from '@uapkg/common';
-import { VersionRangeSchema, type PackageName } from '@uapkg/common-schema';
+import { InstallPathSchema, VersionRangeSchema, type PackageName } from '@uapkg/common-schema';
 import {
   observePluginLink,
+  removeShardPatch,
+  shardLocations,
   patchRemovalInstallPath,
   pluginInstallPath,
   resolvePatchFilters,
@@ -13,6 +15,7 @@ import {
   assertProjectPatchLocation,
   assertPatchOutsidePluginDirectories,
   assertPatchBase,
+  lockedPatchTargets,
   ManifestInstallWriter,
   patchBase,
   patchHash,
@@ -22,12 +25,15 @@ import {
 } from '@uapkg/package-manifest';
 import {
   PATCHED_LOCKFILE_VERSION,
+  SOURCE_LOCKFILE_VERSION,
   patchSelector,
   splitPatchSelector,
+  type LockDependency,
   type Lockfile,
   type LockedPatch,
   type ProjectManifest,
 } from '@uapkg/package-manifest-schema';
+import { refreshShardBindings } from '#cli/commands/PatchUpdateSummary.ts';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 
 const pathKey = (path: string) => path.normalize('NFC').toLowerCase();
@@ -83,18 +89,17 @@ async function readRemovalSources(
   manifest: ProjectManifest,
   lock: Lockfile | null,
   name: PackageName,
+  select: (selector: string) => boolean,
+  entry?: LockDependency,
   installedPath?: string,
 ) {
   const mapped = Object.entries(manifest.patchedDependencies ?? {});
-  const retainedPaths = new Set(
-    mapped.filter(([selector]) => splitPatchSelector(selector)?.name !== name).map(([, file]) => pathKey(file)),
-  );
-  for (const [other, item] of Object.entries(lock?.packages ?? {}))
-    if (other !== name && item.patch) retainedPaths.add(pathKey(item.patch.path));
+  const retainedPaths = new Set(mapped.filter(([selector]) => !select(selector)).map(([, file]) => pathKey(file)));
+  for (const item of [...Object.values(lock?.packages ?? {}), ...Object.values(lock?.shards ?? {})])
+    if (item !== entry && item.patch) retainedPaths.add(pathKey(item.patch.path));
   // A declaration can change before the next install. Both paths may still be in use by this package.
   const candidates = new Map<string, { file: string; selectors: Set<string> }>();
-  const declarations = mapped.filter(([selector]) => splitPatchSelector(selector)?.name === name);
-  const entry = lock && Object.hasOwn(lock.packages, name) ? lock.packages[name] : undefined;
+  const declarations = mapped.filter(([selector]) => select(selector));
   const owned = entry?.patch
     ? [...declarations, [patchSelector(name, entry), entry.patch.path] as const]
     : declarations;
@@ -152,11 +157,25 @@ export async function removeSavedPatch(
   lockText: string | null,
   dryRun = false,
   selection: PatchSelection = {},
+  revision?: string,
 ) {
+  const label = revision ? name + '@' + revision : name;
+  const select = (selector: string) => {
+    const key = splitPatchSelector(selector);
+    return key?.name === name && (!revision || key.revision === revision);
+  };
   const mapped = Object.entries(manifest.patchedDependencies ?? {});
-  const entry = lock && Object.hasOwn(lock.packages, name) ? lock.packages[name] : undefined;
-  if (!entry?.patch && !mapped.some(([selector]) => splitPatchSelector(selector)?.name === name))
-    return { message: `There is no saved project patch for ${name}.`, removed: false, dryRun };
+  const targets = lock ? lockedPatchTargets(lock, name, revision) : [];
+  if (targets.length > 1) {
+    if (revision) throw new Error('Multiple sources match this patch. Resolve the source ambiguity before removal.');
+    throw new Error(
+      `Choose the exact package to patch: ${targets.map(({ entry }) => patchSelector(name, entry)).join(', ')}.`,
+    );
+  }
+  const target = targets[0];
+  const entry = target?.entry;
+  if (!entry?.patch && !mapped.some(([selector]) => select(selector)))
+    return { message: `There is no saved project patch for ${label}.`, removed: false, dryRun };
   const filtered = !!(selection.include?.length || selection.exclude?.length);
   if (filtered && entry) {
     const revision = entry.git?.commit.toLowerCase() ?? entry.version;
@@ -170,12 +189,14 @@ export async function removeSavedPatch(
       );
     }
   }
-  const installedPath =
-    entry?.patch || !lock
+  const shard = target?.kind === 'shard' ? shardLocations(lock!.shards).get(target.id)! : undefined;
+  const installedPath = shard
+    ? shard.path
+    : entry?.patch || !lock
       ? await patchRemovalInstallPath(root.cwd, name, pluginInstallPath(name, lock, manifest))
       : undefined;
 
-  const { sources, kept } = await readRemovalSources(root.cwd, manifest, lock, name, installedPath);
+  const { sources, kept } = await readRemovalSources(root.cwd, manifest, lock, name, select, entry, installedPath);
   const edits: { name: string; expected: string | null; contents: string | null }[] = [];
   const scope = filtered ? selectRemovalPaths([...sources.values()], selection, name) : undefined;
   const notices = (scope?.unmatchedFilters ?? []).map(
@@ -194,11 +215,23 @@ export async function removeSavedPatch(
   const deleted = new Set<string>();
   let updateInstalled = !!entry?.patch && !scope;
   let selectedInstalledPaths: Set<string> | undefined;
+  let sourceListChanged = false;
   let remainingPatch: { text: string; lock: LockedPatch } | undefined;
   for (const [file, saved] of sources) {
     const remaining = scope ? saved.files.filter(({ path }) => !scope.selected.has(path)) : [];
     if (scope && remaining.length === saved.files.length) continue;
     if (scope && remaining.length) checkRemainingPaths(saved, scope.selected);
+    if (
+      target?.kind === 'shard' &&
+      saved.files.some(
+        ({ path, before, after }) =>
+          (!scope || scope.selected.has(path)) &&
+          (!before || !after) &&
+          path.startsWith('src/') &&
+          path.endsWith('.cpp'),
+      )
+    )
+      sourceListChanged = true;
     const contents = remaining.length ? serializePluginPatch(saved.base, remaining) : null;
     edits.push({ name: file, expected: saved.text, contents });
     if (contents === null) deleted.add(fileKey(file));
@@ -215,9 +248,7 @@ export async function removeSavedPatch(
     }
   }
   const files = edits.filter((edit) => edit.contents === null).map((edit) => edit.name);
-  const remaining = mapped.filter(
-    ([selector, file]) => splitPatchSelector(selector)?.name !== name || (scope && !deleted.has(fileKey(file))),
-  );
+  const remaining = mapped.filter(([selector, file]) => !select(selector) || (scope && !deleted.has(fileKey(file))));
   if (remaining.length !== mapped.length) {
     const raw = JSON.parse(manifestText);
     if (remaining.length) raw.patchedDependencies = Object.fromEntries(remaining);
@@ -226,9 +257,11 @@ export async function removeSavedPatch(
   }
   if (updateInstalled && lockText !== null) {
     const raw = JSON.parse(lockText) as Lockfile;
-    if (remainingPatch) raw.packages[name].patch = remainingPatch.lock;
-    else delete raw.packages[name].patch;
-    raw.lockfileVersion = Object.values(raw.packages).some((item) => item.patch) ? PATCHED_LOCKFILE_VERSION : 1;
+    const node = target?.kind === 'shard' ? raw.shards![target.id]! : raw.packages[name];
+    if (remainingPatch) node.patch = remainingPatch.lock;
+    else delete node.patch;
+    if (raw.lockfileVersion < SOURCE_LOCKFILE_VERSION)
+      raw.lockfileVersion = Object.values(raw.packages).some((item) => item.patch) ? PATCHED_LOCKFILE_VERSION : 1;
     edits.push({ name: 'uapkg.lock', expected: lockText, contents: JSON.stringify(raw, null, 2) + '\n' });
   }
   const commit = async (record: () => Promise<void>, receiptPackage?: string) => {
@@ -238,7 +271,7 @@ export async function removeSavedPatch(
     ]);
     if (currentManifest !== manifestText || currentLock !== lockText)
       throw new Error(
-        `The project manifest or lockfile changed during patch removal. Retry "uapkg patch remove ${name}".`,
+        `The project manifest or lockfile changed during patch removal. Retry "uapkg patch remove ${label}".`,
       );
     const written = await new ManifestInstallWriter().writeCapture(root.cwd, edits, record, receiptPackage);
     if (!written.ok) throw new Error(written.diagnostics.map((item) => item.message).join('\n'));
@@ -247,9 +280,23 @@ export async function removeSavedPatch(
   let linked = false;
   const discardedEdits: string[] = [];
   const installedChanges: { path: string; action: 'delete' | 'write' }[] = [];
-  if (installedPath) {
-    const local = manifest.overrides?.[name]?.local;
-    const path = installedPath;
+  const rule = entry?.override ?? name;
+  const local = manifest.overrides?.[rule]?.link;
+  const options = {
+    dryRun,
+    // Even the unforced preview describes the forced switch. The CLI reports it as blocked below.
+    force: useForce() || dryRun,
+    selectedPaths: selectedInstalledPaths,
+    remainingPatch,
+    onDiscardEdit: dryRun ? (file: string) => discardedEdits.push(file) : undefined,
+    onChange: scope ? (path: string, action: 'delete' | 'write') => installedChanges.push({ path, action }) : undefined,
+  };
+  if (shard) {
+    linked = !!local;
+    if (!linked && updateInstalled)
+      reverted = await removeShardPatch(root.registryCore, root.cwd, shard, options, commit);
+  } else if (installedPath) {
+    const path = InstallPathSchema.parse(installedPath);
     const observed = await observePluginLink(root.cwd, path, local);
     if (observed?.state === 'unreadable') throw new Error(observed.reason);
     linked = !!observed && 'actual' in observed;
@@ -269,32 +316,19 @@ export async function removeSavedPatch(
         ...manifest,
         overrides: {
           ...manifest.overrides,
-          [name]: { version: VersionRangeSchema.parse('*'), ...manifest.overrides?.[name], local: undefined, path },
+          [rule]: { version: VersionRangeSchema.parse('*'), ...manifest.overrides?.[rule], link: undefined, path },
         },
       };
-      reverted = await root.installer.removeInstalledPatch(
-        root.cwd,
-        name,
-        lock,
-        installation,
-        {
-          dryRun,
-          // Even the unforced preview describes the forced switch. The CLI reports it as blocked below.
-          force: useForce() || dryRun,
-          selectedPaths: selectedInstalledPaths,
-          remainingPatch,
-          onDiscardEdit: dryRun ? (file) => discardedEdits.push(file) : undefined,
-          onChange: scope ? (path, action) => installedChanges.push({ path, action }) : undefined,
-        },
-        (record) => commit(record, name),
+      reverted = await root.installer.removeInstalledPatch(root.cwd, name, lock, installation, options, (record) =>
+        commit(record, name),
       );
     }
   }
   if ((!updateInstalled || linked) && !dryRun) await commit(async () => {});
   let message = scope
-    ? `${dryRun ? 'Would remove' : 'Removed'} these files from the saved patch for ${name}:\n` +
+    ? `${dryRun ? 'Would remove' : 'Removed'} these files from the saved patch for ${label}:\n` +
       scope.removedPaths.map((path) => '  ' + path).join('\n')
-    : `${dryRun ? 'Would remove' : 'Removed'} the project patch for ${name}.`;
+    : `${dryRun ? 'Would remove' : 'Removed'} the project patch for ${label}.`;
   if (scope?.remainingPaths.length)
     message += '\nThese files stay in the saved patch:\n' + scope.remainingPaths.map((path) => '  ' + path).join('\n');
   if (files.length) message += '\n' + (dryRun ? 'Would delete' : 'Deleted') + ' ' + files.join(', ') + '.';
@@ -305,21 +339,22 @@ export async function removeSavedPatch(
     message +=
       change.action === 'delete'
         ? `\n${dryRun ? 'Would delete' : 'Deleted'} ${file}, which was added by the patch.`
-        : `\n${dryRun ? 'Would write' : 'Wrote'} the original plugin contents to ${file}.`;
+        : `\n${dryRun ? 'Would write' : 'Wrote'} the original ${target?.kind ?? 'plugin'} contents to ${file}.`;
   }
   if (discardedEdits.length) {
     discardedEdits.sort();
     message +=
       `\nWould discard unsaved edits in ${installedPath}:\n` + discardedEdits.map((file) => '  ' + file).join('\n');
   }
-  if (linked) message += '\nThe linked plugin folder keeps its edits.';
+  if (reverted && !dryRun && sourceListChanged) message += refreshShardBindings;
+  if (linked) message += '\nThe linked ' + (target?.kind ?? 'plugin') + ' folder keeps its edits.';
   for (const reason of kept) message += '\n' + (dryRun ? 'Would keep this file' : 'Kept this file') + ': ' + reason;
   for (const notice of notices) message += '\n' + notice;
   const blocked = dryRun && !useForce() && discardedEdits.length > 0;
   if (blocked) {
     const retry = scope
       ? 'To proceed, repeat the command with the same file selection and --force, omitting --dry-run.'
-      : `To proceed, run "uapkg patch remove ${name} --force".`;
+      : `To proceed, run "uapkg patch remove ${label} --force".`;
     message = `Removing these changes requires --force. With --force:\n${message}\n${retry}`;
   }
   return {

@@ -9,7 +9,7 @@ import {
 /**
  * Which dependency bucket a mutation targets.
  */
-export type DependencyBucket = 'dependencies' | 'devDependencies' | 'peerDependencies';
+export type DependencyBucket = 'dependencies' | 'devDependencies' | 'peerDependencies' | 'shards';
 
 /**
  * Options controlling `addDependency`.
@@ -61,26 +61,32 @@ export class DependencyMutator {
    * Remove a dependency from every bucket. If the manifest is a project, the
    * matching `overrides` entry (if any) is also removed.
    */
-  removeDependency(manifest: Manifest, name: string): RemoveDependencyResult {
+  removeDependency(manifest: Manifest, name: string, shard = false): RemoveDependencyResult {
     let removed = false;
 
     const stripFromBucket = (bucket: DependencyBucket) => {
-      const existing = manifest[bucket];
+      const existing: Record<string, Dependency> | undefined = manifest[bucket];
       if (!existing || !Object.hasOwn(existing, name)) return existing;
       const { [name]: _removed, ...rest } = existing;
       removed = true;
       return Object.keys(rest).length === 0 ? undefined : rest;
     };
 
-    const next: Manifest = {
-      ...manifest,
-      dependencies: stripFromBucket('dependencies'),
-      devDependencies: stripFromBucket('devDependencies'),
-      peerDependencies: stripFromBucket('peerDependencies'),
-    } as Manifest;
+    const next: Manifest = shard
+      ? ({ ...manifest, shards: stripFromBucket('shards') } as Manifest)
+      : ({
+          ...manifest,
+          dependencies: stripFromBucket('dependencies'),
+          devDependencies: stripFromBucket('devDependencies'),
+          peerDependencies: stripFromBucket('peerDependencies'),
+        } as Manifest);
 
     if (next.kind === 'project') {
       const project = next as ProjectManifest;
+      const otherKind = shard
+        ? [project.dependencies, project.devDependencies, project.peerDependencies]
+        : [project.shards];
+      if (otherKind.some((map) => map && Object.hasOwn(map, name))) return { manifest: next, removed };
       if (project.overrides && Object.hasOwn(project.overrides, name)) {
         const { [name]: _overridden, ...restOverrides } = project.overrides;
         removed = true;
@@ -106,7 +112,7 @@ export class DependencyMutator {
     if (dep === null) {
       if (!project.overrides || !Object.hasOwn(project.overrides, name)) return manifest;
       const { [name]: removed, ...rest } = project.overrides;
-      if (removed.local) rest[name] = ProjectOverrideSchema.parse({ local: removed.local });
+      if (removed.link) rest[name] = ProjectOverrideSchema.parse({ link: removed.link });
       return {
         ...project,
         overrides: Object.keys(rest).length === 0 ? undefined : rest,
@@ -120,7 +126,7 @@ export class DependencyMutator {
         ...project.overrides,
         [name]: {
           ...declaration,
-          ...(project.overrides?.[name]?.local ? { local: project.overrides[name].local } : {}),
+          ...(project.overrides?.[name]?.link ? { link: project.overrides[name].link } : {}),
         },
       },
     } as Manifest;

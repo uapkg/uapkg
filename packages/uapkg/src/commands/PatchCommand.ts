@@ -7,9 +7,7 @@ import {
   applyPluginPatch,
   capturePluginPatch,
   describeGeneratedFiles,
-  lockedPlugin,
   observePluginLink,
-  packageFiles,
   pluginInstallPath,
   type PatchSelection,
   type PluginPatchChange,
@@ -19,7 +17,7 @@ import {
   ManifestInstallWriter,
   assertPatchBase,
   assertProjectPatchLocation,
-  patchBase,
+  lockedPatchTargets,
   patchHash,
   patchTreePath,
   readProjectPatch,
@@ -27,17 +25,24 @@ import {
 import {
   LockedPatchSchema,
   PATCHED_LOCKFILE_VERSION,
+  SOURCE_LOCKFILE_VERSION,
   patchSelector,
   splitPatchSelector,
   type Lockfile,
 } from '@uapkg/package-manifest-schema';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
-import { describePatchUpdate, formatPatchBytes, previewBinaryPatchSizes } from '#cli/commands/PatchUpdateSummary.ts';
+import {
+  describePatchUpdate,
+  formatPatchBytes,
+  previewBinaryPatchSizes,
+  refreshShardBindings,
+} from '#cli/commands/PatchUpdateSummary.ts';
 import { availablePatchFilename } from '#cli/commands/PatchFilename.ts';
 import { planPatchAttributes } from '#cli/commands/PatchGitAttributes.ts';
 import { projectFileReadError } from '#cli/commands/ProjectFileReadError.ts';
 import { projectLinkStatus } from '#cli/commands/PluginLinkStatus.ts';
 import { printablePatchDiff, showSavedPatch } from '#cli/commands/ShowSavedPatch.ts';
+import { patchCaptureSource } from '#cli/commands/PatchCaptureSource.ts';
 import { removeSavedPatch } from '#cli/commands/RemoveSavedPatch.ts';
 
 interface PatchOptions extends PatchSelection {
@@ -75,17 +80,18 @@ export class PatchCommand {
   }
 
   private async run(): Promise<number> {
-    const { cwd, packageManifest, installer } = this.root;
-    const name = PackageNameSchema.parse(this.options.packageName);
+    const { cwd, packageManifest } = this.root;
+    const requested = splitPatchSelector(this.options.packageName);
+    const name = requested?.name ?? PackageNameSchema.parse(this.options.packageName);
     if (this.options.diff && this.options.action !== 'status')
-      throw new Error(`Use "uapkg patch status ${name} --diff" to review unsaved text changes.`);
+      throw new Error(`Use "uapkg patch status ${this.options.packageName} --diff" to review unsaved text changes.`);
     if (this.options.action === 'show') {
       if (this.options.include?.length || this.options.exclude?.length || this.options.binary) {
         throw new Error(
-          `Patch ${this.options.action} uses the entire saved patch. Use "uapkg patch ${this.options.action} ${name}" without file selection flags.`,
+          `Patch ${this.options.action} uses the entire saved patch. Use "uapkg patch ${this.options.action} ${this.options.packageName}" without file selection flags.`,
         );
       }
-      return showSavedPatch(this.root, name, !!this.options.json);
+      return showSavedPatch(this.root, name, !!this.options.json, requested?.revision);
     }
     if (this.options.action === 'remove' && this.options.binary)
       throw new Error(
@@ -110,12 +116,14 @@ export class PatchCommand {
     const manifest = manifestResult.value;
     const lock = lockResult.value;
     if (manifest.kind !== 'project')
-      throw new Error('Run this command from the project where the plugin is installed.');
+      throw new Error('Run this command from the project where the package is installed.');
     if (this.options.action === 'remove') {
       if (lockText.status === 'rejected' && (lockText.reason as NodeJS.ErrnoException).code !== 'ENOENT')
         throw lockText.reason;
       if ((lockText.status === 'fulfilled') !== !!lock)
-        throw new Error(`uapkg.lock changed during patch removal. Retry "uapkg patch remove ${name}".`);
+        throw new Error(
+          `uapkg.lock changed during patch removal. Retry "uapkg patch remove ${this.options.packageName}".`,
+        );
       const removal = await removeSavedPatch(
         this.root,
         name,
@@ -125,6 +133,7 @@ export class PatchCommand {
         lockText.status === 'fulfilled' ? lockText.value : null,
         !!this.options.dryRun,
         this.options,
+        requested?.revision,
       );
       if ('blocked' in removal && removal.blocked) return this.reportError(removal.message, removal);
       this.report(removal.message, [], removal);
@@ -132,39 +141,62 @@ export class PatchCommand {
     }
     if (lockText.status === 'rejected') throw lockText.reason;
     if (!lock) throw new Error('Run "uapkg install" to create uapkg.lock.');
-    const entry = lockedPlugin(lock, name);
+    const targets = lockedPatchTargets(lock, name, requested?.revision);
+    if (!targets.length)
+      throw new Error(
+        `${this.options.packageName} is missing from uapkg.lock.\nRun "uapkg install" to update the lockfile.`,
+      );
+    if (targets.length > 1) {
+      const selectors = new Set(targets.map(({ entry }) => patchSelector(name, entry)));
+      if (selectors.size < targets.length)
+        throw new Error(`Multiple sources match ${name}. Resolve the source ambiguity before patching.`);
+      throw new Error(`Choose the exact package to patch: ${[...selectors].join(', ')}.`);
+    }
+    const target = targets[0]!;
+    const { entry } = target;
+    if (entry.local) throw new Error('Local dependencies cannot be patched.');
     const selector = patchSelector(name, entry);
-    const checkout = manifest.overrides?.[name]?.local;
-    const installPath = pluginInstallPath(name, lock, manifest);
-    const link = await observePluginLink(cwd, installPath, checkout);
-    if (link) {
-      const patch = manifest.patchedDependencies?.[selector];
-      const message = await projectLinkStatus(cwd, name, installPath, checkout, link, patch);
-      if (link.state === 'unreadable') throw new Error(message);
-      if (this.options.action !== 'status') {
-        if (link.state !== 'linked') throw new Error(message);
-        throw new Error(
-          `${name} is linked to the plugin folder "${checkout}". Patches are saved from the installed plugin.\nRun "uapkg unlink ${name}", edit "${installPath}", then run "uapkg patch update ${name}".`,
-        );
-      }
-      this.report(message, [], {
-        linked: link.state === 'linked',
-        suspended: link.state === 'linked' && !!patch,
-        link: { ...link, installPath, configured: checkout },
-      });
+    const checkout = manifest.overrides?.[entry.override ?? name]?.link;
+    if (target.kind === 'shard' && checkout) {
+      const suspended = !!manifest.patchedDependencies?.[selector];
+      const message = `${selector} is linked to "${checkout}".` + (suspended ? ' Its patch is suspended.' : '');
+      if (this.options.action !== 'status')
+        throw new Error(message + ` Run "uapkg unlink ${entry.override ?? name}" before patching.`);
+      this.report(message, [], { linked: true, suspended, link: { configured: checkout } });
       return 0;
+    }
+    if (target.kind === 'plugin') {
+      const installPath = pluginInstallPath(name, lock, manifest);
+      const link = await observePluginLink(cwd, installPath, checkout);
+      if (link) {
+        const patch = manifest.patchedDependencies?.[selector];
+        const message = await projectLinkStatus(cwd, name, installPath, checkout, link, patch);
+        if (link.state === 'unreadable') throw new Error(message);
+        if (this.options.action !== 'status') {
+          if (link.state !== 'linked') throw new Error(message);
+          throw new Error(
+            `${name} is linked to the plugin folder "${checkout}". Patches are saved from the installed plugin.\nRun "uapkg unlink ${entry.override ?? name}", edit "${installPath}", then run "uapkg patch update ${name}".`,
+          );
+        }
+        this.report(message, [], {
+          linked: link.state === 'linked',
+          suspended: link.state === 'linked' && !!patch,
+          link: { ...link, installPath, configured: checkout },
+        });
+        return 0;
+      }
     }
     const mapped = manifest.patchedDependencies ?? {};
     const declared = Object.hasOwn(mapped, selector) ? mapped[selector] : undefined;
     const otherSelector = Object.keys(mapped).find((key) => splitPatchSelector(key)?.name === name && key !== selector);
-    if (otherSelector) {
+    if (target.kind === 'plugin' && otherSelector && lockedPatchTargets(lock, name).length === 1) {
       throw new Error(
         `uapkg.lock lists ${selector}, but uapkg.json has a patch for ${otherSelector}.\nUse a patch made for ${selector}, or run "uapkg patch remove ${name}" to remove the saved project patch.`,
       );
     }
     if (declared) assertProjectPatchLocation(cwd, declared, manifest, lock);
-    const release = await installer.getVerifiedRelease(lock, cwd, name, manifest);
-    const base = patchBase(name, entry, release.registryId);
+    const source = await patchCaptureSource(this.root, name, manifest, lock, target);
+    const { base } = source;
     const saved = declared ? await readProjectPatch(cwd, declared) : undefined;
     if (saved) assertPatchBase(saved.base, base);
     const patchChanged =
@@ -172,15 +204,16 @@ export class PatchCommand {
       saved?.digest !== entry.patch?.digest ||
       (!!saved && base.registryId !== entry.patch?.registryId) ||
       !isDeepStrictEqual({ ...saved?.binaryDigests }, { ...entry.patch?.binaryDigests });
-    return installer.withVerifiedSnapshot(release, async (pristine) => {
+    return source.withSnapshot(async (pristine) => {
       const review = this.options.action === 'status' ? (this.options.diff ? 'diff' : 'status') : undefined;
       const captured = await capturePluginPatch(
         pristine,
-        release.installedPath,
+        source.installedPath,
         base,
         saved?.text,
         this.options,
         review,
+        target.kind,
       );
       const selected = captured.changes.some((change) => change.selected);
       const sizes =
@@ -200,38 +233,38 @@ export class PatchCommand {
       const summary =
         this.options.action === 'update'
           ? describePatchUpdate(
-              name,
+              this.options.packageName,
               file,
               captured.changes,
               captured.files.length > 0,
               patchChanged,
               !!this.options.dryRun,
               this.options,
+              target.kind,
             )
           : undefined;
       let message =
-        summary?.message ?? (captured.changes.length ? 'Plugin changes for ' + name : 'No unsaved changes for ' + name);
+        summary?.message ??
+        (captured.changes.length
+          ? (target.kind === 'shard' ? 'Shard changes for ' : 'Plugin changes for ') + this.options.packageName
+          : 'No unsaved changes for ' + name);
       if (!declared && file !== defaultFile) message += `\n"${defaultFile}" is already in use.`;
       for (const filter of captured.unmatchedFilters)
         message += `\n--${filter.option} "${filter.path}" matched no changed files.`;
       if (captured.unmatchedFilters.length && captured.changes.length)
-        message += `\nRun "uapkg patch status ${name}" to see the changed plugin paths.`;
+        message += `\nRun "uapkg patch status ${name}" to see the changed package paths.`;
       let replacedPatchFiles: string[] | undefined;
       if (patchChanged) {
         const intent = saved ? `the patch in "${file}"` : `${name} without a patch`;
         if (this.options.action === 'update' && selected && (this.options.dryRun || !useForce())) {
-          const installed = await installer.getInstalledFiles(cwd, release);
-          const expected = await installer.withVerifiedSnapshot(release, async (snapshot) => {
-            if (saved) await applyPluginPatch(snapshot, saved.text, base);
-            return packageFiles(snapshot);
-          });
-          const overlap = captured.changes.filter(
-            (change) => change.selected && installed[change.path] !== expected[change.path],
+          const overlap = await source.conflictingEdits(
+            captured.changes.filter((change) => change.selected).map((change) => change.path),
+            saved?.text,
           );
           if (overlap.length) {
-            replacedPatchFiles = overlap.map((change) => change.path);
+            replacedPatchFiles = overlap;
             const impact = `With --force, the project patch would use your installed changes for:\n${replacedPatchFiles.map((path) => '  ' + path).join('\n')}`;
-            const conflict = `The installed copy of "${overlap[0]!.path}" differs from ${saved ? `the patch in "${file}"` : 'the unpatched version selected in uapkg.json'}.`;
+            const conflict = `The installed copy of "${overlap[0]!}" differs from ${saved ? `the patch in "${file}"` : 'the unpatched version selected in uapkg.json'}.`;
             if (this.options.dryRun) {
               message += '\n' + impact;
               if (!useForce())
@@ -244,7 +277,7 @@ export class PatchCommand {
               const retry =
                 this.options.include?.length || this.options.exclude?.length || this.options.binary
                   ? 'Retry this command with the same file selection and --force'
-                  : `Run "uapkg patch update ${name} --force"`;
+                  : `Run "uapkg patch update ${this.options.packageName} --force"`;
               throw new Error(
                 `${conflict}\n${retry} to save the selected installed files as the project patch. This replaces the patch changes for those files.`,
               );
@@ -284,13 +317,20 @@ export class PatchCommand {
           else delete nextManifest.patchedDependencies;
           nextManifestText = JSON.stringify(nextManifest, null, 2) + '\n';
         }
-        const packages: Lockfile['packages'] = { ...lock.packages, [name]: nextEntry };
+        const packages = target.kind === 'plugin' ? { ...lock.packages, [name]: nextEntry } : lock.packages;
         const nextLock: Lockfile = {
           ...lock,
           packages,
-          lockfileVersion: Object.values(packages).some((item) => item.patch) ? PATCHED_LOCKFILE_VERSION : 1,
+          ...(target.kind === 'shard' && {
+            shards: { ...lock.shards, [target.id]: { ...target.entry, patch: nextEntry.patch } },
+          }),
+          lockfileVersion:
+            lock.lockfileVersion >= SOURCE_LOCKFILE_VERSION
+              ? lock.lockfileVersion
+              : Object.values(packages).some((item) => item.patch)
+                ? PATCHED_LOCKFILE_VERSION
+                : 1,
         };
-        const owned = await packageFiles(pristine);
         const written = await new ManifestInstallWriter().writeCapture(
           cwd,
           [
@@ -305,12 +345,21 @@ export class PatchCommand {
           ],
           async () => {
             await attributes?.verify();
-            await installer.recordCapturedPatch(cwd, release, nextEntry, owned);
+            await source.record(nextEntry, pristine);
           },
-          name,
+          target.kind === 'plugin' ? name : undefined,
         );
         if (!written.ok) throw new Error(written.diagnostics.map((d) => d.message).join(' '));
       }
+      if (
+        target.kind === 'shard' &&
+        saving &&
+        captured.changes.some(
+          ({ path, selected, change }) =>
+            selected && change !== 'modified' && path.startsWith('src/') && path.endsWith('.cpp'),
+        )
+      )
+        message += refreshShardBindings;
       const gitAttributes = attributes?.edit.name;
       if (gitAttributes)
         message += this.options.dryRun
