@@ -1,6 +1,6 @@
 {
   "name": "@uapkg/script-runner",
-  "version": "1.10.2",
+  "version": "1.11.0",
   "description": "Run user-defined uapkg scripts through a configured shell.",
   "engines": {
     "node": ">=22"
