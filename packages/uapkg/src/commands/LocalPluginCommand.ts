@@ -200,6 +200,10 @@ export class LocalPluginCommand implements Command {
       const packages = this.root.packageManifest;
       const original = await readFile(join(this.root.cwd, 'uapkg.json'), 'utf8');
       const manifest = value(await packages.readManifest());
+      if (manifest.kind === 'project' && manifest.vendor && command === 'link')
+        throw new Error(
+          'Vendored projects cannot use temporary links. Use an in-project local: dependency or disable vendor in uapkg.json.',
+        );
       if (manifest.kind !== 'project')
         throw new Error(`Run "uapkg ${command}" from a project whose uapkg.json contains "kind": "project".`);
       const links = new LocalPluginLinks();
@@ -275,12 +279,17 @@ export class LocalPluginCommand implements Command {
         const diagnostics = new DiagnosticBag();
         diagnostics.mergeArray(resolution.diagnostics);
         const refresh = async () => {
-          const warnings = await this.root.installer.refreshShardBindings(lockfile, previous, {
-            manifestRoot: workspace,
-            manifest: intent,
-            dryRun,
-            force: useForce(),
-          });
+          const warnings = await this.root.installer.refreshShardBindings(
+            lockfile,
+            previous,
+            {
+              manifestRoot: workspace,
+              manifest: intent,
+              dryRun,
+              force: useForce(),
+            },
+            diagnostics,
+          );
           for (const warning of warnings) diagnostics.addWarning('SHARD_MODIFIED', warning, {});
         };
         if (dryRun) await refresh();
@@ -488,6 +497,11 @@ export class LocalPluginCommand implements Command {
             : 'This switch would use the verified cached archive. With --force, uapkg would verify and record the current registry source.';
         Object.assign(details, { registrySource });
       }
+      // Switching a checkout can change the Unreal modules without changing the shard graph.
+      const refreshIndex =
+        !alreadyLinked &&
+        !!lockfile.packages[name].shards &&
+        existsSync(join(workspace, '.uapkg/state/shard-index-link.json'));
       return await this.reportSwitch(
         name,
         message,
@@ -496,7 +510,7 @@ export class LocalPluginCommand implements Command {
         preview,
         projectFiles,
         resolution.diagnostics,
-        installRequired,
+        installRequired || refreshIndex,
       );
     } catch (error) {
       const diagnostics = new DiagnosticBag();

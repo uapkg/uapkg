@@ -24,6 +24,8 @@ export interface LocalPluginTarget {
   upstream?: string;
   manifest?: Manifest;
   force?: boolean;
+  /** Automatic installs may only recover the exact declared link, never replace a foreign symlink. */
+  automatic?: boolean;
 }
 
 export async function checkoutDescriptor(source: string) {

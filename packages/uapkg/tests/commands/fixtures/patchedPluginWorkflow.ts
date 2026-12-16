@@ -201,9 +201,10 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   expect(await readFile(join(installed, file), 'utf8')).toBe('updated patch\n');
 
   // Only the unowned replacement from the earlier forced unlink should be kept.
-  const preservedDir = join(game, '.uapkg', 'state', 'preserved');
+  const preservedDir = join(game, '.uapkg', 'preserved');
   const keptBefore = await readdir(preservedDir);
-  expect(keptBefore).toHaveLength(1);
+  expect(keptBefore).toContain('.gitignore');
+  expect(keptBefore.filter((entry) => entry !== '.gitignore')).toHaveLength(1);
   await writeFile(join(installed, file), 'discard this installed edit\n');
   const forcedLink = JSON.parse(await fixtureCli(game, ['link', 'mesh', checkout, '--force', '--json']));
   expect(forcedLink.data.preservedPaths ?? []).toEqual([]);
@@ -274,12 +275,14 @@ export async function replacementPluginSwitches(game: string, checkout: string) 
   const patch = await readFile(patchPath);
   const patchedAsset = await readFile(join(installed, 'asset.txt'), 'utf8');
   const externalAsset = await readFile(join(checkout, 'asset.txt'), 'utf8');
-  const preservedDir = join(game, '.uapkg', 'state', 'preserved');
+  const preservedDir = join(game, '.uapkg', 'preserved');
   const preservedEntries = () =>
-    readdir(preservedDir).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return [];
-      throw error;
-    });
+    readdir(preservedDir)
+      .then((entries) => entries.filter((entry) => entry !== '.gitignore'))
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+      });
   const copies = mesh.git?.plain ? ['same', 'different', 'edited-plain'] : ['same', 'different'];
   for (const action of ['link', 'unlink']) {
     for (const copy of copies) {
@@ -305,7 +308,7 @@ export async function replacementPluginSwitches(game: string, checkout: string) 
       const command = action === 'link' ? [action, 'mesh', checkout] : [action, 'mesh'];
       const firstPreview = JSON.parse(await fixtureCli(game, [...command, '--dry-run', '--json'], 1));
       const explanation = firstPreview.diagnostics[0].message;
-      expect(explanation).toContain(copy === 'same' ? 'asset.txt' : '.uapkg/state/preserved/');
+      expect(explanation).toContain(copy === 'same' ? 'asset.txt' : '.uapkg/preserved/');
       if (copy === 'different') expect(explanation).toContain('other-mesh');
       const refused = JSON.parse(await fixtureCli(game, [...command, '--json'], 1));
       expect(refused.diagnostics[0].message).toContain('--force');
@@ -313,8 +316,8 @@ export async function replacementPluginSwitches(game: string, checkout: string) 
         copy === 'same'
           ? 'discard this copy'
           : copy === 'different'
-            ? 'keep other-mesh in .uapkg/state/preserved/'
-            : 'keep it in .uapkg/state/preserved',
+            ? 'keep other-mesh in .uapkg/preserved/'
+            : 'keep it in .uapkg/preserved',
       );
       if (copy === 'different') {
         expect(refused.diagnostics[0].message).toContain('contains a different plugin named "other-mesh"');

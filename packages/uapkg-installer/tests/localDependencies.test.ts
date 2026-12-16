@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { installedReceiptPath } from '@uapkg/common';
 import { InstallPathSchema, PackageNameSchema } from '@uapkg/common-schema';
-import { readLocalPackage } from '@uapkg/package-manifest';
+import { assertProjectPatchLocation, readLocalPackage } from '@uapkg/package-manifest';
 import { LockfileSchema, ProjectManifestSchema, type Lockfile } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
@@ -195,6 +195,46 @@ it('switches between checkouts and then in place without managing their files', 
     expect(await readFile(resolve(workspace, source, 'user.cpp'), 'utf8')).toBe('edited locally');
 });
 
+it('restores only a verified external mount receipt after losing state, including frozen installs', async () => {
+  const graph = lock({ mesh: await plugin('../external') });
+  const path = 'Plugins/Gameplay/Custom/Mesh';
+  const options = { manifestRoot: workspace, manifest: manifest({ mesh: { local: '../external', path } }) };
+  const target = join(workspace, path);
+  const state = join(workspace, '.uapkg/state');
+  expect(await installer.execute(graph, null, options)).toMatchObject({ ok: true, value: { failed: [] } });
+  const identity = await entryIdentity(target);
+  await rm(state, { recursive: true });
+  const preview = await installer.execute(graph, graph, { ...options, dryRun: true });
+  expect(preview).toMatchObject({
+    ok: true,
+    diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'PLUGIN_MOUNT_RECOVERY' })]),
+  });
+  expect(existsSync(state)).toBe(false);
+  expect(await installer.execute(graph, graph, { ...options, frozen: true })).toMatchObject({
+    ok: true,
+    value: { failed: [] },
+  });
+  expect(await entryIdentity(target)).toBe(identity);
+  expect(existsSync(join(state, 'mounts'))).toBe(true);
+  expect(await remove(graph)).toMatchObject({ ok: true, value: { failed: [] } });
+  expect(await entryIdentity(target)).toBeUndefined();
+  expect(await readFile(join(base, 'external/user.cpp'), 'utf8')).toBe('edited locally');
+});
+
+it('refuses to take ownership of an indirect link even when it resolves to the correct checkout', async () => {
+  const graph = lock({ mesh: await plugin('../external') });
+  const options = { manifestRoot: workspace, manifest: manifest({ mesh: 'local:../external' }), force: true };
+  const target = join(workspace, location);
+  const type = process.platform === 'win32' ? 'junction' : 'dir';
+  await mkdir(join(workspace, 'Plugins/uapkg'), { recursive: true });
+  await symlink(join(base, 'external'), join(base, 'via'), type);
+  await symlink(join(base, 'via'), target, type);
+  const id = await entryIdentity(target);
+  expect(await installer.execute(graph, graph, options)).toMatchObject({ ok: false });
+  expect(await entryIdentity(target)).toBe(id);
+  expect(existsSync(join(workspace, '.uapkg/state/mounts'))).toBe(false);
+});
+
 it.each(['file', 'folder', 'link'])(
   'preserves a replacement %s instead of removing or replacing it with --force',
   async (kind) => {
@@ -291,9 +331,24 @@ it('disowns any existing managed inventory when adopting a checkout in place', a
   expect(await readFile(join(workspace, location, 'user.cpp'), 'utf8')).toBe('edited locally');
 });
 
-it.each(['Plugins/uapkg', 'Plugins/uapkg/.shards/x', 'Plugins/uapkg/UapkgShardRules'])(
-  'reserves %s from managed plugins',
-  async (path) => {
-    await expect(workspaceInstallEntry(workspace, InstallPathSchema.parse(path))).rejects.toThrow('Reserved');
-  },
-);
+it.each([
+  'Plugins/uapkg',
+  'Plugins/uapkg/.shards/x',
+  'Plugins/uapkg/UapkgShardRules',
+  'Source',
+  'Source/UapkgIndex',
+  'source/UAPKGIndex/Module',
+])('reserves %s from managed plugins', async (path) => {
+  await expect(workspaceInstallEntry(workspace, InstallPathSchema.parse(path))).rejects.toThrow('Reserved');
+});
+
+it('protects the shard index from local dependencies and patches without reserving sibling modules', async () => {
+  const index = 'Source/UapkgIndex';
+  await expect(plugin(index)).rejects.toThrow('Unsafe local source');
+  expect(() => assertProjectPatchLocation(workspace, index + '/mesh.patch', manifest(), empty)).toThrow(index);
+  expect(await readFile(join(workspace, index, 'user.cpp'), 'utf8')).toBe('edited locally');
+  const sibling = 'Source/UapkgIndexTools';
+  await expect(workspaceInstallEntry(workspace, InstallPathSchema.parse(sibling))).resolves.toBe(
+    join(workspace, sibling),
+  );
+});

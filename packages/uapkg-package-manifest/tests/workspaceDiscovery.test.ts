@@ -39,6 +39,7 @@ it('orders, deduplicates and prunes matches before loading any protected manifes
     'Plugins/CustomShard',
     'Source/Test',
     '.uapkg/state/test',
+    '.uapkg/preserved/backup',
     'node_modules/vendor',
   ]) {
     await put(dir + '/uapkg.json', { bad: true });
@@ -60,11 +61,20 @@ it('orders, deduplicates and prunes matches before loading any protected manifes
 
 it('warns about targeted managed folders, missing manifests and Source even before installation', async () => {
   const result = await read(
-    ['Source/*', 'Plugins/uapkg', 'Plugins/uapkg/.shards/*', 'Plugins/Missing', 'Plugins/Vendor/*', '.uapkg/*'],
+    [
+      'Source/*',
+      'Source/UapkgIndex/**',
+      'Plugins/uapkg',
+      'Plugins/uapkg/.shards/*',
+      'Plugins/Missing',
+      'Plugins/Vendor/*',
+      '.uapkg/*',
+    ],
     { dependencies: { external: { version: '1.0.0', path: 'Plugins/Vendor' } } },
   );
   expect(result.members).toHaveLength(0);
   expect(result.diagnostics.map((d) => d.code)).toEqual([
+    'WORKSPACE_ROOT_SOURCE',
     'WORKSPACE_ROOT_SOURCE',
     'WORKSPACE_MANAGED_DIRECTORY',
     'WORKSPACE_MANAGED_DIRECTORY',

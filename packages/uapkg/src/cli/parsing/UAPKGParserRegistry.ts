@@ -22,6 +22,7 @@ import { RunCommandModule } from '#cli/cli/parsing/modules/RunCommandModule.ts';
 import { UpdateCommandModule } from '#cli/cli/parsing/modules/UpdateCommandModule.ts';
 import { WhoamiCommandModule } from '#cli/cli/parsing/modules/WhoamiCommandModule.ts';
 import { WhyCommandModule } from '#cli/cli/parsing/modules/WhyCommandModule.ts';
+import { VendorCommandModule } from '#cli/cli/parsing/modules/VendorCommandModule.ts';
 
 export class UAPKGParserRegistry {
   constructor(
@@ -30,6 +31,7 @@ export class UAPKGParserRegistry {
       new AddCommandModule(),
       new LocalPluginCommandModule(),
       new InstallCommandModule(),
+      new VendorCommandModule(),
       new UpdateCommandModule(),
       new RemoveCommandModule(),
       new OutdatedCommandModule(),

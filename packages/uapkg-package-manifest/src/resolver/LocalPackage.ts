@@ -2,7 +2,7 @@ import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { sha256Prefixed, stableStringify } from '@uapkg/common';
 import { AssetHashSchema } from '@uapkg/common-schema';
-import type { Manifest } from '@uapkg/package-manifest-schema';
+import { SHARD_MANAGED_PATHS, type Manifest } from '@uapkg/package-manifest-schema';
 import type { WorkspaceContext } from '#package-manifest/workspaces/Workspace.ts';
 import { ManifestReader } from '#package-manifest/io/ManifestReader.ts';
 import { DevDependencyPolicy } from '#package-manifest/core/DevDependencyPolicy.ts';
@@ -13,6 +13,13 @@ function contains(parent: string, child: string) {
   return path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path);
 }
 
+function overlapsManagedPath(root: string, folder: string) {
+  return ['.uapkg', ...SHARD_MANAGED_PATHS].some((prefix) => {
+    const reserved = resolve(root, prefix);
+    return contains(reserved, folder) || contains(folder, reserved);
+  });
+}
+
 /** A checkout pins its resolution inputs, never the author's mutable source tree. */
 export async function readLocalPackage(
   workspace: string,
@@ -21,17 +28,13 @@ export async function readLocalPackage(
   kind: 'plugin' | 'shard',
   workspaces?: WorkspaceContext,
 ) {
+  // A navigation link may resolve all the way back to an otherwise valid local checkout.
+  const requested = resolve(workspace, directory);
+  if (overlapsManagedPath(workspace, requested)) throw new Error('Unsafe local source for ' + name + ': ' + directory);
   const root = await realpath(workspace);
-  const folder = await realpath(resolve(workspace, directory));
+  const folder = await realpath(requested);
   const path = relative(root, folder);
-  if (
-    isAbsolute(path) ||
-    contains(folder, root) ||
-    ['.uapkg', 'Plugins/uapkg/.shards', 'Plugins/uapkg/UapkgShardRules'].some((prefix) => {
-      const reserved = resolve(root, prefix);
-      return contains(reserved, folder) || contains(folder, reserved);
-    })
-  )
+  if (isAbsolute(path) || contains(folder, root) || overlapsManagedPath(root, folder))
     throw new Error('Unsafe local source for ' + name + ': ' + directory);
   const local = path.split(sep).join('/');
   if (!(await lstat(resolve(folder, 'uapkg.json'))).isFile())

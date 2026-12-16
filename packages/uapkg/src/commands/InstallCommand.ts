@@ -1,5 +1,7 @@
 import { useForce } from '@uapkg/common';
-import type { Diagnostic } from '@uapkg/diagnostics';
+import { DiagnosticBag, type Diagnostic } from '@uapkg/diagnostics';
+import { removeVendorInventory } from '@uapkg/installer';
+import { runVendor } from '#cli/commands/VendorCommand.ts';
 import type { ManifestInstallOptions } from '@uapkg/package-manifest';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 import { InstallProgressReporter } from '#cli/reporting/InstallProgressReporter.ts';
@@ -175,7 +177,21 @@ export class InstallCommand implements Command {
             retry: this.options.retry,
             invocation: this.root.invocation ?? [this.commandName],
           });
-    const hasFailures = hasBranchFailures || postDiagnostics.some((d) => d.level === 'error');
+    let hasFailures = hasBranchFailures || postDiagnostics.some((d) => d.level === 'error');
+    if (!this.options.dryRun && !hasFailures && manifest.kind === 'project') {
+      const bag = new DiagnosticBag();
+      try {
+        if (manifest.vendor) {
+          await runVendor(this.root, 'publish', bag);
+        } else {
+          await removeVendorInventory(this.root.cwd);
+        }
+      } catch (error) {
+        bag.addError('VENDOR_SNAPSHOT_FAILED', error instanceof Error ? error.message : String(error), {});
+        hasFailures = true;
+      }
+      commandDiagnostics.push(...bag.all());
+    }
 
     if (this.options.outputFormat === 'json') {
       this.root.json.emit({

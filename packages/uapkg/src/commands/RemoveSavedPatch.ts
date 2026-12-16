@@ -346,7 +346,7 @@ export async function removeSavedPatch(
     message +=
       `\nWould discard unsaved edits in ${installedPath}:\n` + discardedEdits.map((file) => '  ' + file).join('\n');
   }
-  if (reverted && !dryRun && sourceListChanged) message += refreshShardBindings;
+  if (reverted && !dryRun && sourceListChanged && !manifest.vendor) message += refreshShardBindings;
   if (linked) message += '\nThe linked ' + (target?.kind ?? 'plugin') + ' folder keeps its edits.';
   for (const reason of kept) message += '\n' + (dryRun ? 'Would keep this file' : 'Kept this file') + ': ' + reason;
   for (const notice of notices) message += '\n' + notice;

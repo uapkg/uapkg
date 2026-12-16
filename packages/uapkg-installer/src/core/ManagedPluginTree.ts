@@ -70,20 +70,25 @@ async function scan(
   return paths;
 }
 
-export async function packageFiles(source: string): Promise<OwnedFiles> {
+export async function packageFiles(source: string, include?: (path: string) => boolean): Promise<OwnedFiles> {
   const files: OwnedFiles = Object.create(null);
   for (const [path, kind] of await scan(source, true))
-    if (kind === 'file') files[path] = await hash(join(source, path));
+    if (kind === 'file' && (!include || include(path))) files[path] = await hash(join(source, path));
   return files;
 }
 
 /** A directory switch must account for every file, including unrelated files ordinarily left in place by updates. */
-export async function changedPluginEntries(target: string, owned: OwnedFiles, mode: 'managed' | 'exact' = 'managed') {
-  const disk = await scan(target, false, true);
+export async function changedPluginEntries(
+  target: string,
+  owned: OwnedFiles,
+  mode: 'managed' | 'exact' | 'recover' = 'managed',
+) {
+  // Recovery verifies packaged .uapkg/ hooks against a trusted snapshot, without moving any files.
+  const disk = await scan(target, false, mode !== 'recover');
   const conflicts = new Set<string>();
   // With no manifest or original directory identity, even extra empty folders distinguish a replacement.
   const expectedFolders = new Set<string>();
-  if (mode === 'exact') {
+  if (mode !== 'managed') {
     for (const path of Object.keys(owned)) {
       for (let slash = path.indexOf('/'); slash !== -1; slash = path.indexOf('/', slash + 1)) {
         expectedFolders.add(path.slice(0, slash));
@@ -92,7 +97,7 @@ export async function changedPluginEntries(target: string, owned: OwnedFiles, mo
   }
   for (const [key, kind] of disk) {
     if (kind === 'directory') {
-      if (mode === 'exact' && !expectedFolders.has(key)) conflicts.add(key);
+      if (mode !== 'managed' && !expectedFolders.has(key)) conflicts.add(key);
     } else if (kind !== 'file' || !Object.hasOwn(owned, key)) conflicts.add(key);
   }
   for (const [key, expected] of Object.entries(owned)) {

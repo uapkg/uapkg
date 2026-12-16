@@ -46,7 +46,9 @@ if (args.length === 1 && args[0] === '--internal-engine-discovery') {
     (args.length === 1 && args[0] === '--internal-lifecycle-worker') ||
     process.env.UAPKG_INTERNAL_ENVINFO_COLLECTOR === '1';
   const disabling = !internal && disablingTelemetry(args);
-  if (!internal) {
+  // A vendor verification must not start the background session sender, even with a directly installed CLI.
+  const vendor = args.find((arg, i) => !arg.startsWith('-') && args[i - 1] !== '--min-release-age') === 'vendor';
+  if (!internal && !vendor) {
     try {
       const mayReport = createSessionCooldownCheck(profileRoot, apiOrigin);
       if (!isTelemetryEnabled() || disabling) {

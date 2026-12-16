@@ -1,25 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  cp,
-  link,
-  lstat,
-  mkdir,
-  readFile,
-  readdir,
-  readlink,
-  realpath,
-  rename,
-  rm,
-  symlink,
-  unlink,
-  writeFile,
-} from 'node:fs/promises';
+import { cp, link, lstat, mkdir, readFile, readdir, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
-import { formatCliPathArgument, projectStateDirectory, stateDirectoryExists } from '@uapkg/common';
+import {
+  formatCliPathArgument,
+  projectPreservedDirectory,
+  projectStateDirectory,
+  stateDirectoryExists,
+} from '@uapkg/common';
 import { InstallPathSchema, type PackageName } from '@uapkg/common-schema';
 import { ManifestInstallWriter, patchTreePath, readProjectPatch } from '@uapkg/package-manifest';
 import { defaultPluginInstallPath, type ProjectManifest } from '@uapkg/package-manifest-schema';
 import type { VerifiedRelease } from '#installer/contracts/InstallerTypes.ts';
+import { createDirectoryLink, directoryLinkTarget } from '#installer/core/DirectoryLink.ts';
 import {
   activeOverride,
   checkoutDescriptor,
@@ -95,6 +87,7 @@ interface Transition {
   previousCopy?: ReplacementPluginIdentity;
   occupiedCopy?: ReplacementPluginIdentity;
   preserved?: Record<string, string>;
+  preservedOutsideState?: string[];
   incomingFiles?: OwnedFiles;
   managedReceipt: string | null;
   linkReceipt: string | null;
@@ -237,12 +230,12 @@ function occupiedDestination(
       : `install ${target.name}`;
     const next = operation === 'link' ? `link ${target.name} to "${local}"` : install;
     return new Error(
-      `"${path}" contains a different plugin named "${pluginName}".\nRun ${commandFor(target, operation, local, true)} to keep ${pluginName} in .uapkg/state/preserved/ and ${next}.`,
+      `"${path}" contains a different plugin named "${pluginName}".\nRun ${commandFor(target, operation, local, true)} to keep ${pluginName} in .uapkg/preserved/ and ${next}.`,
     );
   }
   const action = preserve
-    ? 'to keep it in .uapkg/state/preserved and continue.'
-    : 'to continue. uapkg discards matching plugin copies and keeps other files and folders in .uapkg/state/preserved.';
+    ? 'to keep it in .uapkg/preserved and continue.'
+    : 'to continue. uapkg discards matching plugin copies and keeps other files and folders in .uapkg/preserved.';
   const description = folder
     ? `uapkg could not identify the folder at "${path}" as a copy of ${target.name}.`
     : `A file or folder already exists at "${path}".`;
@@ -258,8 +251,8 @@ function relinkCommand(name: string, local: string, source: string) {
 async function verifyLink(target: OperationTarget, path: string, receipt: LinkReceipt, allowMissing = false) {
   const identity = await entryIdentity(path);
   if (!identity && allowMissing) return false;
-  const pointsTo = identity && (await lstat(path)).isSymbolicLink() ? await readlink(path) : undefined;
-  const sameCheckout = pointsTo && samePath(resolve(dirname(path), pointsTo), receipt.source);
+  const pointsTo = identity && (await lstat(path)).isSymbolicLink() ? await directoryLinkTarget(path) : undefined;
+  const sameCheckout = pointsTo && samePath(pointsTo, receipt.source);
   if (sameCheckout && identity === receipt.identity) return true;
 
   const local = relative(await realpath(target.workspace), receipt.source)
@@ -275,7 +268,7 @@ async function verifyLink(target: OperationTarget, path: string, receipt: LinkRe
 }
 
 async function publishWithStagedIdentity(incoming: string, destination: string): Promise<boolean> {
-  if (process.platform === 'win32') return false; // A Windows junction cannot be hard-linked.
+  if (process.platform === 'win32') return false; // Windows can use a junction, which cannot be hard-linked.
   try {
     await link(incoming, destination);
     return true;
@@ -300,8 +293,7 @@ async function assertNoProtectedProjectData(path: string) {
 
 // The entry keeps its identity across rename. An unchanged preview and switch can name the same destination.
 async function preservedName(workspace: string, identity: string, original: string) {
-  const directory = join(await projectStateDirectory(workspace, 'read'), 'preserved');
-  await stateDirectoryExists(directory, false);
+  const directory = await projectPreservedDirectory(workspace, false);
   for (let collision = 0; ; collision++) {
     const hash = createHash('sha256')
       .update(JSON.stringify([identity, original, collision]))
@@ -323,28 +315,36 @@ async function keepEntry(target: OperationTarget, journal: Transition, slot: str
     const identity = await entryIdentity(from);
     if (!identity) throw new Error('The entry disappeared before uapkg could preserve it: ' + from);
     saved[slot] = await preservedName(target.workspace, identity, original);
+  }
+  if (!journal.preservedOutsideState?.includes(slot)) {
+    (journal.preservedOutsideState ??= []).push(slot);
     await writeState(join(work, 'journal.json'), JSON.stringify(journal));
   }
   const name = saved[slot];
   if (basename(name) !== name || !/^[a-f0-9-]{36}-[^/\\:\0]+$/i.test(name))
     throw new Error('Invalid preserved file name in the saved link operation.');
-  const directory = join(await projectStateDirectory(target.workspace, 'write'), 'preserved');
-  await stateDirectoryExists(directory, true);
+  const directory = await projectPreservedDirectory(target.workspace, true);
   const to = join(directory, name);
   if (await entryIdentity(to)) throw new Error(`A preserved entry already exists at "${to}".`);
   await rename(from, to);
 }
 
 function preservedPaths(journal: Transition) {
-  return Object.values(journal.preserved ?? {}).map((name) => '.uapkg/state/preserved/' + name);
+  return Object.entries(journal.preserved ?? {}).map(
+    ([slot, name]) =>
+      (journal.preservedOutsideState?.includes(slot) ? '.uapkg/preserved/' : '.uapkg/state/preserved/') + name,
+  );
 }
 
 /** Identify the folder that was actually kept, including after an interrupted switch. */
 export async function preservedPluginName(workspace: string, path: string): Promise<string | undefined> {
   const name = basename(path);
-  if (path !== '.uapkg/state/preserved/' + name || !/^[a-f0-9-]{36}-[^/\\:\0]+$/i.test(name)) return;
+  const legacy = path === '.uapkg/state/preserved/' + name;
+  if ((!legacy && path !== '.uapkg/preserved/' + name) || !/^[a-f0-9-]{36}-[^/\\:\0]+$/i.test(name)) return;
   try {
-    const directory = join(await projectStateDirectory(workspace, 'read'), 'preserved');
+    const directory = legacy
+      ? join(await projectStateDirectory(workspace, 'read'), 'preserved')
+      : await projectPreservedDirectory(workspace, false);
     if (await stateDirectoryExists(directory, false)) return await readPluginPackageName(join(directory, name));
   } catch {
     // The switch has already completed. Its destination is still useful if identification fails.
@@ -378,7 +378,7 @@ async function recoveryEdits(
   } catch (error) {
     if (!target.force)
       throw new Error(
-        `${error instanceof Error ? error.message : String(error)}\nRun ${commandFor(target, operation, local, true)} to keep the damaged record in .uapkg/state/preserved and skip its invalid edits.`,
+        `${error instanceof Error ? error.message : String(error)}\nRun ${commandFor(target, operation, local, true)} to keep the damaged record in .uapkg/preserved and skip its invalid edits.`,
         { cause: error },
       );
   }
@@ -512,7 +512,7 @@ export class LocalPluginLinks {
         `An earlier link operation for ${target.name} was interrupted. Retry ${commandFor(target, 'link', found.local)}.`,
       );
     }
-    const receipt = saved ? (JSON.parse(saved) as LinkReceipt) : undefined;
+    const receipt = saved === null ? undefined : (JSON.parse(saved) as LinkReceipt);
     const changedUpstream =
       receipt?.upstream && target.upstream && target.expectedDescriptor && receipt.upstream !== target.upstream;
     if (receipt && !changedUpstream && receipt.descriptor.toLowerCase() !== found.descriptor.toLowerCase()) {
@@ -522,8 +522,27 @@ export class LocalPluginLinks {
     }
     const origin = receipt ? await previousLinkPath(target, found.destination, receipt) : found.destination;
     const prior = await this.planEntry(target, origin, 'link', found.local, !receipt);
-    if (!samePath(origin, found.destination))
-      await this.planEntry(target, found.destination, 'link', found.local, false);
+    if (!samePath(origin, found.destination)) {
+      const other = await this.planEntry(target, found.destination, 'link', found.local, false);
+      if (target.automatic && other.symlink) throw new Error('A link already occupies ' + found.destination);
+    }
+    let recoverIdentity: string | undefined;
+    if (target.automatic && prior.symlink && prior.identity) {
+      if (receipt) await verifyLink(target, origin, receipt);
+      else {
+        // identifyCheckout has checked the lock, descriptor and dependency requirements.
+        // Never infer ownership from a redirected alias or from an existing mismatching receipt.
+        if (
+          !samePath(await directoryLinkTarget(origin), found.source) ||
+          !samePath(await realpath(origin), found.source) ||
+          prior.identity !== (await entryIdentity(origin))
+        )
+          throw new Error(
+            'The link at "' + origin + '" does not match the declared checkout. Move it before retrying.',
+          );
+        recoverIdentity = prior.identity;
+      }
+    }
     if (prior.files && (await checkoutDescriptor(origin)).toLowerCase() !== found.descriptor.toLowerCase())
       throw new Error(`The installed plugin in "${origin}" uses a different .uplugin file than "${found.local}".`);
     const linked =
@@ -533,8 +552,8 @@ export class LocalPluginLinks {
       prior.identity === receipt.identity &&
       samePath(origin, found.destination) &&
       samePath(found.source, receipt.source) &&
-      samePath(resolve(dirname(origin), await readlink(origin)), receipt.source);
-    return { ...found, linked: !!linked, tracked: !!receipt };
+      samePath(await directoryLinkTarget(origin), receipt.source);
+    return { ...found, linked: !!linked, tracked: !!receipt, recoverIdentity };
   }
 
   private async planEntry(
@@ -695,6 +714,21 @@ export class LocalPluginLinks {
       };
       const context = { ...target, dryRun: !!preview };
       const found = await this.inspect(context, checkout, true);
+      const record = async (identity: string) => {
+        const receipt: LinkReceipt = {
+          source: found.source,
+          installPath: target.installPath,
+          identity,
+          descriptor: found.descriptor,
+          upstream: target.upstream,
+        };
+        await verifyLink(target, found.destination, receipt);
+        await writeState(join(dir, 'link.json'), JSON.stringify(receipt));
+      };
+      if (found.recoverIdentity) {
+        if (!preview) await record(found.recoverIdentity);
+        return { ...found, preservedPaths: recovered };
+      }
       if (found.linked) {
         if (!preview) await save(found.local);
         return { ...found, preservedPaths: recovered };
@@ -704,21 +738,12 @@ export class LocalPluginLinks {
         found.local,
         'link',
         async (incoming) => {
-          await symlink(found.source, incoming, process.platform === 'win32' ? 'junction' : 'dir');
-          return async (identity) => {
-            const receipt: LinkReceipt = {
-              source: found.source,
-              installPath: target.installPath,
-              identity,
-              descriptor: found.descriptor,
-              upstream: target.upstream,
-            };
-            await verifyLink(target, found.destination, receipt);
-            await writeState(join(dir, 'link.json'), JSON.stringify(receipt));
-          };
+          await createDirectoryLink(found.source, incoming, await realpath(dirname(found.destination)));
+          return record;
         },
         () => save(found.local),
         preview,
+        found.source,
       );
       return { ...found, preservedPaths: [...recovered, ...saved] };
     });
@@ -833,7 +858,7 @@ export class LocalPluginLinks {
       effects.push({
         action: 'preserve',
         path: relativePath,
-        destination: '.uapkg/state/preserved/' + name,
+        destination: '.uapkg/preserved/' + name,
         packageName: await readPluginPackageName(path),
       });
     } else if (plan.replacement) {
@@ -848,8 +873,11 @@ export class LocalPluginLinks {
         ...(plan.saveCommand && { saveCommand: plan.saveCommand }),
       });
     } else if (plan.symlink) {
-      const link = resolve(dirname(path), await readlink(path));
-      const source = relative(target.workspace, link).split(sep).join('/') || '.';
+      const link = await directoryLinkTarget(path);
+      const source =
+        relative(await realpath(target.workspace), link)
+          .split(sep)
+          .join('/') || '.';
       effects.push({ action: 'remove-link', path: relativePath, source });
     }
   }
@@ -861,6 +889,7 @@ export class LocalPluginLinks {
     prepare: (incoming: string) => Promise<(identity: string) => Promise<void>>,
     commit: () => Promise<void>,
     preview?: PluginSwitchEffect[],
+    linkSource?: string,
   ) {
     const dir = stateDirectory(target);
     const work = join(dir, 'switch');
@@ -880,7 +909,7 @@ export class LocalPluginLinks {
       receipt &&
       (await entryIdentity(origin)) === receipt.identity &&
       (await lstat(origin)).isSymbolicLink() &&
-      samePath(resolve(dirname(origin), await readlink(origin)), receipt.source);
+      samePath(await directoryLinkTarget(origin), receipt.source);
     const prior =
       operation === 'detach'
         ? { identity: owned ? receipt!.identity : undefined, symlink: !!owned }
@@ -889,6 +918,11 @@ export class LocalPluginLinks {
     const other = samePath(origin, destination)
       ? undefined
       : await this.planEntry(target, destination, operation, local, false);
+    if (target.automatic) {
+      if (other?.symlink || (prior.symlink && !receipt))
+        throw new Error('Plugin link changed during install: ' + destination);
+      if (prior.symlink && receipt) await verifyLink(target, origin, receipt);
+    }
     if (preview) {
       await this.previewEntry(target, origin, prior, preview);
       if (other) await this.previewEntry(target, destination, other, preview);
@@ -939,17 +973,17 @@ export class LocalPluginLinks {
       if (operation === 'link') {
         try {
           if (!(await publishWithStagedIdentity(incoming, destination))) {
-            const source = await readlink(incoming);
+            if (!linkSource) throw new Error('Missing source for ' + destination);
             // Direct creation is exclusive, but the new link's identity is known only after creation.
             journal.pendingPublication = true;
             await writeState(join(work, 'journal.json'), JSON.stringify(journal));
-            await symlink(source, destination, process.platform === 'win32' ? 'junction' : 'dir');
+            await createDirectoryLink(linkSource, destination);
             const published = await entryIdentity(destination);
             if (!published) throw new Error('Plugin disappeared during switch: ' + destination);
             await verifyLink(target, destination, {
               installPath: target.installPath,
               descriptor: target.expectedDescriptor ?? '',
-              source,
+              source: linkSource,
               identity: published,
             });
             journal.incoming = published;

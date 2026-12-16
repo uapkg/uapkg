@@ -32,6 +32,8 @@ export {
   type Dependency,
   type DependencyDeclaration,
   defaultPluginInstallPath,
+  SHARD_INDEX_PATH,
+  SHARD_MANAGED_PATHS,
   DependencyDeclarationSchema,
   DependencyLongSchema,
   DependencySchema,

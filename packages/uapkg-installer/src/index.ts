@@ -63,6 +63,7 @@ export { withShardUpstream } from '#installer/shards/InstallShards.ts';
 export { shardLocations, type ShardLocation } from '#installer/shards/ShardLocation.ts';
 export { recordShardPatch, verifyShardOwnership } from '#installer/shards/ShardStore.ts';
 export { removeShardPatch } from '#installer/shards/RemoveShardPatch.ts';
+export { vendorSnapshot, removeVendorInventory, assertVendorPatchReady } from '#installer/vendor/VendorSnapshot.ts';
 
 // Safety
 export { NoMarkerPolicy } from '#installer/safety/NoMarkerPolicy.ts';

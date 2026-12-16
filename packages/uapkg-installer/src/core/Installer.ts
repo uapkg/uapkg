@@ -8,6 +8,7 @@ import type { ConfigInstance } from '@uapkg/config';
 import { type Diagnostic, DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
 import {
   defaultPluginInstallPath,
+  SHARD_MANAGED_PATHS,
   type LockDependency,
   type LockedPatch,
   type Lockfile,
@@ -23,6 +24,7 @@ import type {
   VerifiedRelease,
 } from '#installer/contracts/InstallerTypes.ts';
 import { VerifiedReleaseStore } from '#installer/core/VerifiedReleaseStore.ts';
+import { recoveryError, sameLockedSource } from '#installer/core/ReceiptRecovery.ts';
 import type { DownloadStatusSnapshot } from '#installer/contracts/StatusStreamTypes.ts';
 import { NoMarkerPolicy } from '#installer/safety/NoMarkerPolicy.ts';
 import { SafetyPolicyRegistry } from '#installer/safety/SafetyPolicyRegistry.ts';
@@ -50,6 +52,8 @@ import { recoverPluginTransactions } from '#installer/core/PluginTransaction.ts'
 import { activateLocalPlugin, localMounts, removeMount, type LocalMount } from '#installer/core/LocalPluginMounts.ts';
 import { protectLocalSources } from '#installer/core/LocalSources.ts';
 import { inspectShardDestinations, installShards } from '#installer/shards/InstallShards.ts';
+import { canRecoverShardIndex } from '#installer/shards/ShardIndexStore.ts';
+import { assertVendorSources, assertVendorMounts } from '#installer/vendor/VendorSources.ts';
 
 /** Traverse the project graph without following the extra development roots of optional members. */
 function hostClosure(lock: Lockfile, manifest: NonNullable<InstallerOptions['manifest']>) {
@@ -76,6 +80,12 @@ function requireManagedPlugin(name: string, entry: LockDependency) {
 function unwrap<T>(result: Result<T>): T {
   if (!result.ok) throw new Error(result.diagnostics.map((entry) => entry.message).join('\n'));
   return result.value;
+}
+
+function pluginRecoveryFailure(packageName: string, path: string, cause: unknown): Result<never> {
+  const diagnostics = new DiagnosticBag();
+  diagnostics.addError('PLUGIN_RECEIPT_RECOVERY_FAILED', recoveryError(path, cause).message, { packageName, path });
+  return diagnostics.toFailure();
 }
 
 interface ExecutionRuntime {
@@ -152,7 +162,12 @@ export class Installer {
   }
 
   /** Rebind an existing project for a shard link without reinstalling plugins or running lifecycle hooks. */
-  async refreshShardBindings(lock: Lockfile, previous: Lockfile | null, options: InstallerOptions): Promise<string[]> {
+  async refreshShardBindings(
+    lock: Lockfile,
+    previous: Lockfile | null,
+    options: InstallerOptions,
+    diagnostics?: DiagnosticBag,
+  ): Promise<string[]> {
     options = await this.workspaceOptions(lock, previous, options);
     const { manifestRoot: workspace, manifest } = options;
     const sources = await protectLocalSources(workspace, manifest, lock, previous);
@@ -172,7 +187,10 @@ export class Installer {
       retries: this.readNumber('network.retries', 2),
       timeoutMs: this.readNumber('network.timeout', 300) * 1000,
     };
-    return installShards(this.deps.registryCore, lock, previous, options, installed, network, linked);
+    return installShards(this.deps.registryCore, lock, previous, options, installed, network, linked, {
+      enabled: this.deps.config.get('install.shardIndexing') !== false,
+      diagnostics,
+    });
   }
 
   /** Inspect an existing activation without performing an installation or invoking any package code. */
@@ -561,6 +579,10 @@ export class Installer {
     let mounts, assertManaged, localSources;
     try {
       options = await this.workspaceOptions(lockfile, previousLockfile, options);
+      if (options.manifest?.kind === 'project' && options.manifest.vendor) {
+        await assertVendorSources(options.manifestRoot, options.manifest, lockfile, options.workspaces);
+        options = { ...options, force: false };
+      }
       ({ check: assertManaged, localSources } = await protectLocalSources(
         options.manifestRoot,
         options.manifest,
@@ -598,8 +620,16 @@ export class Installer {
       options.workspaces,
     );
     if (!diskResult.ok) return diskResult as Result<never>;
+    if (options.manifest?.kind === 'project' && options.manifest.vendor) {
+      try {
+        assertVendorMounts(diskResult.value);
+      } catch (error) {
+        return this.unexpectedFailure('vendoring', error);
+      }
+    }
 
     const releases = new Map<string, VerifiedRelease>();
+    const recoveries = new Map<string, string>();
     for (const [name, state] of diskResult.value) {
       const locked = lockfile.packages[name];
       if (locked.local) continue;
@@ -608,6 +638,25 @@ export class Installer {
       const release = this.releases.release(options.manifestRoot, name, locked, registry?.value.id, state.path);
       releases.set(name, release);
       if (state.checkout) continue;
+      if (state.exists && sameLockedSource(previousLockfile?.packages[name], locked)) {
+        try {
+          const identity = await this.releases.missingReceipt(options.manifestRoot, release);
+          if (identity) {
+            // Plan no source writes. Verification is still subject to the trusted-parent gate below.
+            recoveries.set(name, identity);
+            diskResult.value.set(name, { ...state, installedVersion: locked.version, installedName: name });
+            if (options.dryRun)
+              bag.addInfo(
+                'PLUGIN_RECEIPT_RECOVERY',
+                `Would verify ${name} at "${state.path}" and recover its installation receipt. Previously approved postinstall hooks may run again.`,
+                { packageName: name, path: state.path },
+              );
+            continue;
+          }
+        } catch (error) {
+          return pluginRecoveryFailure(name, release.installedPath, error);
+        }
+      }
       // A matching name/version in a mutable installation directory does not establish provenance.
       if (locked.git || (state.installedVersion === locked.version && state.installedName === name)) {
         const retained = await this.releases.retained(options.manifestRoot, release);
@@ -685,6 +734,7 @@ export class Installer {
         options,
         pluginDirectories,
         assertManaged,
+        bag,
       );
     } catch (error) {
       bag.addError('SHARD_INSTALL_FAILED', error instanceof Error ? error.message : String(error), {
@@ -702,7 +752,7 @@ export class Installer {
       for (const { patch } of [...Object.values(lockfile.packages), ...Object.values(lockfile.shards ?? {})]) {
         if (patch) paths.add(patch.path);
       }
-      const locations: string[] = [...pluginDirectories, 'Plugins/uapkg/.shards', 'Plugins/uapkg/UapkgShardRules'];
+      const locations: string[] = [...pluginDirectories, ...SHARD_MANAGED_PATHS];
       for (const shard of [...Object.values(lockfile.shards ?? {}), ...Object.values(previousLockfile?.shards ?? {})])
         if (shard.path) locations.push(shard.path);
       for (const path of paths) {
@@ -736,6 +786,14 @@ export class Installer {
     }
 
     if (options.dryRun) {
+      if (
+        lockfile.shards &&
+        this.deps.config.get('install.shardIndexing') !== false &&
+        (await canRecoverShardIndex(options.manifestRoot))
+      )
+        bag.addInfo('SHARD_INDEX_RECOVERY', 'Would recover the Source/UapkgIndex link from its generated target.', {
+          dryRun: true,
+        });
       return ok(this.emptyReport(plan), bag.all());
     }
 
@@ -836,6 +894,7 @@ export class Installer {
                     installPath: action.path,
                     manifest: options.manifest,
                     force: options.force,
+                    automatic: true,
                     expectedDescriptor: reference.descriptor,
                     upstream: reference.upstream,
                   },
@@ -850,7 +909,8 @@ export class Installer {
               }
               return;
             }
-            if (action.type === 'unchanged') {
+            const recovery = recoveries.get(action.packageName);
+            if (action.type === 'unchanged' && !recovery) {
               if (!action.git) {
                 try {
                   const entry = lockfile.packages[action.packageName];
@@ -877,8 +937,9 @@ export class Installer {
               outcomes.set(action.packageName, 'unchanged');
               return;
             }
-            const result = await this.withManagedEntry(options.manifestRoot, action.packageName, () =>
-              this.executeDownloadAction(
+            const result = await this.withManagedEntry(options.manifestRoot, action.packageName, () => {
+              if (recovery) return this.recoverPlugin(options.manifestRoot, lockfile, action, recovery, runtime);
+              return this.executeDownloadAction(
                 options.manifestRoot,
                 action,
                 net,
@@ -888,8 +949,8 @@ export class Installer {
                 seeds.has(action.packageName) ? 'direct' : 'transitive',
                 options,
                 mounts.get(action.packageName),
-              ),
-            );
+              );
+            });
             if (result.ok) {
               releases.set(action.packageName, result.value);
               if (lockfile.packages[action.packageName].patch && !result.value.patch) {
@@ -897,7 +958,7 @@ export class Installer {
               }
               bag.mergeArray(result.diagnostics);
               verified.add(action.packageName);
-              outcomes.set(action.packageName, 'installed');
+              outcomes.set(action.packageName, recovery ? 'unchanged' : 'installed');
             } else {
               outcomes.set(action.packageName, 'failed');
               failureDiagnostics.push(...result.diagnostics);
@@ -969,6 +1030,7 @@ export class Installer {
           [...results.verifiedReleases, ...linkedPlugins],
           net,
           linkedShards,
+          { enabled: this.deps.config.get('install.shardIndexing') !== false, diagnostics: bag },
           { ignored: ignoredPatchFailures, bag },
         );
         for (const warning of warnings) bag.addWarning('SHARD_MODIFIED', warning, {});
@@ -1146,6 +1208,36 @@ export class Installer {
       stream.publish();
       slots.release(slotId);
       return this.unexpectedFailure(action.packageName, err);
+    }
+  }
+
+  private async recoverPlugin(
+    workspace: string,
+    lock: Lockfile,
+    { packageName, path }: InstallAction,
+    identity: string,
+    runtime: ExecutionRuntime,
+  ): Promise<Result<VerifiedRelease>> {
+    try {
+      return await this.withLockedPluginSnapshot(
+        workspace,
+        lock,
+        packageName,
+        async (root, release) => {
+          await this.checkDescriptor(runtime, packageName, root);
+          await this.releases.recover(workspace, release, root, identity);
+          const bag = new DiagnosticBag();
+          bag.addWarning(
+            'PLUGIN_RECEIPT_RECOVERED',
+            `Recovered the installation receipt for ${packageName} at "${path}". Previously approved postinstall hooks may run again.`,
+            { packageName, path },
+          );
+          return ok(release, bag.all());
+        },
+        path,
+      );
+    } catch (error) {
+      return pluginRecoveryFailure(packageName, resolve(workspace, path), error);
     }
   }
 

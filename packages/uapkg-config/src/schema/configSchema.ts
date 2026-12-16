@@ -133,6 +133,8 @@ export const configSchema = z
          * A configured registry can override this fallback.
          */
         lifecyclePolicy: lifecyclePolicySchema,
+        /** Generate optional source navigation for Unreal shard consumers. */
+        shardIndexing: z.boolean(),
       })
       .strict(),
     term: z
@@ -182,6 +184,7 @@ export const partialConfigSchema = z
     install: z
       .object({
         lifecyclePolicy: lifecyclePolicySchema.optional(),
+        shardIndexing: z.boolean().optional(),
       })
       .strict()
       .optional(),
@@ -265,6 +268,7 @@ export function getDefaultConfig(): ResolvedConfig {
     },
     install: {
       lifecyclePolicy: 'deny',
+      shardIndexing: true,
     },
     term: {
       quiet: false,

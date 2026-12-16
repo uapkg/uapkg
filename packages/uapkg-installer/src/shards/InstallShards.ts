@@ -2,11 +2,18 @@ import { cp, mkdtemp, readFile, realpath, rm, stat, unlink } from 'node:fs/promi
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
-import { activeOverride, checkPluginShards } from '#installer/core/LocalPluginCheckout.ts';
+import { activeOverride, checkPluginShards, entryIdentity } from '#installer/core/LocalPluginCheckout.ts';
 import { containsPath } from '#installer/core/WorkspaceInstallPath.ts';
+import { recoveryError, sameLockedSource } from '#installer/core/ReceiptRecovery.ts';
 import { applyLockedPatch, handlePatchConflict } from '#installer/patch/ApplyPluginPatch.ts';
 import { shardLocations, type ShardLocation } from '#installer/shards/ShardLocation.ts';
-import { ownedShard, publishShard, shardDestination, shardPathKey } from '#installer/shards/ShardStore.ts';
+import {
+  ownedShard,
+  publishShard,
+  recoverShard,
+  shardDestination,
+  shardPathKey,
+} from '#installer/shards/ShardStore.ts';
 import { claimsFromRegistryVersion, compareClaims, normalizePackageClaims } from '@uapkg/package-claims';
 import type { DiagnosticBag, Result } from '@uapkg/diagnostics';
 import { acquireGitSource, gitSnapshotIntegrity, readLocalPackage, validateShardSource } from '@uapkg/package-manifest';
@@ -172,6 +179,7 @@ export async function inspectShardDestinations(
   options: InstallerOptions,
   pluginPaths: string[],
   assertManaged: (path: string) => void,
+  recoveryDiagnostics?: DiagnosticBag,
 ) {
   const { manifestRoot: workspace, manifest } = options;
   const destinations = new Set<string>(pluginPaths.map((path) => resolve(workspace, path).toLowerCase()));
@@ -209,11 +217,52 @@ export async function inspectShardDestinations(
         throw new Error('Duplicate or overlapping shard installation path: ' + entry.path);
       destinations.add(key);
       if (graph === locations) current.add(key);
-      await ownedShard(workspace, location);
+      else await ownedShard(workspace, location);
     }
     if (previous === lock) break;
   }
-  return { ...planBindings(lock, linked), locations, previousLocations };
+  const plan = planBindings(lock, linked);
+  if (manifest?.kind === 'project' && manifest.vendor) {
+    // A moved or removed shard will disappear from the next inventory. Check it before publishing new bindings.
+    for (const prior of previousLocations.values()) {
+      if (prior.entry.local || locations.get(prior.id)?.path === prior.path) continue;
+      const saved = await ownedShard(workspace, prior);
+      if (saved && saved.digest !== (await gitSnapshotIntegrity(await shardDestination(workspace, prior)))) {
+        throw new Error(
+          'Modified vendored shard at ' +
+            prior.path +
+            '. Save changes with uapkg patch update before updating or removing ' +
+            prior.entry.name +
+            '.',
+        );
+      }
+    }
+  }
+  const recoveries = new Map<string, string>();
+  for (const location of locations.values()) {
+    const { id, entry, path } = location;
+    if (entry.local) continue;
+    const prior = previousLocations.get(id);
+    const recoverable =
+      recoveryDiagnostics &&
+      plan.active.has(id) &&
+      !linked.has(id) &&
+      prior?.path === path &&
+      prior.entry.name === entry.name &&
+      sameLockedSource(prior.entry, entry);
+    if (recoverable) {
+      await ownedShard(workspace, location, (identity) => {
+        recoveries.set(id, identity);
+        if (options.dryRun)
+          recoveryDiagnostics.addInfo(
+            'SHARD_RECEIPT_RECOVERY',
+            `Would verify ${entry.name}@${entry.version} at "${path}" and recover its installation receipt.`,
+            { packageName: entry.name, path },
+          );
+      });
+    } else if (entry.path) await ownedShard(workspace, location);
+  }
+  return { ...plan, locations, previousLocations, recoveries };
 }
 
 interface PatchFailures {
@@ -229,10 +278,36 @@ async function materialize(
   network: Network,
   warnings: string[],
   failures?: PatchFailures,
+  recovery?: string,
 ) {
   const { id, entry } = location;
   const workspace = options.manifestRoot;
   const directory = await shardDestination(workspace, location);
+  if (recovery) {
+    try {
+      await withShardUpstream(
+        core,
+        workspace,
+        entry,
+        async (stage) => {
+          if (entry.patch) {
+            const registryId = entry.git ? undefined : value(core.getOrCreateRegistry(entry.registry)).id;
+            await applyLockedPatch(workspace, stage, { packageName: entry.name, registryId }, entry);
+          }
+          await recoverShard(workspace, location, stage, recovery);
+        },
+        network,
+      );
+    } catch (error) {
+      throw recoveryError(directory, error);
+    }
+    failures?.bag.addInfo(
+      'SHARD_RECEIPT_RECOVERED',
+      `Recovered the installation receipt for ${entry.name}@${entry.version} at "${location.path}".`,
+      { packageName: entry.name, path: location.path },
+    );
+    return directory;
+  }
   const saved = await ownedShard(workspace, location);
   if (saved) {
     const reusable = saved.id === id && saved.integrity === entry.integrity && saved.patch === entry.patch?.digest;
@@ -301,11 +376,20 @@ export async function installShards(
   installed: readonly { packageName: string; installedPath: string }[],
   network: Network,
   bindings: Awaited<ReturnType<typeof inspectShardDestinations>>,
+  indexing: { enabled: boolean; diagnostics?: DiagnosticBag },
   failures?: PatchFailures,
 ): Promise<string[]> {
   const warnings: string[] = [];
-  if (options.dryRun || (!lock.shards && !previous?.shards)) return warnings;
+  if (options.dryRun) return warnings;
   const workspace = options.manifestRoot;
+  // A branch switch can remove all shards from both lockfiles while leaving a live project link.
+  if (
+    !lock.shards &&
+    !previous?.shards &&
+    !(await entryIdentity(join(workspace, '.uapkg/bindings/shards/.uapkg-generated'))) &&
+    !(await entryIdentity(join(workspace, '.uapkg/state/shard-index-link.json')))
+  )
+    return warnings;
   const nodes: Record<string, ShardBindingNode> = Object.create(null);
   const consumers: ShardConsumer[] = [];
   if (lock.rootShards) consumers.push({ directory: workspace, shards: lock.rootShards });
@@ -330,7 +414,15 @@ export async function installShards(
       directory = resolve(workspace, checked.local);
     } else {
       // A development link changes bindings only. Keep the installed upstream and suspend patch application.
-      directory ??= await materialize(core, location, options, network, warnings, failures);
+      directory ??= await materialize(
+        core,
+        location,
+        options,
+        network,
+        warnings,
+        failures,
+        bindings.recoveries.get(id),
+      );
     }
     nodes[id] = { name: entry.name, directory, shards: bindings.remap(bindings.edges(id)) };
   }
@@ -338,6 +430,12 @@ export async function installShards(
     workspace,
     consumers.map(({ directory, shards }) => ({ directory, shards: bindings.remap(shards) })),
     nodes,
+    indexing.enabled && (!options.manifest || options.manifest.kind === 'project'),
+    (message) => {
+      if (indexing.diagnostics) indexing.diagnostics.addWarning('SHARD_INDEX_UNAVAILABLE', message, { workspace });
+      else warnings.push(message);
+    },
+    options.manifest?.kind === 'project' && options.manifest.vendor === true,
   );
   for (const location of bindings.previousLocations.values()) {
     const { id, entry } = location;
@@ -350,6 +448,10 @@ export async function installShards(
       saved.integrity !== entry.integrity ||
       saved.digest !== (await gitSnapshotIntegrity(directory))
     ) {
+      if (options.manifest?.kind === 'project' && options.manifest.vendor)
+        throw new Error(
+          'Preserved modified shard at ' + directory + '. Review its changes before refreshing the vendor inventory.',
+        );
       warnings.push('Preserved modified shard ' + entry.name + '@' + entry.version + ' in ' + directory + '.');
       continue;
     }

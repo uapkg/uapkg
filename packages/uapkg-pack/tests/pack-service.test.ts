@@ -20,6 +20,35 @@ function writeBasicPluginFixture(root: string) {
 }
 
 describe('PackService', () => {
+  it('skips the navigation link even when its target is gone, while packing an authored module of the same name', async () => {
+    const root = createTempDir();
+    try {
+      writeBasicPluginFixture(root);
+      const index = path.join(root, 'Source/UapkgIndex');
+      const target = path.join(root, '.uapkg/state/UapkgIndex');
+      fs.mkdirSync(path.dirname(index));
+      fs.mkdirSync(target, { recursive: true });
+      fs.writeFileSync(path.join(target, 'Generated.cpp'), '// generated');
+      const link = process.platform === 'win32' ? target : path.relative(path.dirname(index), target);
+      fs.symlinkSync(link, index, process.platform === 'win32' ? 'junction' : 'dir');
+      const pack = async () => {
+        const result = await new PackService().pack({ cwd: root, dryRun: true });
+        expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+        return result.ok ? result.value.files : [];
+      };
+      const files = await pack();
+      expect(files.some((file) => file.includes('Generated.cpp'))).toBe(false);
+      fs.renameSync(target, target + '.old');
+      expect(await pack()).toEqual(files);
+      fs.unlinkSync(index);
+      fs.mkdirSync(index);
+      fs.writeFileSync(path.join(index, 'Authored.cpp'), '// user code');
+      expect(await pack()).toContain('Source/UapkgIndex/Authored.cpp');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('keeps in-tree local plugins and shards private after switching the manifest to registry versions', async () => {
     const root = createTempDir();
     try {
@@ -79,6 +108,7 @@ describe('PackService', () => {
       write('Plugins/uapkg/.shards/common/include/shard.h', 'do not redistribute');
       write('Plugins/uapkg/UapkgShardRules/Rules.uplugin', '{}');
       write('.uapkg/state/shards.json', '{}');
+      write('.uapkg/preserved/backup/Private.uplugin', 'private backup');
       const result = await new PackService().pack({ cwd: root });
       expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
       if (result.ok)

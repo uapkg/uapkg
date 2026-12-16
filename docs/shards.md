@@ -170,7 +170,9 @@ instance. Patches belong to the project in `patchedDependencies`. Run
 Run `uapkg install` in the host project before generating project files or building.
 The CLI follows the declared dependency graph and creates a disabled rules-only plugin in
 `Plugins/uapkg/UapkgShardRules/`. Its helper reads project-specific bindings and
-compiled source wrappers in `.uapkg/state/shards/`. A consuming plugin requires a host
+compiled source wrappers in `.uapkg/state/shards/` by default.
+[Vendored projects](vendoring.md) commit these files under `.uapkg/bindings/shards/`
+and build directly from a checkout. A consuming plugin requires a host
 with these generated rules available when Unreal compiles its build files.
 
 Run `uapkg list --json` for the locked graph and `uapkg why common` for the paths to each version.
@@ -197,7 +199,7 @@ digits at a time until the names are unique. Build rules still refer to the
 shard by name. A custom `path` sets the entire installation directory, and
 `local:`, `link:` and `workspace:` use their checkouts directly.
 
-Keep generated plugin directories out of source control. A changed copy triggers
+For standard installations, keep generated plugin directories out of source control. A changed copy triggers
 a warning and remains on disk even after an upgrade. Frozen installs reject
 unsaved modifications. Save intentional edits as a patch or copy them into a
 separate checkout and switch to a `local:` declaration. Move the edited copy
@@ -210,8 +212,78 @@ Add Unreal build output directories such as `Intermediate/` to `.uapkgignore`. C
 obtain those dependencies through their own install. Registry support also requires a
 registry that understands shard metadata.
 
+## Navigate shard source
+
+Run `uapkg install` in the Unreal project, then open the `.uproject` in Rider.
+Let Rider finish loading the Unreal model. Place the caret on a shard method in
+a consuming module and press **Ctrl+B** to navigate to its definition. Use
+**Ctrl+Space** for completion. The existing `Uapkg.AddShard` call is enough.
+You do not need an IDE extension or another edit to the module's build rules.
+
+During project-file generation, UnrealBuildTool gives the editor a separate
+view of each consuming module's C++ definitions, include paths and shard sources.
+For example, Inventory and Crafting can both use Counter v2 with different
+preprocessor definitions. Both views open the **same physical source**. Saving
+through either path changes that source for every consumer, including other
+projects that use the same local checkout.
+
+The installer reads the project descriptor and the descriptors of resolved
+plugins with shards. It creates the following entries in the host project.
+
+| Path                     | Purpose                                                                                                           |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| `Source/UapkgIndex`      | One directory link to `.uapkg/state/UapkgIndex`, where the generated indexing modules live.                       |
+| `.uapkg/state/i/<key>/s` | A direct link to the shard source for a module and resolved instance. The generated headers sit beside this link. |
+| `.uapkg/state/shards/`   | The native build bindings. Editor and Game builds compile these independently of the index.                       |
+
+uapkg prefers relative directory symlinks. On Windows, if the process lacks
+symlink privileges, it uses absolute junctions. Nested shards
+use sibling paths, so each additional dependency level adds no path components.
+Multiple routes to one instance in the same module reuse its link. Unchanged
+installs preserve the generated files. A version or source-list change gives the
+affected module a new indexing name so the IDE can discard its previous view.
+
+For a standard install, add these lines to the project's `.gitignore`. For
+[vendoring](vendoring.md), keep the managed sources and rules plugin tracked.
+Leave off the trailing slash on
+the link so Git also ignores a symbolic link. uapkg leaves that file untouched.
+
+```gitignore
+/Plugins/uapkg/
+/.uapkg/state/
+/.uapkg/preserved/
+/Source/UapkgIndex
+```
+
+For CI or a team that wants only native bindings, run these commands at the project root.
+
+```sh
+uapkg config set install.shardIndexing false
+uapkg install
+```
+
+The default is `true`. Re-enable it with `uapkg config set install.shardIndexing true`
+and reinstall. On a vendored checkout, `uapkg vendor verify --index` refreshes
+only local navigation. The rules plugin consults `.uapkg/state/shard-index/views.json`
+during IDE project generation and falls back to native bindings if the map is
+missing or stale. Turning indexing off or removing the last shard cleans up owned index
+entries. The source directories remain under the usual package ownership rules.
+If the project already owns `Source/UapkgIndex`, a link has been replaced, or
+links are unavailable, uapkg warns with `SHARD_INDEX_UNAVAILABLE` and keeps
+native bindings available. Move a conflicting entry aside only after checking
+its contents and run `uapkg install` to retry.
+
+Run `uapkg install` again after adding or removing implementation files or
+changing the modules in an Unreal descriptor. If Rider shows stale source after
+an external edit, use **Reload All from Disk**. If Rider selects the wrong
+conditional branch or stops at a declaration after the first import or a
+configuration change, reopen the solution and let the Unreal model finish
+loading. An implementation tab can show inspections as **OFF** even when
+navigation from a caller works.
+
 ## Verify the Unreal integration
 
-The opt-in Windows test builds and runs both Editor and monolithic Game fixtures
-with unity enabled. Set `UAPKG_UNREAL_ENGINE_ROOT` to a UE 5.7 installation directory
+The opt-in Windows test exports the Rider project model twice, clearing
+`Intermediate/` between exports, and builds and runs both Editor and monolithic
+Game fixtures with unity enabled. Set `UAPKG_UNREAL_ENGINE_ROOT` to a UE 5.7 installation directory
 containing `Engine`, then run `vp test run UnrealShardBindings.test.ts`.

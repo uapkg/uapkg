@@ -25,6 +25,7 @@ export { normalizeUrl } from '#common/normalize/normalizeUrl.ts';
 export { normalizePath, toForwardSlash } from '#common/paths/forwardSlash.ts';
 export {
   installedReceiptPath,
+  projectPreservedDirectory,
   projectStateDirectory,
   projectStateDirectorySync,
   projectTransactionsDirectory,

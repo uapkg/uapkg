@@ -5,13 +5,28 @@ import { changedPluginEntries, packageFiles, type OwnedFiles } from '#installer/
 
 const marker = '.uapkg-generated';
 const signature = (hashes: OwnedFiles) => sha256(stableStringify(hashes)) + '\n';
+const hashes = (files: Record<string, string>) =>
+  Object.fromEntries(Object.entries(files).map(([name, text]) => [name, sha256(text)]));
+
+/** The portable inventory covers the same marker that protects refresh and cleanup. */
+export function generatedTreeFiles(files: Record<string, string>): Record<string, string> {
+  return Object.keys(files).length ? { ...files, [marker]: signature(hashes(files)) } : {};
+}
+
+export async function verifyGeneratedTree(root: string, files: Record<string, string>) {
+  const expected = hashes(generatedTreeFiles(files));
+  await stateDirectoryExists(root, false);
+  const conflicts = await changedPluginEntries(root, expected, 'exact');
+  if (conflicts.length)
+    throw new Error('Missing, modified or unexpected shard binding at ' + join(root, conflicts[0]!.path));
+  return Object.keys(expected);
+}
 
 /** Replace only complete, unchanged uapkg output trees. Never adopt an existing plugin. */
 export async function planGeneratedTree(root: string, files: Record<string, string>) {
   const create = Object.keys(files).length > 0;
   const exists = await stateDirectoryExists(root, false);
-  const hashes = Object.fromEntries(Object.entries(files).map(([name, text]) => [name, sha256(text)]));
-  const expected = signature(hashes);
+  const expected = signature(hashes(files));
   let original: OwnedFiles | undefined;
   if (exists) {
     original = await packageFiles(root);
@@ -23,7 +38,7 @@ export async function planGeneratedTree(root: string, files: Record<string, stri
   } else if (!create) return async () => {};
 
   return async () => {
-    // Both output paths have two workspace-relative parents. Recheck each one at publication.
+    // All generated trees have two workspace-relative parents. Recheck each one at publication.
     await stateDirectoryExists(dirname(dirname(root)), true);
     await stateDirectoryExists(dirname(root), true);
     const stage = await mkdtemp(join(dirname(root), '.uapkg-shards-'));

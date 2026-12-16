@@ -30,6 +30,7 @@ const pluginDependencies = z
 export const PluginManifestSchema = BaseManifestSchema.extend({
   ...PluginOverridesSchema.shape,
   kind: z.literal('plugin'),
+  vendor: z.never({ error: 'Set vendor only in the root project manifest.' }).optional(),
   workspaces: z.never({ error: 'Declare workspaces only in the root project manifest.' }).optional(),
   catalog: z.never({ error: 'Define the default catalog only in the root project manifest.' }).optional(),
   catalogs: z.never({ error: 'Define named catalogs only in the root project manifest.' }).optional(),

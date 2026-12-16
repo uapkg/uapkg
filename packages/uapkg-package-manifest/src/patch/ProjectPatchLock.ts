@@ -6,6 +6,7 @@ import {
   defaultPluginInstallPath,
   LockedPatchSchema,
   PATCHED_LOCKFILE_VERSION,
+  SHARD_MANAGED_PATHS,
   SOURCE_LOCKFILE_VERSION,
   patchSelector,
   splitPatchSelector,
@@ -81,7 +82,7 @@ export function assertProjectPatchLocation(
   lockfile: Lockfile,
   previous?: Lockfile | null,
 ): void {
-  const locations = new Set<string>(['Plugins/uapkg/.shards', 'Plugins/uapkg/UapkgShardRules']);
+  const locations = new Set<string>(SHARD_MANAGED_PATHS);
   for (const [name, entry] of [...Object.entries(previous?.packages ?? {}), ...Object.entries(lockfile.packages)]) {
     locations.add(defaultPluginInstallPath(name));
     if (entry.local) locations.add(entry.local);
@@ -149,6 +150,14 @@ export async function resolveProjectPatchLock(
   if (manifest.kind === 'project') {
     for (const [selector, override] of Object.entries(manifest.overrides ?? {})) {
       if (!override.link) continue;
+      if (manifest.vendor) {
+        bag.addError(
+          'VENDOR_LINK_OVERRIDE',
+          `Vendoring cannot include temporary links. Run "uapkg unlink ${selector}" or use an in-project local: dependency.`,
+          { selector },
+        );
+        return bag.toFailure();
+      }
       const key = splitOverrideSelector(selector);
       if (!key) {
         bag.addError('PROJECT_PATCH_INVALID', 'Invalid override selector: ' + selector, { selector });

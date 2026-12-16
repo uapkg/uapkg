@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { cp, lstat, mkdtemp, readFile, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { cp, link, lstat, mkdtemp, readFile, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { projectStateDirectory, sha256, stateDirectoryExists } from '@uapkg/common';
 import { gitSnapshotIntegrity, validateShardSource } from '@uapkg/package-manifest';
@@ -43,7 +43,11 @@ async function receiptPath(workspace: string, location: ShardLocation, create: b
   return join(receipts, sha256(shardPathKey(location)) + '.json');
 }
 
-export async function ownedShard(workspace: string, location: ShardLocation): Promise<Receipt | undefined> {
+export async function ownedShard(
+  workspace: string,
+  location: ShardLocation,
+  onMissing?: (identity: string) => void,
+): Promise<Receipt | undefined> {
   const { entry } = location;
   const directory = await shardDestination(workspace, location);
   if (!(await stateDirectoryExists(directory, false))) return;
@@ -51,6 +55,12 @@ export async function ownedShard(workspace: string, location: ShardLocation): Pr
   const info = await lstat(receipt).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
   });
+  if (!info && onMissing) {
+    const identity = await entryIdentity(directory);
+    if (!identity) throw new Error('Shard directory disappeared: ' + directory);
+    onMissing(identity);
+    return;
+  }
   if (!info?.isFile()) throw new Error('Unowned shard directory. Move it aside and reinstall: ' + directory);
   const data: Receipt = JSON.parse(await readFile(receipt, 'utf8'));
   if (
@@ -74,7 +84,13 @@ export async function verifyShardOwnership(workspace: string, location: ShardLoc
   return saved.digest;
 }
 
-async function record(workspace: string, location: ShardLocation, digest: string, identity: string) {
+async function record(
+  workspace: string,
+  location: ShardLocation,
+  digest: string,
+  identity: string,
+  recovering = false,
+) {
   const { id, entry } = location;
   const receipt = await receiptPath(workspace, location, true);
   const temp = receipt + '.' + randomUUID();
@@ -88,10 +104,26 @@ async function record(workspace: string, location: ShardLocation, digest: string
   };
   try {
     await writeFile(temp, JSON.stringify(data), { flag: 'wx' });
-    await rename(temp, receipt);
+    if (recovering) await link(temp, receipt);
+    else await rename(temp, receipt);
   } finally {
     await rm(temp, { force: true });
   }
+}
+
+/** No replacement or cleanup is authorized when an existing directory has lost its receipt. */
+export async function recoverShard(workspace: string, location: ShardLocation, staged: string, identity: string) {
+  const directory = await shardDestination(workspace, location);
+  const check = async () => {
+    if (!(await stateDirectoryExists(directory, false)) || (await entryIdentity(directory)) !== identity)
+      throw new Error('Shard directory changed during recovery: ' + directory);
+  };
+  await check();
+  const expected = await gitSnapshotIntegrity(staged);
+  if ((await gitSnapshotIntegrity(directory)) !== expected) throw new Error('Files differ from the locked shard.');
+  await shardDestination(workspace, location);
+  await check();
+  await record(workspace, location, expected, identity, true);
 }
 
 export async function recordShardPatch(workspace: string, location: ShardLocation, staged: string) {

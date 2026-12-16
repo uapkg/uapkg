@@ -13,6 +13,7 @@ import {
   type PluginManifest,
   type ShardManifest,
 } from '@uapkg/package-manifest-schema';
+import { shardPackageExclusions } from '#package-manifest/core/ShardPaths.ts';
 
 export interface GitSource {
   readonly url: string;
@@ -170,7 +171,7 @@ export async function gitSnapshotIntegrity(root: string): Promise<string> {
 /** Check a shard's file layout without ever following links into another tree. */
 export async function validateShardSource(directory: string, options: { local?: boolean } = {}): Promise<void> {
   const skip = options.local
-    ? new Set(['Plugins/uapkg/.shards', 'Plugins/uapkg/UapkgShardRules', '.uapkg/state', 'node_modules'])
+    ? new Set([...shardPackageExclusions(directory), '.uapkg/state', 'node_modules'])
     : undefined;
   await checkShardFiles(directory, await files(directory, options.local, skip));
 }

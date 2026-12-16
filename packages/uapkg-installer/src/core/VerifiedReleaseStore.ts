@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import {
   cp,
   copyFile,
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -30,8 +31,14 @@ import {
   type InstallPath,
 } from '@uapkg/common-schema';
 import { acquireGitSource, gitSnapshotIntegrity } from '@uapkg/package-manifest';
-import { isOwnedFiles, packageFiles, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
-import { workspaceInstallEntry } from '#installer/core/WorkspaceInstallPath.ts';
+import {
+  changedPluginEntries,
+  isOwnedFiles,
+  packageFiles,
+  type OwnedFiles,
+} from '#installer/core/ManagedPluginTree.ts';
+import { workspaceInstallEntry, workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
+import { isNewGeneratedFile } from '#installer/patch/CapturePluginPatch.ts';
 import type { LockDependency } from '@uapkg/package-manifest-schema';
 import { extract } from 'tar';
 import type { VerifiedRelease } from '#installer/contracts/InstallerTypes.ts';
@@ -120,6 +127,38 @@ export async function installedWithPatch(
 }
 
 export class VerifiedReleaseStore {
+  /** A damaged or replaced receipt is not a missing receipt. Keep its original ownership checks. */
+  async missingReceipt(workspace: string, release: VerifiedRelease): Promise<string | undefined> {
+    const path = installedReceiptPath(workspace, release.packageName);
+    await projectStateDirectory(workspace, 'read');
+    if (await stateDirectoryExists(dirname(path), false)) {
+      try {
+        if (!(await lstat(path)).isFile()) throw new Error('Expected a regular installation receipt: ' + path);
+        return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+    return physicalLocation(workspace, release.installedPath);
+  }
+
+  /** Reconstruct the inventory from the verified, patched snapshot only. Never own local build output. */
+  async recover(workspace: string, release: VerifiedRelease, snapshot: string, expected: string) {
+    const path = relativeInstallPath(workspace, release.packageName, release.installedPath);
+    const target = await workspaceInstallPath(workspace, path);
+    if ((await physicalLocation(workspace, target)) !== expected)
+      throw new Error('The installed plugin directory has been replaced.');
+    const files = await packageFiles(snapshot);
+    const conflicts = (await changedPluginEntries(target, files, 'recover')).filter(
+      ({ path, kind }) =>
+        kind === 'other' || path.split('/').includes('.uapkg') || !isNewGeneratedFile(path, Object.hasOwn(files, path)),
+    );
+    if (conflicts.length)
+      throw new Error('Files differ from the locked plugin: ' + conflicts.map(({ path }) => path).join(', '));
+    await workspaceInstallPath(workspace, path);
+    await this.record(workspace, release, files, expected);
+  }
+
   /** Receipts survive the lockfile changing before a failed or deferred removal can finish. */
   async orphaned(workspace: string, lockedNames: readonly string[]): Promise<Map<PackageName, InstalledLocation>> {
     const installed = new Map<PackageName, InstalledLocation>();
@@ -268,7 +307,7 @@ export class VerifiedReleaseStore {
     }
   }
 
-  async ownedFiles(workspace: string, name: string, installPath: string): Promise<OwnedFiles> {
+  async ownedFiles(workspace: string, name: string, installPath: string, locked?: LockDependency): Promise<OwnedFiles> {
     const target = resolve(workspace, installPath);
     let saved;
     try {
@@ -284,6 +323,20 @@ export class VerifiedReleaseStore {
         throw new Error('Existing plugin at ' + target + ' has no installation receipt. Move it before installing.');
       return Object.create(null);
     }
+    if (
+      locked &&
+      (saved.version !== locked.version ||
+        saved.integrity !== locked.integrity ||
+        saved.registry !== locked.registry ||
+        saved.git?.url !== locked.git?.url ||
+        saved.git?.subdirectory !== locked.git?.subdirectory ||
+        saved.git?.commit !== locked.git?.commit ||
+        saved.patch?.digest !== locked.patch?.digest ||
+        !isOwnedFiles(saved.files))
+    )
+      throw new Error(
+        'The installed copy of ' + name + ' differs from uapkg.lock. Run uapkg install before vendoring.',
+      );
     if (
       saved.installedPath !== target &&
       (await lstat(saved.installedPath).then(
@@ -325,15 +378,17 @@ export class VerifiedReleaseStore {
     );
   }
 
-  async record(workspace: string, release: VerifiedRelease, files: OwnedFiles): Promise<void> {
+  async record(workspace: string, release: VerifiedRelease, files: OwnedFiles, recovering?: string): Promise<void> {
     await projectStateDirectory(workspace, 'write');
     const path = installedReceiptPath(workspace, release.packageName);
     const tmp = path + '.' + randomUUID();
     await stateDirectoryExists(dirname(path), true);
     try {
       const physical = await physicalLocation(workspace, release.installedPath);
+      if (recovering && physical !== recovering) throw new Error('The installed plugin directory has been replaced.');
       await writeFile(tmp, JSON.stringify({ ...release, files, physicalLocation: physical }), { mode: 0o600 });
-      await rename(tmp, path);
+      if (recovering) await link(tmp, path);
+      else await rename(tmp, path);
     } finally {
       await rm(tmp, { force: true });
     }

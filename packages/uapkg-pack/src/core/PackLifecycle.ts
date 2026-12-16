@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { discoverEntries, prepareLifecycleEntry, runLifecycleEntry } from '@uapkg/lifecycle';
-import type { WorkspaceContext } from '@uapkg/package-manifest';
+import { shardPackageExclusions, type WorkspaceContext } from '@uapkg/package-manifest';
 import { CheckoutPathSchema, defaultPluginInstallPath } from '@uapkg/package-manifest-schema';
 import type { PackManifest, PackOptions } from '#pack/contracts/PackTypes.ts';
 
@@ -45,8 +45,7 @@ export function excludedPackagePaths(
     '.uapkg/integration-ownership.json',
     '.uapkg/config.json',
     '.uapkg/state',
-    'Plugins/uapkg/.shards',
-    'Plugins/uapkg/UapkgShardRules',
+    ...shardPackageExclusions(root),
   ]);
   if (workspace) {
     const physical = fs.realpathSync(root);

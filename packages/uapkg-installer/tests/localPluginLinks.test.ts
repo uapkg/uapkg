@@ -5,10 +5,10 @@ import { basename, join } from 'node:path';
 import { InstallPathSchema } from '@uapkg/common-schema';
 import { LockfileSchema, ProjectManifestSchema } from '@uapkg/package-manifest-schema';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
-import { LocalPluginLinks, withManagedPluginEntry } from '../src/core/LocalPluginLinks.ts';
+import { LocalPluginLinks, preservedPluginName, withManagedPluginEntry } from '../src/core/LocalPluginLinks.ts';
 import { packageFiles } from '../src/core/ManagedPluginTree.ts';
 import { VerifiedReleaseStore } from '../src/core/VerifiedReleaseStore.ts';
-import { pluginInstallPath } from '../src/core/LocalPluginCheckout.ts';
+import { entryIdentity, pluginInstallPath } from '../src/core/LocalPluginCheckout.ts';
 import { workspaceInstallPath } from '../src/core/WorkspaceInstallPath.ts';
 
 vi.mock(import('node:fs/promises'), async (load) => {
@@ -116,6 +116,63 @@ it('preserves a link after patch staging or manifest commit fails and restores a
   await rename(checkout, checkout + '-moved');
   await restore();
   expect(await readFile(join(checkout + '-moved', 'Mesh.uplugin'), 'utf8')).toBe('{}');
+});
+
+it('recovers an exact development link without rewriting it under a nested custom path', async () => {
+  const moved = { ...target(), installPath: InstallPathSchema.parse('Plugins/Features/Dev/Mesh'), upstream: 'locked' };
+  const path = join(workspace, moved.installPath);
+  const state = join(workspace, '.uapkg/state');
+  await links.link(target(), checkout, save);
+  await links.link(moved, checkout, save);
+  expect(await realpath(path)).toBe(await realpath(checkout));
+  const id = await entryIdentity(path);
+  await rm(state, { recursive: true });
+  const automatic = { ...moved, automatic: true };
+  const preview = await links.link(automatic, checkout, undefined, []);
+  expect(preview.recoverIdentity).toBe(id);
+  expect(await entryIdentity(state)).toBeUndefined();
+  await links.link(automatic, checkout);
+  expect(await entryIdentity(path)).toBe(id);
+  expect(await links.retainedDescriptor(automatic, 'locked')).toBe('Mesh');
+  expect((await links.inspect(automatic, checkout)).linked).toBe(true);
+  await links.detach(moved, () => save());
+  expect(await entryIdentity(path)).toBeUndefined();
+  expect(await readFile(join(checkout, 'Mesh.uplugin'), 'utf8')).toBe('{}');
+});
+
+it.each(['redirect', 'same target'])('refuses automatic recovery of a replacement link (%s)', async (scenario) => {
+  await links.link(target(), checkout, save);
+  await rename(installed, join(temp, 'previous'));
+  if (scenario === 'redirect') await rm(join(workspace, '.uapkg/state'), { recursive: true });
+  await symlink(
+    scenario === 'redirect' ? canonical : checkout,
+    installed,
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
+  const id = await entryIdentity(installed);
+  await expect(links.link({ ...target(), force: true, automatic: true }, checkout)).rejects.toThrow(
+    /does not match|changed/,
+  );
+  expect(await entryIdentity(installed)).toBe(id);
+  expect(await readFile(join(canonical, 'Mesh.uplugin'), 'utf8')).toBe('{}');
+});
+
+it('keeps forced backups independently ignored and readable after deleting generated state', async () => {
+  await rename(installed, join(temp, 'old'));
+  await mkdir(installed);
+  await writeFile(join(installed, 'uapkg.json'), JSON.stringify({ ...plugin, name: 'different' }));
+  await writeFile(join(installed, 'Other.uplugin'), '{}');
+  const result = await links.link({ ...target(), force: true }, checkout, save);
+  const path = result.preservedPaths[0]!;
+  expect(path.startsWith('.uapkg/preserved/')).toBe(true);
+  await rm(join(workspace, '.uapkg/state'), { recursive: true });
+  expect(await readFile(join(workspace, '.uapkg/preserved/.gitignore'), 'utf8')).toBe('*\n');
+  expect(await preservedPluginName(workspace, path)).toBe('different');
+  const legacy = '.uapkg/state/preserved/' + basename(path);
+  await mkdir(join(workspace, legacy), { recursive: true });
+  await writeFile(join(workspace, legacy, 'uapkg.json'), JSON.stringify(plugin));
+  expect(await preservedPluginName(workspace, legacy)).toBe('mesh');
+  expect(await preservedPluginName(workspace, path)).toBe('different');
 });
 
 it('keeps the original link and both checkouts after an invalid switch or failed manifest commit', async () => {
@@ -512,7 +569,7 @@ it('discards unsaved installed edits on a forced link and keeps external edits',
   const result = await links.link({ ...target(), force: true }, checkout, save);
   expect(result.preservedPaths).toEqual([]);
   expect(await realpath(installed)).toBe(await realpath(checkout));
-  await expect(realpath(join(workspace, '.uapkg', 'state', 'preserved'))).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(realpath(join(workspace, '.uapkg', 'preserved'))).rejects.toMatchObject({ code: 'ENOENT' });
   await restore();
   expect(await readFile(join(installed, 'Fix.cpp'), 'utf8')).toBe('saved patch');
   await expect(readFile(join(installed, 'local.cpp'))).rejects.toMatchObject({ code: 'ENOENT' });
@@ -530,7 +587,7 @@ it('restores the dirty installed plugin if committing a forced link fails', asyn
   ).rejects.toThrow('manifest write failed');
   expect(await readFile(join(installed, 'local.cpp'), 'utf8')).toBe('unsaved');
   expect(await releases.ownedFiles(workspace, 'mesh', installPath)).toEqual(originalFiles);
-  await expect(realpath(join(workspace, '.uapkg', 'state', 'preserved'))).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(realpath(join(workspace, '.uapkg', 'preserved'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it('finishes a committed forced discard after restart', async () => {
@@ -551,7 +608,7 @@ it('finishes a committed forced discard after restart', async () => {
   expect(resumed.linked).toBe(true);
   expect(resumed.preservedPaths).toEqual([]);
   await expect(realpath(work)).rejects.toMatchObject({ code: 'ENOENT' });
-  await expect(realpath(join(workspace, '.uapkg', 'state', 'preserved'))).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(realpath(join(workspace, '.uapkg', 'preserved'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it.each([
@@ -597,7 +654,7 @@ it.each([
       expect(await readFile(join(kept, 'local.cpp'), 'utf8')).toBe('replacement edit');
     } else {
       expect(resumed.preservedPaths).toEqual([]);
-      await expect(realpath(join(workspace, '.uapkg', 'state', 'preserved'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(realpath(join(workspace, '.uapkg', 'preserved'))).rejects.toMatchObject({ code: 'ENOENT' });
     }
     await expect(realpath(work)).rejects.toMatchObject({ code: 'ENOENT' });
   },

@@ -1,17 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import {
-  lstat,
-  mkdir,
-  readFile,
-  readdir,
-  readlink,
-  realpath,
-  rename,
-  symlink,
-  unlink,
-  writeFile,
-} from 'node:fs/promises';
-import { dirname, join, relative, resolve } from 'node:path';
+import { lstat, mkdir, readFile, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { projectStateDirectory, sha256, stateDirectoryExists } from '@uapkg/common';
 import {
   InstallPathSchema,
@@ -22,6 +11,7 @@ import {
 } from '@uapkg/common-schema';
 import type { readLocalPackage } from '@uapkg/package-manifest';
 import type { LockDependency } from '@uapkg/package-manifest-schema';
+import { createDirectoryLink, directoryLinkTarget } from '#installer/core/DirectoryLink.ts';
 import { entryIdentity } from '#installer/core/LocalPluginCheckout.ts';
 import type { InstalledLocation } from '#installer/core/VerifiedReleaseStore.ts';
 import { containsPath, workspaceInstallEntry } from '#installer/core/WorkspaceInstallPath.ts';
@@ -32,6 +22,7 @@ export interface LocalPlugin {
   installedPath: string;
   mount: boolean;
   current: boolean;
+  recoverIdentity?: string;
 }
 
 /** A receipt grants ownership of exactly one directory entry, never its target. */
@@ -57,7 +48,7 @@ async function ownedMount(workspace: string, receipt: LocalMount) {
   const id = await entryIdentity(path);
   if (!id) return;
   if (id === receipt.identity && (await lstat(path)).isSymbolicLink()) {
-    const target = resolve(dirname(path), await readlink(path));
+    const target = await directoryLinkTarget(path);
     if (relative(resolve(await realpath(workspace), receipt.local), target) === '') return path;
   }
   throw new Error(
@@ -95,7 +86,8 @@ export async function localMounts(workspace: string) {
 }
 
 /** Read declared roots once. No recursive scan of project or engine plugins. */
-export async function pluginSearchRoots(workspace: string) {
+export async function pluginSearchRoots(workspace: string, portable = false) {
+  if (portable) workspace = await realpath(workspace);
   const roots = [resolve(workspace, 'Plugins')];
   const files = (await readdir(workspace, { withFileTypes: true })).filter(
     (file) => file.isFile() && /\.uproject$/i.test(file.name),
@@ -105,9 +97,14 @@ export async function pluginSearchRoots(workspace: string) {
     const additional: unknown = JSON.parse(text.replace(/^\uFEFF/, '')).AdditionalPluginDirectories;
     if (Array.isArray(additional))
       for (const dir of additional) {
-        if (typeof dir === 'string' && dir.trim()) roots.push(resolve(workspace, dir));
+        if (typeof dir !== 'string' || !dir.trim()) continue;
+        const path = resolve(workspace, dir);
+        if (portable && (isAbsolute(dir) || !containsPath(workspace, path))) continue;
+        roots.push(path);
       }
   }
+  // Use lexical paths for portable checkouts. A directory alias cannot make a plugin discoverable on another machine.
+  if (portable) return roots;
   return Promise.all(
     roots.map((path) =>
       realpath(path).catch((error: NodeJS.ErrnoException) => {
@@ -167,6 +164,25 @@ export async function inspectLocalPlugin(
   if (!mountIfNeeded) return { source, descriptor: name, installedPath: source, mount: false, current: !previous };
   const destination = await workspaceInstallEntry(workspace, path);
   const exists = await entryIdentity(destination);
+  // Only the declared destination of a verified external checkout is eligible. A visible
+  // developer-owned alias has already returned above and never acquires a receipt.
+  if (
+    exists &&
+    !previous &&
+    (await lstat(destination)).isSymbolicLink() &&
+    !relative(await directoryLinkTarget(destination), source) &&
+    !relative(await realpath(destination), source) &&
+    (await entryIdentity(destination)) === exists
+  ) {
+    return {
+      source,
+      descriptor: name,
+      installedPath: destination,
+      mount: true,
+      current: true,
+      recoverIdentity: exists,
+    };
+  }
   if (
     exists &&
     (!previous || relative(destination, resolve(workspace, previous.path)) !== '' || exists !== previous.identity)
@@ -199,7 +215,7 @@ export async function activateLocalPlugin(
   plugin: LocalPlugin,
   previous?: LocalMount,
 ) {
-  if (plugin.current) {
+  if (plugin.current && !plugin.recoverIdentity) {
     if (previous && !(await ownedMount(workspace, previous)))
       throw new Error('Plugin mount disappeared: ' + previous.path);
     return;
@@ -210,10 +226,14 @@ export async function activateLocalPlugin(
   const destination = await workspaceInstallEntry(workspace, path);
   await mkdir(dirname(destination), { recursive: true });
   await workspaceInstallEntry(workspace, path);
-  // symlink() is exclusive, including on Windows where this creates a junction.
-  await symlink(plugin.source, destination, process.platform === 'win32' ? 'junction' : 'dir');
+  if (!plugin.recoverIdentity) await createDirectoryLink(plugin.source, destination);
   const identity = await entryIdentity(destination);
   if (!identity) throw new Error('Plugin mount disappeared: ' + destination);
+  if (
+    plugin.recoverIdentity &&
+    (plugin.recoverIdentity !== identity || relative(await realpath(destination), plugin.source))
+  )
+    throw new Error('The local plugin mount changed during receipt recovery: ' + destination);
   const receipt: LocalMount = { name, local: entry.local!, version: entry.version, path, identity };
   const file = join(directory, receiptName(name));
   const temp = file + '.' + randomUUID();
@@ -222,8 +242,11 @@ export async function activateLocalPlugin(
     await writeFile(temp, JSON.stringify(receipt), { flag: 'wx', mode: 0o600 });
     await rename(temp, file);
   } catch (error) {
-    const created = await ownedMount(workspace, receipt);
-    if (created) await unlink(created);
+    // Recovery owns no newly created entry. A failed receipt write must leave the original link alone.
+    if (!plugin.recoverIdentity) {
+      const created = await ownedMount(workspace, receipt);
+      if (created) await unlink(created);
+    }
     throw error;
   } finally {
     await unlink(temp).catch((error: NodeJS.ErrnoException) => {

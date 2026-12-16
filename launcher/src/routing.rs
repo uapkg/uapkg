@@ -150,6 +150,10 @@ impl Invocation {
             }
         }
         let command = command_index.and_then(|index| args[index].to_str().map(str::to_owned));
+        // Verification and local index generation must also avoid launcher downloads.
+        if command.as_deref() == Some("vendor") {
+            offline = true;
+        }
         // Package resolvers consume the same option. Keep its original spelling
         // and position for them. Older CLIs can still run unrelated commands.
         if let Some(range) = release_age_tokens
@@ -367,6 +371,15 @@ pub fn select(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vendor_verification_never_installs_an_engine() -> Result<()> {
+        let parse = |args: &[&str]| Invocation::parse(args.iter().map(OsString::from).collect());
+        let invocation = parse(&["--json", "vendor", "verify", "--index"])?;
+        assert!(invocation.offline);
+        assert_eq!(invocation.command.as_deref(), Some("vendor"));
+        Ok(())
+    }
 
     #[test]
     fn minimum_release_age_is_shared_only_with_package_resolvers() -> Result<()> {

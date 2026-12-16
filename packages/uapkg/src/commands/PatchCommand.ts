@@ -5,6 +5,7 @@ import { PackageNameSchema } from '@uapkg/common-schema';
 import { DiagnosticBag } from '@uapkg/diagnostics';
 import {
   applyPluginPatch,
+  assertVendorPatchReady,
   capturePluginPatch,
   describeGeneratedFiles,
   observePluginLink,
@@ -31,6 +32,7 @@ import {
   type Lockfile,
 } from '@uapkg/package-manifest-schema';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
+import { refreshPatchVendor } from '#cli/commands/VendorCommand.ts';
 import {
   describePatchUpdate,
   formatPatchBytes,
@@ -117,6 +119,8 @@ export class PatchCommand {
     const lock = lockResult.value;
     if (manifest.kind !== 'project')
       throw new Error('Run this command from the project where the package is installed.');
+    if (manifest.vendor && (this.options.action === 'remove' || this.options.action === 'update'))
+      await assertVendorPatchReady(cwd, manifest, lock);
     if (this.options.action === 'remove') {
       if (lockText.status === 'rejected' && (lockText.reason as NodeJS.ErrnoException).code !== 'ENOENT')
         throw lockText.reason;
@@ -136,6 +140,7 @@ export class PatchCommand {
         requested?.revision,
       );
       if ('blocked' in removal && removal.blocked) return this.reportError(removal.message, removal);
+      if (manifest.vendor && removal.removed) removal.message += await refreshPatchVendor(this.root);
       this.report(removal.message, [], removal);
       return 0;
     }
@@ -350,9 +355,11 @@ export class PatchCommand {
           target.kind === 'plugin' ? name : undefined,
         );
         if (!written.ok) throw new Error(written.diagnostics.map((d) => d.message).join(' '));
+        if (manifest.vendor) message += await refreshPatchVendor(this.root);
       }
       if (
         target.kind === 'shard' &&
+        !manifest.vendor &&
         saving &&
         captured.changes.some(
           ({ path, selected, change }) =>

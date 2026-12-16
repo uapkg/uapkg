@@ -1,19 +1,23 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { installedReceiptPath, resolveActiveUapkgProfileRoot, sha256 } from '@uapkg/common';
 import { PackageNameSchema } from '@uapkg/common-schema';
 import { ok } from '@uapkg/diagnostics';
-import { patchBase, patchHash, serializePluginPatch } from '@uapkg/package-manifest';
+import { gitSnapshotIntegrity, patchBase, patchHash, serializePluginPatch } from '@uapkg/package-manifest';
 import { LockfileSchema, ProjectManifestSchema, type Lockfile } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import { PackageRegistryManifestSchema } from '@uapkg/registry-schema';
 import { c as createTar } from 'tar';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { Installer } from '../src/core/Installer.ts';
+import { vendorSnapshot } from '../src/index.ts';
+import { shardLocations } from '../src/shards/ShardLocation.ts';
+import { verifyShardOwnership } from '../src/shards/ShardStore.ts';
 import { InstallPlanner } from '../src/core/InstallPlanner.ts';
 import type { InstallPackageObservation } from '../src/contracts/InstallerTypes.ts';
 import { PackageExtractor } from '../src/core/PackageExtractor.ts';
@@ -31,6 +35,7 @@ interface FixtureArtifact {
 
 interface RegistryFixtureVersion {
   readonly artifact: FixtureArtifact;
+  readonly kind?: 'plugin' | 'shard';
   readonly recordDependencies?: Record<string, string>;
   readonly recordShards?: Record<string, string>;
   readonly recordPrivate?: boolean;
@@ -94,6 +99,7 @@ async function makeArtifact(
   name: string,
   version: string,
   manifest: Record<string, unknown>,
+  files: Record<string, string> = {},
 ): Promise<FixtureArtifact> {
   const staging = await makeTempDir('uapkg-installer-fixture-');
   // tar interprets a leading @ as an archive.
@@ -102,6 +108,11 @@ async function makeArtifact(
   await mkdir(contentRoot, { recursive: true });
   await writeFile(join(contentRoot, 'uapkg.json'), JSON.stringify(manifest), 'utf8');
   await writeFile(join(contentRoot, 'payload.txt'), `content of ${name}@${version}`, 'utf8');
+  for (const [path, contents] of Object.entries(files)) {
+    const file = join(contentRoot, path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, contents);
+  }
   const archivePath = join(staging, 'package.tgz');
   await createTar({ gzip: true, file: archivePath, cwd: staging, portable: true }, [prefix]);
   const bytes = await readFile(archivePath);
@@ -139,9 +150,11 @@ function buildRegistryCore(
         id: createHash('sha256').update(shortId).digest('hex'),
         getPackageManifest: async (packageName: string) => {
           const versions: Record<string, unknown> = {};
+          let packageKind = kind;
           for (const [key, fixture] of fixtures) {
             const [name, version] = key.split('@@');
             if (name !== packageName) continue;
+            packageKind ??= fixture.kind;
             versions[version] = {
               meta: { publishedAt: 1_700_000_000 },
               ...(fixture.omitGitTree ? {} : { gitTree: 'a'.repeat(40) }),
@@ -165,7 +178,7 @@ function buildRegistryCore(
           // Parse like production so dependency declarations normalize identically.
           const parsed = PackageRegistryManifestSchema.parse({
             name: packageName,
-            ...(kind && { kind }),
+            ...(packageKind && { kind: packageKind }),
             packageSource: { type: 'git', url: 'https://example.com/source' },
             versions,
           });
@@ -239,7 +252,345 @@ function fixtureKey(name: string, version: string): string {
   return `${name}@@${version}`;
 }
 
+/** Seed the isolated profile with pinned snapshots so the real Git loader validates their contents offline. */
+async function gitFixture(name: string, kind: 'plugin' | 'shard', files: Record<string, string>) {
+  const git = { url: 'https://example.test/' + name + '.git', commit: 'b'.repeat(40) };
+  const key = sha256(JSON.stringify([git.url, git.commit, '']));
+  const directory = join(resolveActiveUapkgProfileRoot(), 'cache/git', kind === 'shard' ? 'shards' : '', key);
+  const source = join(directory, 'snapshot');
+  const version = '1.0.0';
+  for (const [file, text] of Object.entries({ ...files, 'uapkg.json': JSON.stringify({ name, version, kind }) })) {
+    await mkdir(dirname(join(source, file)), { recursive: true });
+    await writeFile(join(source, file), text);
+  }
+  const integrity = await gitSnapshotIntegrity(source);
+  await writeFile(join(directory, 'integrity'), integrity);
+  return { version, git, integrity, registry: 'default' };
+}
+
+it(
+  'vendors a patched mixed-source graph, verifies a receipt-free clone offline and refuses edited sources even with force',
+  { timeout: 30_000 },
+  async () => {
+    const root = await makeTempDir('uapkg-vendor-');
+    const clone = await makeTempDir('uapkg-clone-');
+    const version = '1.0.0';
+    const header = 'include/shard.h';
+    const original = '#pragma once\nnamespace UAPKG_SHARD_NAMESPACE {}\n';
+    const mesh = await makeArtifact(
+      'mesh',
+      version,
+      {
+        kind: 'plugin',
+        name: 'mesh',
+        version,
+        shards: { pricing: version },
+      },
+      { 'Mesh.uplugin': '{}' },
+    );
+    const pricing = await makeArtifact(
+      'pricing',
+      version,
+      { kind: 'shard', name: 'pricing', version },
+      { [header]: original },
+    );
+    const fixtures = new Map<string, RegistryFixtureVersion>([
+      [fixtureKey('mesh', version), { artifact: mesh, recordShards: { pricing: version } }],
+      [fixtureKey('pricing', version), { artifact: pricing, kind: 'shard' }],
+    ]);
+    const mechanics = await gitFixture('mechanics', 'plugin', {
+      'Mechanics.uplugin': '{}',
+      'Source/Mechanics.cpp': '// mechanics',
+    });
+    const counter = await gitFixture('counter', 'shard', { [header]: original, 'src/counter.cpp': '// counter' });
+    const manifest = {
+      kind: 'project',
+      name: 'game',
+      version,
+      vendor: true,
+      dependencies: {
+        mesh: { version, path: 'Plugins/CustomMesh' },
+        mechanics: { git: mechanics.git.url, commit: mechanics.git.commit },
+      },
+      shards: { counter: { git: counter.git.url, commit: counter.git.commit } },
+      overrides: { pricing: { version, path: 'Vendor/Pricing' } },
+      patchedDependencies: { 'pricing@1.0.0': 'pricing.patch' },
+    };
+    const entries = buildLockfile({
+      mesh: { version, sha256: mesh.sha256 },
+      pricing: { version, sha256: pricing.sha256 },
+    }).packages;
+    const registryId = sha256('testshortid');
+    const before = Buffer.from(original);
+    const after = Buffer.from(original + '// patched\n');
+    const patch = serializePluginPatch(patchBase('pricing', entries[PackageNameSchema.parse('pricing')], registryId), [
+      {
+        path: header,
+        before: patchHash(before),
+        after: patchHash(after),
+        binary: false,
+        body: textPatch(header, before, after),
+      },
+    ]);
+    const pricingId = 'a'.repeat(64);
+    const counterId = 'b'.repeat(64);
+    const lock = LockfileSchema.parse({
+      lockfileVersion: 4,
+      packages: { mesh: { ...entries[PackageNameSchema.parse('mesh')], shards: { pricing: pricingId } }, mechanics },
+      rootShards: { counter: counterId },
+      shards: {
+        [counterId]: { ...counter, name: 'counter' },
+        [pricingId]: {
+          ...entries[PackageNameSchema.parse('pricing')],
+          name: 'pricing',
+          path: 'Vendor/Pricing',
+          patch: { path: 'pricing.patch', digest: patchHash(patch), binaryDigests: {}, registryId },
+        },
+      },
+    });
+    await writeFile(join(root, 'uapkg.json'), JSON.stringify(manifest));
+    await writeFile(join(root, 'uapkg.lock'), JSON.stringify(lock));
+    await writeFile(join(root, 'pricing.patch'), patch);
+    const installer = new Installer({
+      registryCore: buildRegistryCore(fixtures, 'testshortid'),
+      config: buildConfig(),
+    });
+    const options = { manifest: ProjectManifestSchema.parse(manifest), rootDependencies: ['mesh', 'mechanics'] };
+    const first = await installer.execute(lock, null, { ...options, manifestRoot: root });
+    expect(first, JSON.stringify(first.diagnostics)).toMatchObject({ ok: true, value: { failed: [] } });
+    const snapshot = await vendorSnapshot(root, { mode: 'publish' });
+    expect(snapshot).toMatchObject({ plugins: 2, shards: 2 });
+    const gitSource = shardLocations(lock.shards).get(counterId)!.path + '/src/counter.cpp';
+    const registrySource = 'Vendor/Pricing/' + header;
+    expect(snapshot.files).toEqual(
+      expect.arrayContaining([
+        'pricing.patch',
+        '.uapkg/vendor.json',
+        '.uapkg/bindings/shards/bindings.json',
+        gitSource,
+        registrySource,
+        'Plugins/CustomMesh/Mesh.uplugin',
+        'Plugins/uapkg/mechanics/Source/Mechanics.cpp',
+      ]),
+    );
+    expect(snapshot.files.some((p) => p.startsWith('.uapkg/state/') || p.startsWith('Source/UapkgIndex/'))).toBe(false);
+    for (const file of snapshot.files) {
+      await mkdir(dirname(join(clone, file)), { recursive: true });
+      await copyFile(join(root, file), join(clone, file));
+    }
+    expect(await readFile(join(clone, registrySource))).toEqual(after);
+    const profile = process.env.UAPKG_INTERNAL_CONFIG_CACHE_HOME!;
+    process.env.UAPKG_INTERNAL_CONFIG_CACHE_HOME = await makeTempDir('uapkg-empty-profile-');
+    try {
+      expect(await vendorSnapshot(clone, { mode: 'verify' })).toEqual(snapshot);
+      expect(existsSync(join(clone, '.uapkg/state'))).toBe(false);
+    } finally {
+      process.env.UAPKG_INTERNAL_CONFIG_CACHE_HOME = profile;
+    }
+    const recovered = await installer.execute(lock, lock, { ...options, manifestRoot: clone, frozen: true });
+    expect(recovered, JSON.stringify(recovered.diagnostics)).toMatchObject({ ok: true, value: { failed: [] } });
+    expect(await vendorSnapshot(clone, { mode: 'publish' })).toEqual(snapshot);
+    const inventory = join(clone, '.uapkg/vendor.json');
+    const pristine = await readFile(join(root, '.uapkg/vendor.json'));
+    expect(await readFile(inventory)).toEqual(pristine);
+    const managed = join(clone, 'Plugins/CustomMesh');
+    await rename(managed, managed + '-offline');
+    await expect(vendorSnapshot(clone, { mode: 'patch' })).rejects.toThrow('Missing vendored plugin');
+    await expect(vendorSnapshot(clone, { mode: 'verify' })).rejects.toThrow('Missing vendored plugin');
+    expect(await readFile(inventory)).toEqual(pristine);
+    await rename(managed + '-offline', managed);
+    const lockedMesh = lock.packages[PackageNameSchema.parse('mesh')];
+    const stale = { ...lock, packages: { ...lock.packages, mesh: { ...lockedMesh, version: '3.0.0' } } };
+    await writeFile(join(clone, 'uapkg.lock'), JSON.stringify(stale));
+    await expect(vendorSnapshot(clone, { mode: 'patch' })).rejects.toThrow('differs from uapkg.lock');
+    expect(await readFile(inventory)).toEqual(pristine);
+    await writeFile(join(clone, 'uapkg.lock'), JSON.stringify(lock));
+    for (const file of [
+      'Plugins/CustomMesh/payload.txt',
+      'Plugins/uapkg/mechanics/Source/Mechanics.cpp',
+      registrySource,
+      gitSource,
+    ]) {
+      const path = join(clone, file);
+      await writeFile(path, 'developer changes');
+      await expect(vendorSnapshot(clone, { mode: 'verify' })).rejects.toThrow('Vendored source changed');
+      const forced = await installer.execute(lock, lock, { ...options, manifestRoot: clone, force: true });
+      expect(forced, JSON.stringify(forced.diagnostics)).toMatchObject({ ok: true, value: { failed: [] } });
+      await expect(vendorSnapshot(clone, { mode: 'publish' })).rejects.toThrow('Vendored source changed');
+      expect(await readFile(path, 'utf8')).toBe('developer changes');
+      expect(await readFile(inventory)).toEqual(pristine);
+      await copyFile(join(root, file), path);
+    }
+    await writeFile(join(clone, 'pricing.patch'), patch + '\n');
+    await expect(vendorSnapshot(clone, { mode: 'verify' })).rejects.toThrow(/patch/i);
+    expect(await readFile(inventory)).toEqual(pristine);
+  },
+);
+
 describe('verification-gated partial installation', () => {
+  it('rebuilds a patched registry plugin receipt once without claiming generated files or running the installed copy', async () => {
+    const name = PackageNameSchema.parse('mesh');
+    const version = '1.0.0';
+    const manifestRoot = await makeTempDir('uapkg-recover-');
+    const custom = 'Plugins/Custom';
+    const manifest = ProjectManifestSchema.parse({
+      kind: 'project',
+      name: 'game',
+      version,
+      dependencies: { mesh: { version, path: custom } },
+    });
+    const hook = '.uapkg/lifecycle/postinstall.js';
+    const artifact = await makeArtifact(
+      name,
+      version,
+      { kind: 'plugin', name, version },
+      {
+        [hook]: 'throw new Error("Only lifecycle may execute this hook")',
+        'Mesh.uplugin': '{}',
+      },
+    );
+    const registryId = createHash('sha256').update('testshortid').digest('hex');
+    const entry = buildLockfile({ [name]: { version, sha256: artifact.sha256 } }).packages[name];
+    const before = Buffer.from('content of mesh@1.0.0');
+    const after = Buffer.from('patched payload');
+    const patch = serializePluginPatch(patchBase(name, entry, registryId), [
+      {
+        path: 'payload.txt',
+        before: patchHash(before),
+        after: patchHash(after),
+        binary: false,
+        body: textPatch('payload.txt', before, after),
+      },
+    ]);
+    await writeFile(join(manifestRoot, 'mesh.patch'), patch);
+    const lock = LockfileSchema.parse({
+      lockfileVersion: 3,
+      packages: {
+        [name]: { ...entry, patch: { path: 'mesh.patch', digest: patchHash(patch), binaryDigests: {}, registryId } },
+      },
+    });
+    const installer = new Installer({
+      registryCore: buildRegistryCore(new Map([[fixtureKey(name, version), { artifact }]]), 'testshortid'),
+      config: buildConfig(),
+    });
+    const options = { manifest, manifestRoot };
+    expect(await installer.execute(lock, null, options)).toMatchObject({ ok: true, value: { failed: [] } });
+    const first = await installer.getVerifiedRelease(lock, manifestRoot, name, manifest);
+    const target = join(manifestRoot, custom);
+    const generated = join(target, 'Binaries', 'Win64', 'Mesh.dll');
+    await mkdir(dirname(generated), { recursive: true });
+    await writeFile(generated, 'build');
+    const state = join(manifestRoot, '.uapkg/state');
+    await rm(state, { recursive: true });
+    await rm(first.archivePath);
+    const preview = await installer.execute(lock, lock, { ...options, dryRun: true });
+    expect(preview.diagnostics).toContainEqual(expect.objectContaining({ code: 'PLUGIN_RECEIPT_RECOVERY' }));
+    expect(existsSync(state)).toBe(false);
+    expect(existsSync(first.archivePath)).toBe(false);
+    const result = await installer.execute(lock, lock, { ...options, frozen: true });
+    expect(result).toMatchObject({ ok: true, value: { failed: [], installed: [] } });
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'PLUGIN_RECEIPT_RECOVERED', level: 'warning' }),
+    );
+    const recovered = await installer.getVerifiedRelease(lock, manifestRoot, name, manifest);
+    expect(recovered.activationId).not.toBe(first.activationId);
+    expect(await readFile(join(target, 'payload.txt'))).toEqual(after);
+    expect(await readFile(generated, 'utf8')).toBe('build');
+    const files = JSON.parse(await readFile(installedReceiptPath(manifestRoot, name), 'utf8')).files;
+    expect(Object.keys(files).sort()).toEqual([hook, 'Mesh.uplugin', 'payload.txt', 'uapkg.json']);
+    expect(await installer.withVerifiedSnapshot(recovered, (root) => readFile(join(root, 'payload.txt')))).toEqual(
+      before,
+    );
+    expect(await installer.execute(lock, lock, options)).toMatchObject({
+      ok: true,
+      value: { failed: [], verifiedReleases: [recovered] },
+    });
+  });
+
+  it('keeps modified or unverified plugins unowned, even with force, and blocks their children', async () => {
+    const name = PackageNameSchema.parse('mesh');
+    const version = '1.0.0';
+    const artifact = await makeArtifact(name, version, {
+      kind: 'plugin',
+      name,
+      version,
+      dependencies: { child: version },
+    });
+    const child = await makeArtifact('child', version, { kind: 'plugin', name: 'child', version });
+    const fixtures = new Map([
+      [fixtureKey(name, version), { artifact, recordDependencies: { child: version } }],
+      [fixtureKey('child', version), { artifact: child }],
+    ]);
+    const installer = new Installer({
+      registryCore: buildRegistryCore(fixtures, 'testshortid'),
+      config: buildConfig(),
+    });
+    const lock = buildLockfile({
+      [name]: { version, sha256: artifact.sha256, dependencies: { child: version } },
+      child: { version, sha256: child.sha256 },
+    });
+    const manifestRoot = await makeTempDir('uapkg-recover-edited-');
+    const options = { manifestRoot, rootDependencies: [name] };
+    expect(await installer.execute(lock, null, options)).toMatchObject({ ok: true, value: { failed: [] } });
+    const payload = join(manifestRoot, 'Plugins/uapkg/mesh/payload.txt');
+    await rm(join(manifestRoot, '.uapkg/state'), { recursive: true });
+    await writeFile(payload, 'local edit');
+    const result = await installer.execute(lock, lock, { ...options, force: true });
+    expect(result).toMatchObject({ ok: true, value: { failed: [name], skipped: ['child'], verifiedReleases: [] } });
+    expect(result.diagnostics.map((d) => d.message).join(' ')).toContain('payload.txt');
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'PLUGIN_RECEIPT_RECOVERY_FAILED' }));
+    expect(await readFile(payload, 'utf8')).toBe('local edit');
+    expect(existsSync(installedReceiptPath(manifestRoot, name))).toBe(false);
+    expect(existsSync(installedReceiptPath(manifestRoot, 'child'))).toBe(false);
+    await writeFile(payload, 'content of mesh@1.0.0');
+    expect(await installer.execute(lock, null, { ...options, force: true })).toMatchObject({
+      ok: true,
+      value: { failed: [name] },
+    });
+    expect(existsSync(installedReceiptPath(manifestRoot, name))).toBe(false);
+  });
+
+  it('reacquires the locked archive to recover a registry shard after state loss', async () => {
+    const name = PackageNameSchema.parse('counter');
+    const version = '1.0.0';
+    const id = 'a'.repeat(64);
+    const manifestRoot = await makeTempDir('uapkg-recover-shard-');
+    const artifact = await makeArtifact(
+      name,
+      version,
+      { kind: 'shard', name, version },
+      {
+        'include/shard.h': '#pragma once\nnamespace UAPKG_SHARD_NAMESPACE {}\n',
+      },
+    );
+    const installer = new Installer({
+      registryCore: buildRegistryCore(
+        new Map([[fixtureKey(name, version), { artifact }]]),
+        'testshortid',
+        undefined,
+        'shard',
+      ),
+      config: buildConfig(),
+    });
+    const entry = buildLockfile({ [name]: { version, sha256: artifact.sha256 } }).packages[name];
+    const lock = LockfileSchema.parse({
+      lockfileVersion: 4,
+      packages: {},
+      rootShards: { [name]: id },
+      shards: { [id]: { ...entry, name } },
+    });
+    const location = shardLocations(lock.shards).get(id)!;
+    const options = { manifestRoot };
+    expect(await installer.execute(lock, null, options)).toMatchObject({ ok: true });
+    const digest = await verifyShardOwnership(manifestRoot, location);
+    await rm(join(manifestRoot, '.uapkg/state'), { recursive: true });
+    expect(await installer.execute(lock, lock, { ...options, frozen: true })).toMatchObject({
+      ok: true,
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'SHARD_RECEIPT_RECOVERED' })]),
+    });
+    expect(await verifyShardOwnership(manifestRoot, location)).toBe(digest);
+  });
+
   it.each([undefined, 'plugin', 'shard'] as const)(
     'checks the package kind (%s) before downloading any version',
     async (kind) => {

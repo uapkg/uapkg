@@ -90,6 +90,15 @@ export async function projectStateDirectory(workspace: string, mode: StateMode):
   return state;
 }
 
+/** A forced switch can preserve user files. They must survive deletion of the generated state. */
+export async function projectPreservedDirectory(workspace: string, create: boolean): Promise<string> {
+  const root = join(workspace, '.uapkg');
+  const preserved = join(root, 'preserved');
+  if ((await stateDirectoryExists(root, create)) && (await stateDirectoryExists(preserved, create)) && create)
+    ignoreState(preserved);
+  return preserved;
+}
+
 /** The integration API also supports synchronous workspace transactions. */
 export function projectStateDirectorySync(workspace: string, mode: StateMode): string {
   const uapkg = join(workspace, '.uapkg');

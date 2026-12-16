@@ -31,6 +31,7 @@
   ],
   "commands": [
     ["config"],
+    ["vendor"],
     ["project", "get", "name"],
     ["registry", "add"],
     ["registry", "list"],

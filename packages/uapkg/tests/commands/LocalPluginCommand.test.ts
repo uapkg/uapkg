@@ -368,7 +368,7 @@ it('shows the exact preservation destination on the first blocked preview withou
   ).toBe(1);
   expect(failure).toHaveBeenCalledWith('link', [
     expect.objectContaining({
-      message: expect.stringContaining('Would keep other from "Plugins/uapkg/mesh" at ".uapkg/state/preserved/'),
+      message: expect.stringContaining('Would keep other from "Plugins/uapkg/mesh" at ".uapkg/preserved/'),
       data: expect.objectContaining({
         dryRun: true,
         requiresForce: true,

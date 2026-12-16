@@ -1,13 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join, relative, sep } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { expect, it } from 'vite-plus/test';
 import { ok } from '@uapkg/diagnostics';
 import { PackageRegistryManifestSchema } from '@uapkg/registry-schema';
 import { PackageManifest } from '@uapkg/package-manifest';
 import type { RegistryCore } from '@uapkg/registry-core';
 import { Installer } from '../src/core/Installer.ts';
+import { writeShardBindings } from '../src/shards/ShardBindings.ts';
 import { put, shardProbe } from './fixtures/shardProbe.ts';
 
 const engine = process.env.UAPKG_UNREAL_ENGINE_ROOT;
@@ -81,6 +82,7 @@ public class ${module} : ModuleRules {
         ${Object.keys(shards)
           .map((key) => `Uapkg.AddShard(this, "${key}", ConditionalAddModuleDirectory);`)
           .join('\n        ')}
+        PrivateDefinitions.Add("PROBE_OWNER=${name}");
     }
 }
 `,
@@ -152,6 +154,7 @@ public class ShardProbe : ModuleRules {
         PrivateDependencyModuleNames.AddRange(new [] { "Core", "CoreUObject", "Engine",
             "InventoryCounter", "CraftingCounter", "SerializationCounter" });
         Uapkg.AddShard(this, "counter", ConditionalAddModuleDirectory);
+        PrivateDefinitions.Add("PROBE_OWNER=Game");
     }
 }
 `,
@@ -248,23 +251,156 @@ static FGameCheck GameCheck;
     rootDependencies: Object.keys(dependencies),
   });
   if (!result.ok || result.value.failed.length) throw new Error(JSON.stringify(result.diagnostics));
-  return project;
+  expect(result.diagnostics.map((d) => d.code)).not.toContain('SHARD_INDEX_UNAVAILABLE');
+  // Exercise the portable renderer separately. The fixture's temporary version
+  // overrides are intentionally unsuitable for a full vendor install.
+  consumers.push({ directory: root, shards: { counter: 'v1' } });
+  const vendor = () => writeShardBindings(root, consumers, nodes, true, undefined, true);
+  return { project, vendor };
+}
+
+interface RiderModule {
+  Directory: string;
+  Rules: string;
+  DynamicallyLoadedModules?: string[];
+  PrivateDefinitions: string[];
+  PrivateIncludePaths: string[];
+}
+
+/** Inspect UBT's exported model, independent of Rider's caches and the generator's internal plan. */
+async function riderModules(root: string) {
+  const file = join(root, 'Intermediate/ProjectFiles/.Rider/Win64/Development/Editor/ShardProbe.json');
+  const modules: Record<string, RiderModule> = JSON.parse(
+    (await readFile(file, 'utf8')).replace(/^\uFEFF/, ''),
+  ).Modules;
+  return modules;
+}
+
+async function inspectRiderExport(root: string) {
+  const modules = await riderModules(root);
+  const owners = {
+    ShardProbe: ['counter-v1'],
+    SerializationCounter: ['counter-v1'],
+    CraftingCounter: ['counter-v2'],
+    InventoryCounter: ['counter-v2', '@scope/legacy', 'via-modern'],
+  };
+  const isView = (name: string) => name.startsWith('UapkgIndex_');
+  const views = new Set<string>();
+  const aliases = new Set<string>();
+  const state = join(root, '.uapkg/state');
+  for (const [name, direct] of Object.entries(owners)) {
+    const owner = modules[name];
+    const linked = (owner.DynamicallyLoadedModules ?? []).filter(isView);
+    expect(linked).toHaveLength(1);
+    const [viewName] = linked;
+    const view = modules[viewName];
+    views.add(viewName);
+    expect(view.Directory).toBe(join(root, 'Source/UapkgIndex', viewName));
+    expect(view.Rules).toBe(join(view.Directory, viewName + '.Build.cs'));
+    // The flag is set after AddShard. It must reach only this module's own view.
+    const flags = (entry: RiderModule) =>
+      entry.PrivateDefinitions.filter((d) => /^(PROBE_OWNER=|UAPKG_SHARD_NS_)/.test(d)).sort();
+    expect(flags(view)).toEqual(flags(owner));
+    expect(flags(view)).toContain('PROBE_OWNER=' + (name === 'ShardProbe' ? 'Game' : name.replace(/Counter$/, '')));
+    const includes = owner.PrivateIncludePaths.filter((p) => p.startsWith(state + sep));
+    expect(includes).toHaveLength(direct.length);
+    const targets: string[] = [];
+    for (const include of includes) {
+      expect(view.PrivateIncludePaths).toContain(include);
+      const alias = dirname(include);
+      expect(dirname(alias)).toBe(join(state, 'i'));
+      expect(aliases.has(alias)).toBe(false);
+      aliases.add(alias);
+      const header = await realpath(join(alias, 's/include/shard.h'));
+      targets.push(
+        relative(join(root, 'Vendor'), dirname(dirname(header)))
+          .split(sep)
+          .join('/'),
+      );
+    }
+    expect(targets.sort()).toEqual([...direct].sort());
+
+    const sources: string[] = [];
+    for (const unit of await readdir(view.Directory)) {
+      if (!unit.endsWith('.cpp')) continue;
+      const text = await readFile(join(view.Directory, unit), 'utf8');
+      expect(text).toContain('#define UAPKG_SHARD_NAMESPACE uapkg_shard_' + name + '_');
+      const source = text.match(/#include "([^"]+\/s\/src\/[^"]+\.cpp)"/)?.[1];
+      if (!source) throw new Error('Missing linked shard source in ' + unit);
+      sources.push(
+        relative(join(root, 'Vendor'), await realpath(source))
+          .split(sep)
+          .join('/'),
+      );
+    }
+    // Inventory uses v2 directly and through via-modern, and v1 only through @scope/legacy.
+    const versions = name === 'InventoryCounter' ? ['counter-v1', 'counter-v2'] : direct;
+    expect(sources.sort()).toEqual(versions.flatMap((v) => [v + '/src/Common.cpp', v + '/src/nested/Common.cpp']));
+  }
+  expect(views.size).toBe(Object.keys(owners).length);
+  expect(Object.keys(modules).filter(isView).sort()).toEqual([...views].sort());
+  return { views, aliases };
 }
 
 // Point UAPKG_UNREAL_ENGINE_ROOT at an installed UE 5.7 directory containing Engine.
 it.skipIf(!engine || process.platform !== 'win32')(
-  'isolates root, workspace and local plugin counters in unity Editor and monolithic Game targets',
+  'exports isolated Rider views and runs independent unity Editor and monolithic Game targets',
   async () => {
     const root = await mkdtemp(join(tmpdir(), 'ua-'));
     const binaries = join(engine!, 'Engine/Binaries');
     const options = { cwd: root, windowsHide: true, timeout: 300_000, maxBuffer: 16 * 1024 * 1024 };
     try {
-      const project = await makeProject(root);
+      const { project, vendor } = await makeProject(root);
+      const ubt = join(binaries, 'DotNET/UnrealBuildTool/UnrealBuildTool.dll');
+      const exportModel = () => {
+        execFileSync(
+          'dotnet',
+          [
+            ubt,
+            '-ProjectFiles',
+            '-Rider',
+            '-Game',
+            '-Engine',
+            '-Project=' + project,
+            '-Platforms=Win64',
+            '-TargetTypes=Editor',
+            '-TargetConfigurations=Development',
+            '-ProjectNames=ShardProbe',
+            '-WaitMutex',
+          ],
+          options,
+        );
+      };
+      exportModel();
+      const initial = await inspectRiderExport(root);
+      await rm(join(root, 'Intermediate'), { recursive: true, maxRetries: 3 });
+      exportModel();
+      expect(await inspectRiderExport(root)).toEqual(initial);
       for (const target of ['ShardProbeEditor', 'ShardProbe']) {
+        if (target === 'ShardProbe') {
+          await vendor();
+          exportModel();
+          await inspectRiderExport(root);
+          const map = join(root, '.uapkg/state/shard-index/views.json');
+          const current = JSON.parse(await readFile(map, 'utf8'));
+          for (const stale of [{ graph: 'old' }, { project: root + '-moved' }]) {
+            await put(map, JSON.stringify({ ...current, ...stale }));
+            exportModel();
+            const owner = (await riderModules(root)).ShardProbe;
+            expect((owner.DynamicallyLoadedModules ?? []).some((name) => name.startsWith('UapkgIndex_'))).toBe(false);
+            expect(
+              owner.PrivateIncludePaths.some((path) => path.startsWith(join(root, '.uapkg/bindings/shards'))),
+            ).toBe(true);
+          }
+          // A clean vendor checkout has neither a project link nor local installer state.
+          await unlink(join(root, 'Source/UapkgIndex'));
+          await rename(join(root, '.uapkg/state'), join(root, 'disabled-state'));
+          await rm(join(root, 'Intermediate'), { recursive: true, maxRetries: 3 });
+        }
         const log = execFileSync(
           'dotnet',
           [
-            join(binaries, 'DotNET/UnrealBuildTool/UnrealBuildTool.dll'),
+            ubt,
             target,
             'Win64',
             'Development',
@@ -279,6 +415,7 @@ it.skipIf(!engine || process.platform !== 'win32')(
         ).toString();
         expect(log).toContain('Module.InventoryCounter.cpp');
         expect(log).toMatch(/uapkg_\w+\.cxx/);
+        expect(log).not.toMatch(/Compile .*?(?:UapkgIndex_|u_[0-9a-f]+\.cpp)/);
         if (target === 'ShardProbeEditor') {
           execFileSync(
             join(binaries, 'Win64/UnrealEditor-Cmd.exe'),

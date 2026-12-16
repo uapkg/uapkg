@@ -37,6 +37,17 @@ export function defaultPluginInstallPath(name: string): InstallPath {
   return InstallPathSchema.parse(`Plugins/uapkg/${name}`);
 }
 
+/** Never install packages or store patches in generated trees or their navigation link. */
+export const SHARD_INDEX_PATH = 'Source/UapkgIndex';
+export const SHARD_MANAGED_PATHS = Object.freeze([
+  'Plugins/uapkg/.shards',
+  'Plugins/uapkg/UapkgShardRules',
+  '.uapkg/bindings',
+  '.uapkg/vendor.json',
+  '.uapkg/preserved',
+  SHARD_INDEX_PATH,
+]);
+
 /**
  * A dependency intent entry in `uapkg.json`.
  *

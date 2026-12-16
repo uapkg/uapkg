@@ -64,7 +64,7 @@ export class DiskStateInspector {
     if (Object.values(lockfile.packages).some((entry) => entry.local)) {
       try {
         mounts ??= await localMounts(manifestRoot);
-        roots = await pluginSearchRoots(manifestRoot);
+        roots = await pluginSearchRoots(manifestRoot, manifest?.kind === 'project' && manifest.vendor === true);
         sources = manifest && (await localPlugins(manifestRoot, manifest, workspaces));
       } catch (error) {
         bag.addError('INSTALL_PATH_INVALID', String(error), { workspace: manifestRoot });
@@ -122,6 +122,12 @@ export class DiskStateInspector {
             declaredLocalPath(pkgName, manifest),
             !pkg.member || referenced.has(pkgName),
           );
+          if (previewLink && local.recoverIdentity)
+            bag.addInfo('PLUGIN_MOUNT_RECOVERY', 'Would restore the local plugin mount receipt at ' + relPath + '.', {
+              packageName: pkgName,
+              path: relPath,
+              dryRun: true,
+            });
           if (pkg.manifest.shards)
             await checkPluginShards(
               await realpath(manifestRoot),
@@ -144,11 +150,25 @@ export class DiskStateInspector {
         if (link) {
           if (mount)
             throw new Error(`Remove the previous local dependency ${pkgName} before using a development link.`);
-          const target = { workspace: manifestRoot, name: pkgName, lockfile, installPath: relPath, manifest, force };
+          const target = {
+            workspace: manifestRoot,
+            name: pkgName,
+            lockfile,
+            installPath: relPath,
+            manifest,
+            force,
+            automatic: true,
+          };
           const effects: PluginSwitchEffect[] = [];
           const found = previewLink
             ? await previewLink(target, link, effects)
             : await new LocalPluginLinks().inspect(target, link);
+          if (previewLink && found.recoverIdentity)
+            bag.addInfo('PLUGIN_LINK_RECOVERY', 'Would restore the development link receipt at ' + relPath + '.', {
+              packageName: pkgName,
+              path: relPath,
+              dryRun: true,
+            });
           if (switchRequiresForce(effects)) {
             const impact = describeSwitchEffects(pkgName, effects).join('\n');
             const data = { packageName: pkgName, path: relPath, dryRun: true, requiresForce: true, effects };

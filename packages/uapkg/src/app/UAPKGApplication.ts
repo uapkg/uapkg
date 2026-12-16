@@ -29,6 +29,7 @@ import { RunCommand } from '#cli/commands/RunCommand.ts';
 import { UpdateCommand } from '#cli/commands/UpdateCommand.ts';
 import { WhoamiCommand } from '#cli/commands/WhoamiCommand.ts';
 import { WhyCommand } from '#cli/commands/WhyCommand.ts';
+import { verifyVendorCommand } from '#cli/commands/VendorCommand.ts';
 import { InkPromptService } from '#cli/prompts/InkPromptService.tsx';
 import { ProjectContextDetector } from '#cli/prompts/ProjectContextDetector.ts';
 import { CompositionRoot } from '#cli/app/CompositionRoot.ts';
@@ -36,7 +37,13 @@ import { selectWorkspace, type WorkspaceSelection } from '#cli/app/WorkspaceSele
 import { gameProjectRoot } from '#cli/app/GameProjectRoot.ts';
 
 function workspaceCommandContext(line: UAPKGCommandLine) {
-  if (line.command !== 'link' && line.command !== 'unlink' && line.command !== 'patch' && line.command !== 'install')
+  if (
+    line.command !== 'link' &&
+    line.command !== 'unlink' &&
+    line.command !== 'patch' &&
+    line.command !== 'install' &&
+    line.command !== 'vendor'
+  )
     return;
   const action = line.command === 'patch' ? line.action : undefined;
   const name = 'packageName' in line ? PackageNameSchema.safeParse(line.packageName) : undefined;
@@ -133,7 +140,9 @@ export class UAPKGApplication {
     const root = compose(selection);
 
     const changingWorkspace =
+      (commandLine.command === 'vendor' && commandLine.index) ||
       (gameCommand &&
+        commandLine.command !== 'vendor' &&
         !(commandLine.command === 'patch' && (commandLine.action === 'show' || commandLine.action === 'status'))) ||
       ['add', 'install', 'update', 'remove', 'pack', 'lifecycle-retry', 'permissions'].includes(commandLine.command);
     try {
@@ -149,6 +158,8 @@ export class UAPKGApplication {
           timeoutMessage: 'Timed out waiting for another uapkg command to finish in this workspace.',
         });
         return await lock.withLock('workspace', 'install', async () => {
+          // Indexing must never replay transactions affecting tracked files.
+          if (commandLine.command === 'vendor') return this.dispatch(commandLine, root);
           try {
             await recoverManifestTransactions(root.cwd);
             await recoverPluginTransactions(root.cwd);
@@ -184,6 +195,8 @@ export class UAPKGApplication {
   }
   private async dispatch(commandLine: UAPKGCommandLine, root: CompositionRoot): Promise<number> {
     switch (commandLine.command) {
+      case 'vendor':
+        return verifyVendorCommand(root, commandLine);
       case 'link':
         return new LocalPluginCommand(root, {
           ...commandLine,

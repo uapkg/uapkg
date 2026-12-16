@@ -1,8 +1,12 @@
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vite-plus/test';
-import { writeShardBindings } from '../src/shards/ShardBindings.ts';
+import {
+  renderVendorShardBindings,
+  verifyVendorShardBindings,
+  writeShardBindings,
+} from '../src/shards/ShardBindings.ts';
 import { put, shardProbe } from './fixtures/shardProbe.ts';
 
 const roots: string[] = [];
@@ -115,4 +119,124 @@ it('rejects ambiguous C++ namespaces, incomplete graphs and cycles before genera
   consumers[0].shards['scope-legacy'] = 'conflict';
   await expect(install()).rejects.toThrow('namespace');
   await expect(lstat(helper)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+async function describeProject({ workspace, consumers }: Awaited<ReturnType<typeof fixture>>) {
+  await put(join(workspace, 'Game.uproject'), '{}');
+  for (const { directory } of consumers) await mkdir(directory, { recursive: true });
+  await put(join(consumers[0].directory, 'Inventory.uplugin'), '{"Modules":[{"Name":"Inventory"}]}');
+}
+
+it('renders identical vendor output in different checkouts independent of index settings and consumer order', async () => {
+  const original = await fixture();
+  const { workspace, consumers, nodes } = original;
+  const clone = await fixture();
+  const files = await renderVendorShardBindings(workspace, consumers, nodes);
+  expect(await renderVendorShardBindings(clone.workspace, clone.consumers.reverse(), clone.nodes)).toEqual(files);
+  expect(Object.keys(files).filter((name) => name.endsWith('.uapkg-generated'))).toHaveLength(2);
+  expect(Object.keys(files).some((name) => name.includes('\\'))).toBe(false);
+  for (const content of Object.values(files)) {
+    expect(content).not.toContain(workspace);
+    expect(content).not.toContain(workspace.replaceAll('\\', '/'));
+  }
+  await expect(lstat(join(workspace, '.uapkg'))).rejects.toMatchObject({ code: 'ENOENT' });
+  await describeProject(original);
+  const lookup = join(workspace, '.uapkg/state/shard-index/views.json');
+  for (const indexing of [true, false, true]) {
+    const warnings: string[] = [];
+    await writeShardBindings(workspace, consumers, nodes, indexing, (message) => warnings.push(message), true);
+    expect(warnings).toEqual([]);
+    for (const [path, contents] of Object.entries(files))
+      expect(await readFile(join(workspace, path), 'utf8')).toBe(contents);
+    if (indexing) {
+      const { graph, project, views } = JSON.parse(await readFile(lookup, 'utf8'));
+      expect(project).toBe(workspace);
+      expect(views.Inventory.name).toMatch(/^UapkgIndex_/);
+      const rules = files['Plugins/uapkg/UapkgShardRules/Source/UapkgShardRules.Build.cs'];
+      expect(rules).toContain(graph);
+      expect(rules).not.toContain(views.Inventory.name);
+    } else await expect(lstat(lookup)).rejects.toMatchObject({ code: 'ENOENT' });
+  }
+});
+
+it('verifies a clean checkout without writing any state, then recreates only the local index on request', async () => {
+  const clone = await fixture();
+  const { workspace, consumers, nodes, helper } = clone;
+  await describeProject(clone);
+  const state = join(workspace, '.uapkg/state');
+  const map = join(workspace, '.uapkg/bindings/shards/bindings.json');
+  const rules = join(helper, 'Source/UapkgShardRules.Build.cs');
+  const files = await renderVendorShardBindings(workspace, consumers, nodes);
+  for (const [name, contents] of Object.entries(files)) await put(join(workspace, name), contents);
+  const identity = () => Promise.all([map, rules].map(async (file) => (await lstat(file, { bigint: true })).mtimeNs));
+  const before = await identity();
+  const { index, files: checked } = await verifyVendorShardBindings(workspace, consumers, nodes);
+  expect(checked).toEqual(Object.keys(files).sort());
+  await expect(lstat(state)).rejects.toMatchObject({ code: 'ENOENT' });
+  const warnings: string[] = [];
+  await index(true, (message) => warnings.push(message));
+  expect(warnings).toEqual([]);
+  expect(await realpath(join(workspace, 'Source/UapkgIndex'))).toBe(await realpath(join(state, 'UapkgIndex')));
+  await expect(lstat(join(state, 'shards'))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await identity()).toEqual(before);
+  await index(false);
+  await expect(lstat(join(workspace, 'Source/UapkgIndex'))).rejects.toMatchObject({ code: 'ENOENT' });
+  await put(rules, 'user edit');
+  await expect(verifyVendorShardBindings(workspace, consumers, nodes)).rejects.toThrow('UapkgShardRules.Build.cs');
+  expect(await readFile(rules, 'utf8')).toBe('user edit');
+});
+
+it('switches locations only after both binding trees and helper pass ownership checks', async () => {
+  const { workspace, consumers, nodes, state, helper, install, clean } = await fixture();
+  const vendor = () => writeShardBindings(workspace, consumers, nodes, false, undefined, true);
+  const portable = join(workspace, '.uapkg/bindings/shards');
+  const rules = () => readFile(join(helper, 'Source/UapkgShardRules.Build.cs'), 'utf8');
+  await install();
+  await vendor();
+  await expect(lstat(state)).rejects.toMatchObject({ code: 'ENOENT' });
+  const portableRules = await rules();
+  expect(portableRules).toContain('"bindings", "shards"');
+  await install();
+  await expect(lstat(portable)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await rules()).toContain('"state", "shards"');
+  await vendor();
+  const map = join(portable, 'bindings.json');
+  await put(map, 'user edit');
+  await expect(install()).rejects.toThrow('modified');
+  await expect(clean()).rejects.toThrow('modified');
+  await expect(lstat(state)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await readFile(map, 'utf8')).toBe('user edit');
+  expect(await rules()).toBe(portableRules);
+});
+
+it('disables a modified local index without changing portable files or deleting the edited lookup', async () => {
+  const project = await fixture();
+  await describeProject(project);
+  const { workspace, consumers, nodes } = project;
+  await writeShardBindings(workspace, consumers, nodes, true, undefined, true);
+  const lookup = join(workspace, '.uapkg/state/shard-index/views.json');
+  const source = join(workspace, 'Source/UapkgIndex');
+  expect((await lstat(source)).isSymbolicLink()).toBe(true);
+  await put(lookup, 'user edit');
+  const warnings: string[] = [];
+  const { index, files } = await verifyVendorShardBindings(workspace, consumers, nodes);
+  await index(true, (message) => warnings.push(message));
+  expect(warnings).toEqual([expect.stringContaining('Using native bindings')]);
+  await expect(lstat(source)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await readFile(lookup, 'utf8')).toBe('user edit');
+  expect((await verifyVendorShardBindings(workspace, consumers, nodes)).files).toEqual(files);
+});
+
+it('rejects external sources and redirected portable output without writing into the destination', async () => {
+  const { root, workspace, nodes, consumers } = await fixture();
+  const outside = join(root, 'external');
+  await mkdir(outside);
+  await expect(
+    renderVendorShardBindings(workspace, [{ directory: outside, shards: { counter: 'v2' } }], nodes),
+  ).rejects.toThrow('external');
+  await mkdir(join(workspace, '.uapkg'));
+  await symlink(outside, join(workspace, '.uapkg/bindings'), process.platform === 'win32' ? 'junction' : 'dir');
+  await expect(verifyVendorShardBindings(workspace, consumers, nodes)).rejects.toThrow(/link/i);
+  await expect(writeShardBindings(workspace, consumers, nodes, true, undefined, true)).rejects.toThrow(/link/i);
+  expect(await readdir(outside)).toEqual([]);
 });

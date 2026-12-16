@@ -27,6 +27,7 @@ export {
 } from '#package-manifest/workspaces/Workspace.ts';
 export { DevDependencyPolicy } from '#package-manifest/core/DevDependencyPolicy.ts';
 export { InstallPathResolver, type ResolvedInstallPath } from '#package-manifest/core/InstallPathResolver.ts';
+export { shardPackageExclusions } from '#package-manifest/core/ShardPaths.ts';
 export { type LockfileChange, type LockfileDiff, LockfileDiffer } from '#package-manifest/core/LockfileDiffer.ts';
 export {
   type LockfileSyncIssue,

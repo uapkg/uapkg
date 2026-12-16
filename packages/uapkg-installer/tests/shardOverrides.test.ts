@@ -1,5 +1,17 @@
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sha256 } from '@uapkg/common';
@@ -89,6 +101,58 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
+});
+
+it('indexes the selected shard path, refreshes development links and respects the install opt-out', async () => {
+  await writeFile(path('Game.uproject'), JSON.stringify({ Modules: [{ Name: 'Game' }] }));
+  const graph = lock();
+  const index = path('Source/UapkgIndex');
+  const aliases = path('.uapkg/state/i');
+  async function target() {
+    const keys = (await readdir(aliases)).filter((key) => !key.startsWith('.'));
+    expect(keys).toHaveLength(1);
+    return realpath(join(aliases, keys[0], 's'));
+  }
+  await successful(graph, null, { dryRun: true });
+  expect(existsSync(index)).toBe(false);
+  await successful(graph);
+  expect(await target()).toBe(await realpath(path(destination)));
+  await cp(join(root, 'upstream'), join(root, 'dev'), { recursive: true });
+  await installer.refreshShardBindings(graph, graph, { ...options(), manifest: manifest(destination, '../dev') });
+  expect(await target()).toBe(await realpath(join(root, 'dev')));
+  await installer.refreshShardBindings(graph, graph, options());
+  expect(await target()).toBe(await realpath(path(destination)));
+  const disabled = new Installer({
+    registryCore: {} as RegistryCore,
+    config: {
+      get: (key: string) => (key === 'install.shardIndexing' ? false : undefined),
+    } as unknown as ConstructorParameters<typeof Installer>[0]['config'],
+  });
+  const result = await disabled.execute(graph, graph, { ...options(), frozen: true });
+  expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+  expect(existsSync(index)).toBe(false);
+  expect(existsSync(aliases)).toBe(false);
+  expect(await binding()).toContain('Vendor/Common/include/shard.h');
+  await successful(graph, graph, { frozen: true });
+  expect(await target()).toBe(await realpath(path(destination)));
+  expect(await read('../dev', header)).toBe(original);
+
+  // Switching branches may replace both the manifest and the lockfile before install runs.
+  const empty = LockfileSchema.parse({ lockfileVersion: 1, packages: {} });
+  await successful(empty, empty, { manifest: ProjectManifestSchema.parse(project) });
+  expect(existsSync(index)).toBe(false);
+  expect(existsSync(aliases)).toBe(false);
+  expect(await read('../dev', header)).toBe(original);
+});
+
+it('reports a conflicting navigation path as an optional indexing warning', async () => {
+  await writeFile(path('Game.uproject'), JSON.stringify({ Modules: [{ Name: 'Game' }] }));
+  await mkdir(path('Source/UapkgIndex'), { recursive: true });
+  const result = await execute(lock(), null, { force: true });
+  expect(result.ok).toBe(true);
+  expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'SHARD_INDEX_UNAVAILABLE' }));
+  expect(await readdir(path('Source/UapkgIndex'))).toEqual([]);
+  expect(await binding()).toContain('Vendor/Common/include/shard.h');
 });
 
 it('uses only the selected path, refreshes links in place, and relocates a managed copy safely', async () => {
@@ -283,6 +347,37 @@ it('replaces a pristine custom path during a version change but preserves a dirt
   expect(await read(destination, header)).toBe(modified);
 });
 
+it('refuses a custom destination in the navigation index before downloading a shard', async () => {
+  const folder = 'Source/UapkgIndex/Common';
+  const graph = lock(LockShardSchema.parse({ ...item, path: folder }));
+  const result = await execute(graph, null, { force: true, manifest: manifest(folder) });
+  expect(result.ok).toBe(false);
+  expect(result.diagnostics[0]?.message).toContain('Reserved');
+  expect(snapshot).not.toHaveBeenCalled();
+  expect(existsSync(path('Source'))).toBe(false);
+});
+
+it('allows only the generated index link in a local checkout and refuses to resolve packages through it', async () => {
+  const upstream = path('../upstream');
+  const index = join(upstream, 'Source/UapkgIndex');
+  const target = join(upstream, '.uapkg/state/UapkgIndex');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  await mkdir(join(upstream, 'Source'));
+  await mkdir(target, { recursive: true });
+  await symlink(target, index, linkType);
+  const local = () => readLocalPackage(workspace, '../upstream', 'common', 'shard');
+  await expect(local()).resolves.toMatchObject({ local: '../upstream' });
+  await unlink(index);
+  await symlink(workspace, index, linkType);
+  await expect(local()).rejects.toThrow('unsupported symbolic link');
+  await unlink(index);
+  await mkdir(path('Source'));
+  await symlink(upstream, path('Source/UapkgIndex'), linkType);
+  await expect(readLocalPackage(workspace, 'Source/UapkgIndex', 'common', 'shard')).rejects.toThrow(
+    'Unsafe local source',
+  );
+});
+
 it('rejects unowned destinations, replaced directories, and linked parents before writing', async () => {
   const graph = lock();
   await mkdir(path(destination), { recursive: true });
@@ -342,6 +437,64 @@ it('reports shard patch conflicts and installs pristine bytes only when requeste
     value: { ignoredPatchFailures: ['shard:' + id] },
   });
   expect(await read(destination, header)).toBe(original);
+});
+
+it('recovers a patched Git shard at a custom path and preserves unverified changes even with force', async () => {
+  const graph = lock(await makePatch());
+  const location = shardLocations(graph.shards).get(id)!;
+  await successful(graph);
+  const expected = await verifyShardOwnership(workspace, location);
+  await rm(path('.uapkg/state'), { recursive: true });
+  snapshot.mockClear();
+  const preview = await execute(graph, graph, { dryRun: true });
+  expect(preview.diagnostics).toContainEqual(expect.objectContaining({ code: 'SHARD_RECEIPT_RECOVERY' }));
+  expect(snapshot).not.toHaveBeenCalled();
+  expect(existsSync(path('.uapkg/state'))).toBe(false);
+  await successful(graph, graph, { frozen: true });
+  expect(await verifyShardOwnership(workspace, location)).toBe(expected);
+  expect(await read(destination, header)).toBe(modified);
+  expect(await binding()).toContain('Vendor/Common/include/shard.h');
+  await rm(path('.uapkg/state'), { recursive: true });
+  await writeFile(path(destination, header), original);
+  for (const flags of [{ force: true }, { frozen: true }]) {
+    const result = await execute(graph, graph, flags);
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics[0].message).toContain('Files differ from the locked shard');
+    expect(await read(destination, header)).toBe(original);
+    expect(existsSync(path('.uapkg/state/shard-receipts'))).toBe(false);
+  }
+});
+
+it('recovers a plain Git plugin without a packaged manifest but rejects a replacement with an existing receipt', async () => {
+  const git = join(root, 'plain');
+  await mkdir(git);
+  await writeFile(join(git, 'Plain.uplugin'), '{}');
+  snapshot.mockResolvedValue({ snapshotDir: git });
+  const graph = LockfileSchema.parse({
+    lockfileVersion: 1,
+    packages: {
+      plain: {
+        version: '1.0.0',
+        registry: 'default',
+        integrity: await gitSnapshotIntegrity(git),
+        git: { ...item.git, plain: true, descriptor: 'Plain.uplugin' },
+      },
+    },
+  });
+  const manifest = ProjectManifestSchema.parse(project);
+  await successful(graph, null, { manifest });
+  const first = await installer.getVerifiedRelease(graph, workspace, 'plain', manifest);
+  await rm(path('.uapkg/state'), { recursive: true });
+  await successful(graph, graph, { manifest });
+  const recovered = await installer.getVerifiedRelease(graph, workspace, 'plain', manifest);
+  expect(recovered.activationId).not.toBe(first.activationId);
+  await rename(first.installedPath, path('retired'));
+  await cp(git, first.installedPath, { recursive: true });
+  expect(await execute(graph, graph, { manifest, force: true })).toMatchObject({
+    ok: true,
+    value: { failed: ['plain'] },
+  });
+  expect(await readFile(join(first.installedPath, 'Plain.uplugin'), 'utf8')).toBe('{}');
 });
 
 it('keeps pinned children of a linked shard without downloading or binding unused sources', async () => {

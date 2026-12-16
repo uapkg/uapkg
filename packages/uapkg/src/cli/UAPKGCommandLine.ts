@@ -1,6 +1,7 @@
 import type { Capability } from '@uapkg/package-manifest-schema';
 import type { PatchPolicyOptions } from '#cli/commands/PackageOperation.ts';
 export type UAPKGCommandName =
+  | 'vendor'
   | 'link'
   | 'unlink'
   | 'patch'
@@ -241,6 +242,7 @@ export interface RequestsCommandLine extends BaseCommandLine {
 export type UAPKGCommandLine = ParsedCommand & { readonly force?: boolean; readonly minimumReleaseAge?: string };
 
 type ParsedCommand =
+  | { command: 'vendor'; cwd: string; index: boolean; outputFormat: UAPKGOutputFormat }
   | {
       command: 'link';
       cwd: string;

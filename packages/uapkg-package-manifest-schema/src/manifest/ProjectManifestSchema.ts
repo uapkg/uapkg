@@ -26,6 +26,8 @@ const memberPattern = z.string().refine((value) => {
  */
 export const ProjectManifestSchema = BaseManifestSchema.extend({
   kind: z.literal('project'),
+  /** Include a portable native build and a verified source inventory in the checkout. */
+  vendor: z.boolean().optional(),
   workspaces: z.array(memberPattern).optional(),
   catalog: catalog.optional(),
   catalogs: z

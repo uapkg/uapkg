@@ -16,7 +16,8 @@ function sortDeep(value: unknown): unknown {
     return value.map(sortDeep);
   }
 
-  const sorted: Record<string, unknown> = {};
+  // File ownership maps can contain a literal "__proto__" entry.
+  const sorted: Record<string, unknown> = Object.create(null);
   for (const key of Object.keys(value as Record<string, unknown>).sort()) {
     sorted[key] = sortDeep((value as Record<string, unknown>)[key]);
   }

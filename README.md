@@ -99,8 +99,12 @@ exit code. `uapkg run test --json` fails before the script starts.
 uapkg installs registry and Git dependencies under `Plugins/uapkg/` relative to
 the manifest root. Direct and transitive dependencies share this directory.
 For example, `mesh` installs to `Plugins/uapkg/mesh` and `@studio/tools` installs
-to `Plugins/uapkg/@studio/tools`. Add `/Plugins/uapkg/` to the project's
-`.gitignore` to keep these installations out of Git.
+to `Plugins/uapkg/@studio/tools`. By default, ignore `/Plugins/uapkg/` in Git.
+To let teammates build a clean checkout without installing uapkg, set
+`"vendor": true` in the root project manifest and follow the
+[vendoring guide](docs/vendoring.md). In either mode keep `/.uapkg/state/`,
+`/.uapkg/preserved/` and the [shard navigation](docs/shards.md#navigate-shard-source)
+link `/Source/UapkgIndex` out of Git.
 
 To choose a different location, set `path` in the project's `uapkg.json`.
 This example uses the default for `mesh` and places a Game Feature plugin under
@@ -326,7 +330,7 @@ also discard a copy of the expected plugin. uapkg checks the package name in its
 manifest and the filename of its single top-level `.uplugin` descriptor. For a plain Git
 copy without a manifest, the files must exactly match the recorded installation, including
 any saved patch. uapkg keeps a different plugin or an unrecognized folder under
-`.uapkg/state/preserved/` and prints its location. When the folder has a valid
+`.uapkg/preserved/` and prints its location. When the folder has a valid
 plugin manifest, the message includes its package name. A folder containing `.git` or
 `.uapkg` stays in place and the switch stops.
 
@@ -359,6 +363,11 @@ to keep these files out of Git. Run `uapkg install` to add the rule to existing
 state. If Git already tracks those files, `git rm -r --cached -- .uapkg/state` stages
 their removal from Git and keeps them on disk. Files such as `.uapkg/config.json` and
 `.uapkg/integration.ts` can still be shared.
+
+If state goes missing after a completed installation, keep `uapkg.lock` and run
+`uapkg install`. uapkg can [rebuild verified receipts](docs/vendoring.md#recover-a-completed-installation)
+without overwriting your installed sources. Check for older backups under
+`.uapkg/state/preserved/` before clearing state. Never clear it during an interrupted operation.
 
 Commit `.uapkg/integration-ownership.json` with the Unreal descriptor or source edits
 uapkg manages. This lets another checkout remove those edits while preserving the

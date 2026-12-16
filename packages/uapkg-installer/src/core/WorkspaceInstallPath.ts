@@ -1,17 +1,18 @@
 import { lstat, realpath } from 'node:fs/promises';
 import { join, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { InstallPath } from '@uapkg/common-schema';
+import { SHARD_MANAGED_PATHS } from '@uapkg/package-manifest-schema';
 
 export function containsPath(root: string, target: string): boolean {
   const path = relative(root, target);
   return path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path);
 }
 
-/** Protect the shard cache and build helper, including a plugin trying to own their parent. */
+/** Protect the shard cache, build helper and index, including a package trying to own their parent. */
 export function overlapsShardStorage(root: string, target: string) {
-  return ['.shards', 'UapkgShardRules'].some((folder) => {
-    const reserved = join(root, 'Plugins', 'uapkg', folder).toLowerCase();
-    const candidate = target.toLowerCase();
+  const candidate = target.toLowerCase();
+  return SHARD_MANAGED_PATHS.some((folder) => {
+    const reserved = join(root, folder).toLowerCase();
     return containsPath(reserved, candidate) || containsPath(candidate, reserved);
   });
 }
