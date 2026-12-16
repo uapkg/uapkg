@@ -1,6 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { cp, link, lstat, mkdir, readFile, readdir, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import {
+  cp,
+  link,
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  readlink,
+  realpath,
+  rename,
+  rm,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   formatCliPathArgument,
   projectPreservedDirectory,
@@ -326,6 +339,21 @@ async function keepEntry(target: OperationTarget, journal: Transition, slot: str
   const directory = await projectPreservedDirectory(target.workspace, true);
   const to = join(directory, name);
   if (await entryIdentity(to)) throw new Error(`A preserved entry already exists at "${to}".`);
+  // A direct publication may have stopped before recording its identity. Moving a
+  // relative link verbatim would point the backup at a different checkout.
+  if (slot === 'unconfirmed' && (await lstat(from)).isSymbolicLink()) {
+    const identity = await entryIdentity(from);
+    const raw = await readlink(from);
+    const staged = join(work, 'incoming');
+    if (!isAbsolute(raw) && (await entryIdentity(staged)) === journal.incoming && (await readlink(staged)) === raw) {
+      const source = resolve(await realpath(dirname(from)), raw);
+      await createDirectoryLink(source, to);
+      if (!identity || (await entryIdentity(from)) !== identity || (await readlink(from)) !== raw)
+        throw new Error('The plugin link changed while preserving it. Review ' + from + ' and ' + to);
+      await unlink(from);
+      return;
+    }
+  }
   await rename(from, to);
 }
 

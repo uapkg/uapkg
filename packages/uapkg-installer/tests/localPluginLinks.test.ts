@@ -1,7 +1,20 @@
 import { createHash } from 'node:crypto';
-import { cp, link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import {
+  cp,
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readlink,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { InstallPathSchema } from '@uapkg/common-schema';
 import { LockfileSchema, ProjectManifestSchema } from '@uapkg/package-manifest-schema';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
@@ -352,8 +365,11 @@ it.each(['Plugins/Mesh', 'Plugins/Relocated'])(
     const result = await restarted.link({ ...next, force: path !== original.installPath }, canonical, save);
     expect(result.preservedPaths).toHaveLength(1);
     const kept = join(workspace, result.preservedPaths[0]!);
-    if (path === original.installPath) expect(await realpath(kept)).toBe(await realpath(canonical));
-    else expect(await readFile(kept, 'utf8')).toBe('unmanaged bytes');
+    if (path === original.installPath) {
+      expect(await realpath(kept)).toBe(await realpath(canonical));
+      if (process.platform !== 'win32')
+        expect(await readlink(kept)).toBe(relative(await realpath(dirname(kept)), await realpath(canonical)));
+    } else expect(await readFile(kept, 'utf8')).toBe('unmanaged bytes');
     expect(await realpath(destination)).toBe(await realpath(canonical));
     await expect(realpath(join(state, 'switch'))).rejects.toMatchObject({ code: 'ENOENT' });
   },
