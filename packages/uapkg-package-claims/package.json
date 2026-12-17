@@ -1,6 +1,6 @@
 {
   "name": "@uapkg/package-claims",
-  "version": "1.11.1",
+  "version": "1.11.2",
   "engines": {
     "node": ">=22"
   },
