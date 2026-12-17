@@ -1,5 +1,11 @@
 # uapkg-launcher
 
+## 0.3.16
+
+### Patch Changes
+
+- [`720af9e`](https://github.com/uapkg/uapkg/commit/720af9e1c9f2d70ec295682ece1e31d09b13389e) - Use an installed CLI for `uapkg sync` and skip update checks so projects can regenerate shard bindings offline.
+
 ## 0.3.15
 
 ### Patch Changes
