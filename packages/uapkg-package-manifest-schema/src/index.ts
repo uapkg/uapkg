@@ -71,8 +71,12 @@ export {
   ShardManifestSchema,
   validateShardFiles,
   isShardSourceFile,
-  validateShardCpp,
 } from '#package-manifest-schema/manifest/ShardManifestSchema.ts';
+export {
+  validateShardCpp,
+  reflectionHeader,
+  type ShardReflection,
+} from '#package-manifest-schema/manifest/ShardReflection.ts';
 export {
   type PluginManifest,
   PluginManifestSchema,

@@ -306,6 +306,12 @@ ${indexRules(plan)}
         var graph = LoadGraph(owner);
         graph.CheckSources(owner, id);
         var runtime = graph.Nodes.GetObjectField(id);
+        var reflection = Path.Combine(graph.Project.FullName, runtime.GetStringField("directory"), "src", "reflection.h");
+        var hasReflection = runtime.TryGetStringField("reflectionHash", out var hash);
+        if (hasReflection != File.Exists(reflection) || (hasReflection &&
+            !String.Equals(hash, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(reflection))), StringComparison.OrdinalIgnoreCase)))
+            throw new BuildException($"Stale reflection header for {runtime.GetStringField("name")} in {owner.Name} at {reflection}. Run 'uapkg sync' and rebuild.");
+        if (hasReflection) owner.ExternalDependencies.Add(reflection);
         if (runtime.TryGetObjectField("build", out var build))
         {
             foreach (var rule in ActiveRules(owner.Target, build))

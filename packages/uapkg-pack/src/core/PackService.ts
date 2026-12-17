@@ -168,7 +168,7 @@ export class PackService {
         validateShardFiles(included, manifest);
         for (const file of included) {
           if (isShardSourceFile(file))
-            validateShardCpp(file, fs.readFileSync(path.join(roots.pluginRoot, file), 'utf8'));
+            validateShardCpp(file, fs.readFileSync(path.join(roots.pluginRoot, file), 'utf8'), manifest);
         }
       } catch (error) {
         bag.addError('PACK_SHARD_INVALID', String(error), { pluginRoot: roots.pluginRoot });

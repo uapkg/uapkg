@@ -189,7 +189,7 @@ async function checkShardFiles(
 ) {
   const sources = validateShardFiles(paths, settings);
   for (const file of paths) {
-    if (isShardSourceFile(file)) validateShardCpp(file, await readFile(join(directory, file), 'utf8'));
+    if (isShardSourceFile(file)) validateShardCpp(file, await readFile(join(directory, file), 'utf8'), settings);
   }
   return sources;
 }

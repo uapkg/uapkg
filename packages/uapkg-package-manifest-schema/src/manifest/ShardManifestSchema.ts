@@ -69,19 +69,3 @@ export function validateShardFiles(
 export function isShardSourceFile(file: string): boolean {
   return /^(?:include|src)\/.*\.(?:cpp|h|hpp|hxx|hh|inl|ipp|inc)$/i.test(file);
 }
-
-/** Catch common Unreal Header Tool declarations before a host tries to compile a shard. */
-export function validateShardCpp(file: string, contents: string): void {
-  const code = contents.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' ');
-  if (/\bIMPLEMENT_(?:PRIMARY_GAME_MODULE|GAME_MODULE|MODULE)\s*\(/.test(code)) {
-    throw new Error(`Unreal module registration is not supported in shard sources: ${file}`);
-  }
-  if (
-    /#\s*include\s*[<"][^>"]*\.generated\.h[>"]/.test(code) ||
-    /\b(?:UCLASS|USTRUCT|UENUM|UINTERFACE|UFUNCTION|UPROPERTY|UDELEGATE|GENERATED_BODY|GENERATED_UCLASS_BODY)\s*\(/.test(
-      code,
-    )
-  ) {
-    throw new Error(`Unreal reflection is not supported in shard sources: ${file}`);
-  }
-}

@@ -27,6 +27,67 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
+it('isolates reflected types per runtime without changing consumer rules or public bindings', async () => {
+  const { workspace, nodes, consumers, install, state } = await fixture();
+  const text = [
+    '#pragma once',
+    '#include "CoreMinimal.h"',
+    '#include "reflection.generated.h"',
+    '// FCounter and UStore',
+    'USTRUCT() struct FCounter { GENERATED_BODY() };',
+    'UCLASS() class UStore : public UObject { GENERATED_BODY() public: UPROPERTY() FCounter Value; };',
+    'UENUM() enum class EMode : uint8 { On UMETA(DisplayName="FCounter") };',
+    'UINTERFACE() class UProbe : public UInterface {}; class IProbe {};',
+    'UDELEGATE() DECLARE_DYNAMIC_DELEGATE(FChanged);',
+    'VMODULE(Verse=(Name="Example")) namespace Example {}',
+  ].join('\n');
+  for (const id of ['v1', 'v2']) {
+    const node = nodes[id]!;
+    node.shardType = 'runtime';
+    node.build = { privateDependencyModuleNames: ['Core'] };
+    await put(join(node.directory, 'src/reflection.h'), text);
+  }
+  await install();
+  const files = await renderVendorShardBindings(workspace, consumers, nodes);
+  const headers = Object.entries(files).filter(
+    ([path]) => path.endsWith('.h') && path.includes('/Private/UapkgReflection_'),
+  );
+  expect(headers).toHaveLength(2);
+  for (const [path, body] of headers) {
+    const id = /UapkgRt_(\w+)\//.exec(path)![1];
+    expect(body).toContain('#include "UapkgReflection_' + id + '.generated.h"');
+    expect(body).toContain('namespace uapkg_runtime_' + id);
+    for (const type of ['FCounter', 'UStore', 'EMode', 'IProbe', 'UProbe', 'FChanged'])
+      expect(body).toContain('using ' + type + ' = ::' + type[0] + 'Uapkg' + id + '_' + type.slice(1) + ';');
+    expect(body).toContain('UPROPERTY() FUapkg' + id + '_Counter Value;');
+    expect(body).toContain('UMETA(DisplayName="FCounter")');
+    expect(body).toContain('VMODULE(Verse=(Name="Uapkg' + id + '_Example")) namespace Uapkg' + id + '_Example');
+    expect(body).toContain('// FCounter and UStore');
+    const unit = Object.entries(files).find(([p]) => p.includes('/UapkgRt_' + id + '/') && p.endsWith('.cxx'));
+    expect(unit![1]).toContain('#include "UapkgReflection_' + id + '.h"');
+    const rules = Object.entries(files).find(([p]) => p.endsWith('UapkgRt_' + id + '.Build.cs'))![1];
+    expect(rules).toContain('"CoreUObject"');
+    expect(rules).not.toContain('bAllowUETypesInNamespaces');
+  }
+  expect(nodes.v1!.build).toEqual({ privateDependencyModuleNames: ['Core'] });
+  expect(await readFile(join(nodes.v1!.directory, 'src/reflection.h'), 'utf8')).toBe(text);
+  expect(
+    Object.entries(files)
+      .filter(([p]) => p.endsWith('/runtime.h'))
+      .every(([, txt]) => !txt.includes('FCounter')),
+  ).toBe(true);
+  const bindings = () => readFile(join(state, 'bindings.json'), 'utf8');
+  const initial = await bindings();
+  expect(initial).toContain('reflectionHash');
+  await put(join(nodes.v1!.directory, 'src/reflection.h'), text + '\n// edited');
+  await install();
+  expect(await bindings()).not.toEqual(initial);
+  await rm(join(nodes.v1!.directory, 'src/reflection.h'));
+  await install();
+  const updated = await renderVendorShardBindings(workspace, consumers, nodes);
+  expect(Object.keys(updated).filter((p) => p.includes('/Private/UapkgReflection_'))).toHaveLength(1);
+});
+
 it('generates module-private sources, scopes nested aliases, and shares a diamond node', async () => {
   const { workspace, state, helper, install, clean, nodes, consumers, root } = await fixture();
   const external = join(root, 'external');

@@ -10,8 +10,10 @@ A shard is a C++ source package. Every shard declares `"kind": "shard"` and one
 
 Both types use `include/shard.h` and optional supporting headers. Put translation units
 under `src/`, including subdirectories. An embedded shard can be header-only.
-A runtime shard needs at least one `.cpp` file. Use a plugin for reflected types,
-assets, custom module rules, descriptors or automatic lifecycle hooks.
+A runtime shard needs at least one `.cpp` file and can declare
+[private reflected types](#declare-private-reflected-types). Use a plugin for
+public reflected APIs, assets, custom module rules, descriptors or automatic lifecycle hooks.
+If a shard stores engine objects, see [UObject references and garbage collection](#uobject-references-and-garbage-collection).
 
 ## Author a shard
 
@@ -230,6 +232,133 @@ The helper binds each parent to its own children.
 - A second Unreal module gets a separate counter even when it uses the same v2 files.
 - Static state lasts for the lifetime of its compiled instance. Multiple worlds or tests in the same process and module can share it.
 
+## UObject references and garbage collection
+
+Unreal manages the lifetime of `UObject` instances in both shard types.
+Never `delete` a `UObject`. Release your references and let Unreal collect
+unreachable objects. Ordinary C++ members such as `FString` and `TArray` clean
+up their own storage when their owner is destroyed.
+
+**Should the object stay alive just because the shard remembers it?** A raw
+`UObject*` or a `TObjectPtr` field in a plain C++ class does not keep the object
+alive on its own. This also applies to elements of a `TArray` in that class.
+Embedding the class in a reflected component does not make its fields visible
+to the garbage collector.
+
+| Use case                                       | How to hold the reference                                                                       |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Use an object during a synchronous call        | Borrow a `UObject*` while the caller guarantees its lifetime.                                   |
+| Cache an object owned elsewhere                | Store a `TWeakObjectPtr<T>` and check `Get()` before use.                                       |
+| A game or plugin object owns the item          | Mark the reachable owner's `TObjectPtr<T>` with `UPROPERTY()` and pass the object to the shard. |
+| A plain C++ owner must keep an object alive    | Use `TStrongObjectPtr<T>` and release it with `Reset()` or by destroying the pointer.           |
+| A plain C++ owner must keep a collection alive | Use `FGCObject` to report the references to Unreal.                                             |
+
+The examples below use `CoreUObject`. Declare it in
+[`build.privateDependencyModuleNames`](#request-unreal-modules-for-embedded-code)
+for embedded code or a runtime implementation. If the runtime exposes these
+types in its public header, use [`build.publicDependencyModuleNames`](#declare-engine-modules-and-runtime-dependencies).
+
+### Cache an item without extending its lifetime
+
+For example, an inventory UI can remember the last selected item while the
+game owns it. On the game thread, resolve the weak pointer once per use.
+If the item has been destroyed or collected, `Get()` returns `nullptr`.
+
+```cpp
+#include "Containers/UnrealString.h"
+#include "UObject/Object.h"
+#include "UObject/WeakObjectPtrTemplates.h"
+
+namespace UAPKG_EMBEDDED {
+    struct FSelection {
+        TWeakObjectPtr<UObject> Item;
+
+        FString GetItemName() const {
+            if (UObject* Current = Item.Get()) {
+                return Current->GetName();
+            }
+            return {};
+        }
+    };
+}
+```
+
+### Keep one object alive for a specific operation
+
+Suppose a preview must retain its item even after the player removes it from
+the inventory. Give the preview a strong reference and release it when the
+preview closes. Destroying the preview also releases its reference.
+
+```cpp
+#include "UObject/Object.h"
+#include "UObject/StrongObjectPtr.h"
+
+namespace UAPKG_RUNTIME {
+    struct FPreview {
+        TStrongObjectPtr<UObject> Item;
+
+        void Open(UObject* Selected) { Item.Reset(Selected); }
+        void Close() { Item.Reset(); }
+    };
+}
+```
+
+Each copy of a strong pointer keeps its own reference. A callback that captures
+one by value can keep the item alive after `Close()`. Use a weak pointer for
+callbacks that should do nothing once the item is gone. Avoid keeping a strong
+reference back to a `UObject` that owns the preview. That cycle can keep both
+alive indefinitely.
+
+### Keep a collection alive
+
+If the shard itself owns the inventory, Unreal needs to know which items it
+should retain. This example belongs in a runtime shard's implementation.
+The same pattern works in embedded code.
+
+```cpp
+#include "UObject/GCObject.h"
+#include "UObject/UObjectGlobals.h"
+
+namespace UAPKG_RUNTIME {
+    struct FInventory final : FGCObject {
+        TArray<TObjectPtr<UObject>> Items;
+
+        void AddReferencedObjects(FReferenceCollector& Collector) override {
+            Collector.AddReferencedObjects(Items);
+        }
+
+        FString GetReferencerName() const override {
+            return TEXT("FInventory");
+        }
+    };
+}
+```
+
+Removing an item releases the inventory's reference. Unreal can collect it
+once no other strong references keep it reachable. Give each `FGCObject` a
+stable address. If you keep several inventories in a resizable array, use
+`TArray<TUniquePtr<FInventory>>` so resizing cannot move the registered objects.
+
+### Clean up per-world state in Play In Editor
+
+Several Play In Editor (PIE) worlds can share one runtime. Static state in
+an embedded shard can also outlive a world when its owning module stays loaded.
+A static `TStrongObjectPtr<UWorld>` can keep an old world alive after play stops.
+A single weak world pointer still lets one PIE client overwrite another's state.
+
+- Prefer one state object per world. A [`UWorldSubsystem`](https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/Engine/UWorldSubsystem?application_version=5.7)
+  in the game or plugin can own that state and pass it to the shard.
+- If the runtime needs a shared registry, key entries by `TObjectKey<UWorld>`.
+  Have the host remove the departing world's entry during teardown, for example
+  in the subsystem's `Deinitialize()`. Release strong references, unregister
+  callbacks and discard pending work for that world. Leave other worlds intact.
+- Test with two PIE clients in one process. Give each a different selection,
+  stop play and start again. Each client should see only its own selection
+  during play and start the next session with an empty cache.
+
+See Epic's [object pointer guide](https://dev.epicgames.com/documentation/en-us/unreal-engine/object-pointers-in-unreal-engine?application_version=5.7)
+for pointer costs, reference cycles and thread safety.
+
 ## Read package names and versions
 
 uapkg reads the manifest from the source being built. A temporary `link:`
@@ -422,7 +551,8 @@ namespace UAPKG_RUNTIME {
   private to Reporting. The project does not need to repeat these declarations.
 - Omitting `build` uses public `Core` and private
   `CoreUObject` and `Engine`. Providing `build` replaces those lists. `Core`
-  is added publicly unless you explicitly list it. Use each module name once.
+  is added publicly unless you explicitly list it. Private reflection adds
+  `CoreUObject` privately unless the runtime already links it. Use each module name once.
 
 ### Select dependencies for an Unreal target
 
@@ -500,6 +630,83 @@ per target. Mutually exclusive rules can give a flag different values.
 `publicDefinitions` is rejected because two runtime versions can reach the
 same consumer. Put project-wide flags in the owning Unreal module instead.
 
+### Declare private reflected types
+
+For a runtime shard, put declarations in **`src/reflection.h`** at file scope.
+Keep `reflection.generated.h` as the last include. Write the include even
+though the file itself is generated by Unreal. Do not ship generated headers.
+
+```cpp
+// src/reflection.h
+#pragma once
+#include "CoreMinimal.h"
+#include "reflection.generated.h"
+
+USTRUCT()
+struct FCounter
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    int32 Value = 0;
+};
+
+UCLASS(Transient)
+class UCounterStore : public UObject
+{
+    GENERATED_BODY()
+
+public:
+    UPROPERTY()
+    FCounter Counter;
+
+    UFUNCTION()
+    int32 Next() { return ++Counter.Value; }
+};
+```
+
+The generated runtime includes the private types before each implementation
+file. Use their original names inside `UAPKG_RUNTIME`. Export a function such as
+`UAPKG_EXPORT int32 FirstValue();` from `include/shard.h`.
+
+```cpp
+// src/Counter.cpp
+namespace UAPKG_RUNTIME
+{
+    int32 FirstValue()
+    {
+        return NewObject<UCounterStore>()->Next();
+    }
+}
+```
+
+Run `uapkg sync` after adding, editing or removing `src/reflection.h`.
+uapkg generates a private header with a unique filename and concrete type
+names per resolved runtime. It supplies C++ aliases in the runtime namespace
+and leaves Unreal's `bAllowUETypesInNamespaces` setting unchanged.
+
+- Use literal, unconditional declarations at file scope. Start each UHT
+  declaration on its own line. Include required Unreal headers directly.
+  Use `UENUM()` with `enum class`, and declare both the U and I classes of
+  a `UINTERFACE`. For a standalone dynamic delegate, add `UDELEGATE()`.
+- Inside this header, uapkg rewrites matching identifier tokens, including
+  references between declarations. Avoid unrelated uses of those names,
+  declarations hidden in macros and shard-relative includes. Keep method bodies
+  that need the concrete type name, such as constructors, in the header.
+- Keep these types out of `include/shard.h`, asset references, saved object
+  paths and other modules' reflected declarations. Their names can change
+  when the resolved runtime changes. Do not include `src/reflection.h` directly.
+  Embedded shards may use existing engine types but cannot declare reflected types.
+- `VMODULE` requires an engine with Verse interop support. The UE 5.7.3 installed
+  build used for testing lacks `VerseInteropMacros.h`. Ordinary Unreal reflection
+  has no such dependency.
+
+When updating the recognized declarations, check UE 5.7.3 under `Engine/Source`.
+UnrealBuildTool discovers headers using `ReflectionMarkupRegex` in
+`Programs/UnrealBuildTool/System/SourceFileMetadataCache.cs`. Member and body
+macros are in `Runtime/CoreUObject/Public/UObject/ObjectMacros.h`. Dynamic
+delegates and additional keywords come from `Programs/Shared/EpicGames.UHT/Parsers/`.
+
 ### Build and maintain runtime shards
 
 Run `uapkg install` from the host project after changing a dependency, the
@@ -527,13 +734,13 @@ its Editor module entry. If you see a stale entry, clean and rebuild the Editor
 target. uapkg leaves Unreal's `Binaries/` and `Intermediate/` directories alone.
 
 - All callers of one resolved runtime share its storage in a process, including
-  multiple PIE worlds. Reset per-test or per-world data explicitly. Synchronize
-  concurrent mutations. Separate processes have separate storage.
+  multiple PIE worlds. Reset per-test data and [clean up per-world state](#clean-up-per-world-state-in-play-in-editor)
+  explicitly. Synchronize concurrent mutations. Separate processes have separate storage.
 - Different runtime versions or separate local checkouts get distinct namespaces
   and storage, even when two checkouts have identical package names and versions.
   Embedded shard state remains isolated by module and resolved instance.
 - Use relative includes and export cross-module functions with `UAPKG_EXPORT`.
-  The same reflection restrictions apply. Avoid static initialization with side effects.
+  Keep reflected declarations private. Avoid static initialization with side effects.
 - The build map stores direct dependencies. Multiple paths to the same runtime
   produce one generated module. Each active runtime adds Editor compilation,
   linking and debug symbol costs. A monolithic Game links them into its executable.
@@ -654,6 +861,7 @@ registry that understands shard metadata.
 | Change                                                                                         | Next step                    |
 | ---------------------------------------------------------------------------------------------- | ---------------------------- |
 | Edit an existing implementation or supporting header                                           | Build normally               |
+| Add, edit or remove a runtime shard's `src/reflection.h`                                       | Run `uapkg sync` and rebuild |
 | Add, rename, move or remove a `.cpp` under `src/`                                              | Run `uapkg sync` and rebuild |
 | Change dependencies, entry headers, aliases or module settings, or lose the installation state | Run `uapkg install`          |
 

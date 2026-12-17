@@ -47,6 +47,16 @@ it('tracks files independently of the lock identity and pins the type and build 
   );
   expect((await read()).integrity).not.toBe(embedded.integrity);
 });
+it('accepts private reflected declarations on disk for runtime shards only', async () => {
+  await put(
+    'src/reflection.h',
+    '#include "reflection.generated.h"\nUCLASS() class UThing : public UObject { GENERATED_BODY() };',
+  );
+  await expect(read()).resolves.toMatchObject({ manifest: { shardType: 'runtime' } });
+  await expect(inspectShardSource(shard, { shardType: 'runtime' })).resolves.toEqual(['src/State.cpp']);
+  await expect(inspectShardSource(shard, { shardType: 'embedded' })).rejects.toThrow('reflection');
+});
+
 it('rejects runtime packages without translation units', async () => {
   await rm(join(shard, 'src/State.cpp'));
   await expect(read()).rejects.toThrow('at least one .cpp');

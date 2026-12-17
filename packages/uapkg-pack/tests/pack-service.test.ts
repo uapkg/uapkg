@@ -148,6 +148,12 @@ describe('PackService', () => {
       }
       write('include/shard.h', '// UCLASS() is not supported');
       expect((await dry()).ok).toBe(true);
+      write('src/reflection.h', '#include "reflection.generated.h"\nUSTRUCT() struct FValue { GENERATED_BODY() };');
+      expect(await dry()).toMatchObject({ ok: false, diagnostics: [{ code: 'PACK_SHARD_INVALID' }] });
+      write('uapkg.json', JSON.stringify({ ...manifest, shardType: 'runtime' }));
+      const reflected = await dry();
+      expect(reflected.ok).toBe(true);
+      if (reflected.ok) expect(reflected.value.files).toContain('src/reflection.h');
       write('.uapkgignore', 'include/shard.h\n');
       expect(await dry()).toMatchObject({ ok: false, diagnostics: [{ code: 'PACK_SHARD_INVALID' }] });
     } finally {

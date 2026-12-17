@@ -1,7 +1,13 @@
-import { lstat, readdir } from 'node:fs/promises';
+import { lstat, readdir, readFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { projectStateDirectory, sha256, stableStringify, stateDirectoryExists, toForwardSlash } from '@uapkg/common';
-import { validateShardFiles, SHARD_RUNTIME_PATH, type ShardManifest } from '@uapkg/package-manifest-schema';
+import {
+  reflectionHeader,
+  validateShardCpp,
+  validateShardFiles,
+  SHARD_RUNTIME_PATH,
+  type ShardManifest,
+} from '@uapkg/package-manifest-schema';
 import { containsPath } from '#installer/core/WorkspaceInstallPath.ts';
 import { generatedTreeFiles, planGeneratedTree, verifyGeneratedTree } from '#installer/shards/GeneratedShardFiles.ts';
 import {
@@ -67,7 +73,12 @@ async function wrappers(root: string, id: string, node: ShardBindingNode, files:
       '#pragma once\n' + runtimeInclude(runtimeKey(id, node), relative(prefix, header), node, true);
   const headers = shardHeaders(id, node, relative(prefix, header), nativeNamespace, (key) => key);
   for (const [file, content] of Object.entries(headers)) files[id + '/' + file] = content;
-  if (node.shardType === 'runtime') return paths;
+  if (node.shardType === 'runtime') {
+    if (!filesInShard.includes(reflectionHeader)) return { paths };
+    const content = await readFile(join(node.directory, reflectionHeader));
+    const reflection = validateShardCpp(reflectionHeader, content.toString('utf8'), node);
+    return { paths, reflection, reflectionHash: sha256(content) };
+  }
   for (const path of paths) {
     const source = join(node.directory, path);
     const file = token(path);
@@ -79,7 +90,7 @@ async function wrappers(root: string, id: string, node: ShardBindingNode, files:
       path,
     );
   }
-  return paths;
+  return { paths };
 }
 
 const portableRoot = '.uapkg/bindings/shards';
@@ -126,9 +137,9 @@ async function renderBindings(workspace: string, consumers: readonly ShardConsum
     const details: Record<string, unknown> = {};
     for (const [id, key] of keys) {
       const node = nodes[id];
-      const paths = await wrappers(root, key, node, files);
+      const { paths, reflection, reflectionHash } = await wrappers(root, key, node, files);
       if (node.shardType === 'runtime') {
-        Object.assign(runtime, runtimeSources(workspace, root, key, node, paths));
+        Object.assign(runtime, runtimeSources(workspace, root, key, node, paths, reflection));
         runtimes++;
       }
       sourcePaths.set(id, node.shardType === 'runtime' ? [] : paths);
@@ -137,6 +148,7 @@ async function renderBindings(workspace: string, consumers: readonly ShardConsum
         name: node.name,
         directory: toForwardSlash(relative(workspace, node.directory)) || '.',
         sources: paths,
+        ...(reflectionHash && { reflectionHash }),
       };
     }
     files['bindings.json'] = stableStringify({ consumers: entries, nodes: details }, 2) + '\n';

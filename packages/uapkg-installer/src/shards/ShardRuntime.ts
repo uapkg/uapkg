@@ -1,7 +1,7 @@
 import { lstat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { stateDirectoryExists } from '@uapkg/common';
-import { SHARD_RUNTIME_PATH } from '@uapkg/package-manifest-schema';
+import { SHARD_RUNTIME_PATH, type ShardReflection } from '@uapkg/package-manifest-schema';
 import { planGeneratedTree } from '#installer/shards/GeneratedShardFiles.ts';
 import type { ShardBindingNode } from '#installer/shards/ShardBindings.ts';
 import {
@@ -22,7 +22,7 @@ function engineModules(node: ShardBindingNode) {
       ? (node.build.publicDependencyModuleNames ?? [])
       : []),
   ];
-  const internal = node.build ? (node.build.privateDependencyModuleNames ?? []) : ['CoreUObject', 'Engine'];
+  const internal = node.build ? [...(node.build.privateDependencyModuleNames ?? [])] : ['CoreUObject', 'Engine'];
   if (![...exposed, ...internal].some((name) => name.toLowerCase() === 'core')) exposed.unshift('Core');
   return { exposed, internal };
 }
@@ -84,6 +84,30 @@ export async function planRuntime(workspace: string, sources: Record<string, str
   return planGeneratedTree(join(workspace, SHARD_RUNTIME_PATH), sources);
 }
 
+// UHT sees literal identifiers at global scope. Only the runtime's own C++ wrappers
+// see the author's short names. This leaves bAllowUETypesInNamespaces untouched.
+function privateHeader(id: string, header: string, reflection: ShardReflection) {
+  const { source, names, references, verseNames, generatedInclude } = reflection;
+  const replacements = new Map<string, string>();
+  const aliases: string[] = [];
+  for (const [name, kind] of names) {
+    // Preserve Unreal's F/U/I/A/E prefix, including both halves of interfaces.
+    const unique = kind === 'namespace' ? 'Uapkg' + id + '_' + name : name[0] + 'Uapkg' + id + '_' + name.slice(1);
+    replacements.set(name, unique);
+    aliases.push((kind === 'namespace' ? 'namespace ' : 'using ') + name + ' = ::' + unique + ';');
+  }
+  let body = '';
+  let cursor = 0;
+  for (const current of [...references, ...verseNames, generatedInclude].sort((a, b) => a.offset - b.offset)) {
+    body += source.slice(cursor, current.offset);
+    if (current === generatedInclude) body += '#include "' + header + '.generated.h"';
+    else if (current.text.startsWith('"')) body += '"Uapkg' + id + '_' + current.text.slice(1);
+    else body += replacements.get(current.text)!;
+    cursor = current.offset + current.text.length;
+  }
+  return body + source.slice(cursor) + '\nnamespace ' + runtimeNamespace(id) + ' {\n' + aliases.join('\n') + '\n}\n';
+}
+
 /** Runtime dependencies belong to the implementation. Never include a grandchild's DLL API in a consumer header. */
 export function runtimeSources(
   workspace: string,
@@ -91,11 +115,14 @@ export function runtimeSources(
   bindingKey: string,
   node: ShardBindingNode,
   paths: readonly string[],
+  reflection?: ShardReflection,
 ) {
   const id = runtimeKey(bindingKey, node);
   const name = runtimeName(id);
   const root = join(workspace, SHARD_RUNTIME_PATH, name, 'Private');
   const { exposed, internal } = engineModules(node);
+  if (reflection && ![...exposed, ...internal].some((module) => module.toLowerCase() === 'coreuobject'))
+    internal.push('CoreUObject');
   // Only implementations receive dependency aliases. Each binding uses this
   // generated module's own namespace for embedded code, including diamonds.
   let prelude = '#include "CoreMinimal.h"\n' + include(relative(root, join(bindings, bindingKey, 'runtime.h')));
@@ -110,6 +137,11 @@ export function runtimeSources(
       origin(node, 'runtime ' + name) +
       `#include "Modules/ModuleManager.h"\n\nIMPLEMENT_MODULE(FDefaultModuleImpl, ${name})\n`,
   };
+  if (reflection) {
+    const header = 'UapkgReflection_' + id;
+    files[name + '/Private/' + header + '.h'] = privateHeader(id, header, reflection);
+    prelude += include(header + '.h');
+  }
   for (const path of paths) {
     const unit = `${name}/Private/uapkg_runtime_${id}_${token(path)}.cxx`;
     files[unit] =
