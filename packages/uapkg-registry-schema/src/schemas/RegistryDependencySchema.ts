@@ -5,6 +5,7 @@ import {
   GitUrlSchema,
   InstallPathSchema,
   RegistryNameSchema,
+  ShardAliasSchema,
   VersionRangeSchema,
 } from '@uapkg/common-schema';
 import { z } from 'zod';
@@ -41,8 +42,15 @@ export const RegistryDependencyDeclarationSchema = z.union([
   RegistryDependencyLongSchema,
 ]);
 
+const registryShardDeclaration = z.union([
+  RegistryDependencyShortSchema,
+  RegistryGitDependencySchema.safeExtend({ alias: ShardAliasSchema.optional() }),
+  RegistryDependencyLongSchema.safeExtend({ alias: ShardAliasSchema.optional() }),
+]);
+
 export interface RegistryDependency {
   readonly version: z.infer<typeof VersionRangeSchema>;
+  readonly alias?: string;
   readonly registry?: z.infer<typeof RegistryNameSchema>;
   readonly git?: z.infer<typeof GitUrlSchema>;
   readonly branch?: string;
@@ -50,7 +58,8 @@ export interface RegistryDependency {
   readonly subdirectory?: z.infer<typeof InstallPathSchema>;
 }
 
-export type RegistryDependencyDeclaration = z.infer<typeof RegistryDependencyDeclarationSchema>;
+export type RegistryDependencyDeclaration = z.infer<typeof registryShardDeclaration>;
+export const RegistryShardDependencySchema = registryShardDeclaration.transform(normalizeRegistryDependencyDeclaration);
 
 export const RegistryDependencySchema = RegistryDependencyDeclarationSchema.transform((input) =>
   normalizeRegistryDependencyDeclaration(input),
@@ -63,10 +72,12 @@ export function normalizeRegistryDependencyDeclaration(
     return { version: input };
   }
 
+  const alias = input.alias !== undefined ? { alias: input.alias } : {};
   if ('git' in input && input.git !== undefined)
     return {
       version: VersionRangeSchema.parse('*'),
       git: input.git,
+      ...alias,
       ...(input.branch !== undefined ? { branch: input.branch } : {}),
       ...(input.commit !== undefined ? { commit: input.commit } : {}),
       ...(input.subdirectory !== undefined ? { subdirectory: input.subdirectory } : {}),
@@ -75,22 +86,26 @@ export function normalizeRegistryDependencyDeclaration(
   const registryInput = input as RegistryDependency;
   return {
     version: registryInput.version,
+    ...alias,
     registry: registryInput.registry,
   };
 }
 
 export function toRegistryDependencyDeclaration(input: RegistryDependency): RegistryDependencyDeclaration {
+  const alias = input.alias !== undefined ? { alias: input.alias } : {};
   if (input.git !== undefined)
     return {
       git: input.git,
+      ...alias,
       ...(input.branch !== undefined ? { branch: input.branch } : {}),
       ...(input.commit !== undefined ? { commit: input.commit } : {}),
       ...(input.subdirectory !== undefined ? { subdirectory: input.subdirectory } : {}),
     };
-  if (!input.registry) return input.version;
+  if (!input.registry && !input.alias) return input.version;
   return {
     version: input.version,
-    registry: input.registry,
+    ...alias,
+    ...(input.registry !== undefined ? { registry: input.registry } : {}),
   };
 }
 

@@ -28,6 +28,7 @@ export {
 export { DevDependencyPolicy } from '#package-manifest/core/DevDependencyPolicy.ts';
 export { InstallPathResolver, type ResolvedInstallPath } from '#package-manifest/core/InstallPathResolver.ts';
 export { shardPackageExclusions } from '#package-manifest/core/ShardPaths.ts';
+export { checkShardNamespaces, shardAliases, shardNamespace } from '#package-manifest/core/ShardNamespaces.ts';
 export { type LockfileChange, type LockfileDiff, LockfileDiffer } from '#package-manifest/core/LockfileDiffer.ts';
 export {
   type LockfileSyncIssue,
@@ -55,6 +56,7 @@ export { readLocalPackage, localPlugins } from '#package-manifest/resolver/Local
 export { Resolver } from '#package-manifest/resolver/Resolver.ts';
 export {
   acquireGitSource,
+  inspectShardSource,
   validateShardSource,
   gitSnapshotIntegrity,
   type GitSourceSnapshot,

@@ -44,6 +44,7 @@ export type { RegistryName } from '#common-schema/primitives/RegistryName.ts';
 export { DEFAULT_REGISTRY_ALIAS, RegistryNameSchema } from '#common-schema/primitives/RegistryName.ts';
 export type { RegistryURL } from '#common-schema/primitives/RegistryURL.ts';
 export { RegistryURLSchema } from '#common-schema/primitives/RegistryURL.ts';
+export { isCppKeyword, isValidShardAlias, ShardAliasSchema } from '#common-schema/primitives/ShardAlias.ts';
 export type { UnixTimestamp } from '#common-schema/primitives/UnixTimestamp.ts';
 export { UnixTimestampSchema } from '#common-schema/primitives/UnixTimestamp.ts';
 export type { VersionRange } from '#common-schema/primitives/VersionRange.ts';

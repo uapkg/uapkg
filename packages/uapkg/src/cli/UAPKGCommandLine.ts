@@ -1,6 +1,7 @@
 import type { Capability } from '@uapkg/package-manifest-schema';
 import type { PatchPolicyOptions } from '#cli/commands/PackageOperation.ts';
 export type UAPKGCommandName =
+  | 'sync'
   | 'vendor'
   | 'link'
   | 'unlink'
@@ -152,11 +153,13 @@ export interface OutdatedCommandLine extends WorkspaceOptions, BaseCommandLine {
 export interface WhyCommandLine extends WorkspaceOptions, BaseCommandLine {
   command: 'why';
   target: string;
+  runtime?: boolean;
   outputFormat: UAPKGOutputFormat;
 }
 
 export interface ListCommandLine extends WorkspaceOptions, BaseCommandLine {
   command: 'list';
+  shards?: boolean;
   depth: number;
   outputFormat: UAPKGOutputFormat;
 }
@@ -242,6 +245,7 @@ export interface RequestsCommandLine extends BaseCommandLine {
 export type UAPKGCommandLine = ParsedCommand & { readonly force?: boolean; readonly minimumReleaseAge?: string };
 
 type ParsedCommand =
+  | { command: 'sync'; cwd: string; outputFormat: UAPKGOutputFormat }
   | { command: 'vendor'; cwd: string; index: boolean; outputFormat: UAPKGOutputFormat }
   | {
       command: 'link';
@@ -339,10 +343,12 @@ export interface OutdatedFactoryOptions extends WorkspaceOptions, CommonCommandL
 }
 
 export interface WhyFactoryOptions extends WorkspaceOptions, CommonCommandLineOptions {
+  runtime?: boolean;
   outputFormat?: UAPKGOutputFormat;
 }
 
 export interface ListFactoryOptions extends WorkspaceOptions, CommonCommandLineOptions {
+  shards?: boolean;
   depth?: number;
   outputFormat?: UAPKGOutputFormat;
 }
@@ -510,6 +516,7 @@ export class UAPKGCommandLineFactory {
   createWhy(target: string, options: WhyFactoryOptions = {}): WhyCommandLine {
     return {
       command: 'why',
+      ...(options.runtime && { runtime: true }),
       ...selectedWorkspaces(options),
       cwd: this.resolveCwd(options.cwd),
       target,
@@ -520,9 +527,10 @@ export class UAPKGCommandLineFactory {
   createList(options: ListFactoryOptions = {}): ListCommandLine {
     return {
       command: 'list',
+      ...(options.shards && { shards: true }),
       ...selectedWorkspaces(options),
       cwd: this.resolveCwd(options.cwd),
-      depth: options.depth ?? 0,
+      depth: options.depth ?? (options.shards ? Infinity : 0),
       outputFormat: options.outputFormat ?? 'text',
     };
   }

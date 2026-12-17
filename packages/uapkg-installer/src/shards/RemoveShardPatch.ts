@@ -1,14 +1,9 @@
 import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  assertPatchBase,
-  gitSnapshotIntegrity,
-  patchBase,
-  readProjectPatch,
-  validateShardSource,
-} from '@uapkg/package-manifest';
+import { assertPatchBase, gitSnapshotIntegrity, patchBase, readProjectPatch } from '@uapkg/package-manifest';
 import type { ShardLocation } from '#installer/shards/ShardLocation.ts';
+import { readManagedShard } from '#installer/shards/ManagedShard.ts';
 import type { RegistryCore } from '@uapkg/registry-core';
 import type { Installer } from '#installer/core/Installer.ts';
 import { changePluginTree, packageFiles, PluginTreeConflict } from '#installer/core/ManagedPluginTree.ts';
@@ -51,7 +46,7 @@ export async function removeShardPatch(
       if ((await gitSnapshotIntegrity(before)) !== tracked)
         throw new Error('The installed shard patch does not match its receipt. Run "uapkg install" first.');
       if (options.remainingPatch) await applyPluginPatch(upstream, options.remainingPatch.text, base);
-      await validateShardSource(upstream);
+      await readManagedShard(upstream, entry);
       const trackedDigest = await gitSnapshotIntegrity(upstream);
       await cp(destination, working, { recursive: true });
       if ((await gitSnapshotIntegrity(working)) !== expected) throw new Error('Shard changed during patch removal.');

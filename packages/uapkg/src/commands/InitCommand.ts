@@ -55,9 +55,8 @@ export class InitCommand implements Command {
 
     const nameResult = PackageNameSchema.safeParse(rawName.trim());
     if (!nameResult.success) {
-      process.stderr.write(
-        `[uapkg] Invalid package name "${rawName}": use lowercase letters, digits, and hyphens, optionally scoped as @owner/package (214 characters maximum)\n`,
-      );
+      const guidance = nameResult.error.issues.map((issue) => issue.message).join('. ');
+      process.stderr.write(`[uapkg] Invalid package name "${rawName}". ${guidance}.\n`);
       return 1;
     }
     const versionResult = PackageVersionSchema.safeParse(DEFAULT_INITIAL_VERSION);

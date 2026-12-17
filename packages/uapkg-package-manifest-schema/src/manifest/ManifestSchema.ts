@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   normalizeDependencyDeclaration,
   PublishedDependencyDeclarationSchema,
+  PublishedShardDependencySchema,
 } from '#package-manifest-schema/manifest/DependencySchema.ts';
 import { PluginManifestSchema } from '#package-manifest-schema/manifest/PluginManifestSchema.ts';
 import { ProjectManifestSchema } from '#package-manifest-schema/manifest/ProjectManifestSchema.ts';
@@ -18,12 +19,7 @@ export type Manifest = z.infer<typeof ManifestSchema>;
 
 const publishedSource = PublishedDependencyDeclarationSchema.transform(normalizeDependencyDeclaration);
 const publishedDependencies = z.record(PackageNameSchema, publishedSource).optional();
-const publishedShards = z
-  .record(
-    PackageNameSchema,
-    publishedSource.refine((source) => !source.path, 'Shards have no install path override.'),
-  )
-  .optional();
+const publishedShards = z.record(PackageNameSchema, PublishedShardDependencySchema).optional();
 
 /** A remote plugin cannot enlist a checkout on the consumer's machine. */
 export const PublishedPluginManifestSchema = PluginManifestSchema.extend({
@@ -32,7 +28,9 @@ export const PublishedPluginManifestSchema = PluginManifestSchema.extend({
   peerDependencies: publishedDependencies,
   shards: publishedShards,
 });
-export const PublishedShardManifestSchema = ShardManifestSchema.extend({ shards: publishedShards });
+export const PublishedShardManifestSchema = ShardManifestSchema.extend({
+  shards: publishedShards,
+});
 
 /** Before package kinds were introduced, all archives were plugins. */
 export const PublishedManifestSchema = z.preprocess(

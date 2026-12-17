@@ -55,7 +55,7 @@ export function createInvalidOrgNameDiagnostic(input: string, org: string): Inva
     level: 'error',
     code: 'INVALID_ORG_NAME',
     message: `Invalid organization name "${org}" in specifier "${input}".`,
-    hint: 'Organization names must be lowercase alphanumeric with hyphens or underscores.',
+    hint: 'Use lowercase letters and digits with single hyphens only between them, such as @my-org/my-package.',
     data: { input, org },
   };
 }

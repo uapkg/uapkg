@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, rename, rm, rmdir, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { sha256, stableStringify, stateDirectoryExists } from '@uapkg/common';
 import { changedPluginEntries, packageFiles, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
@@ -26,7 +26,8 @@ export async function verifyGeneratedTree(root: string, files: Record<string, st
 export async function planGeneratedTree(root: string, files: Record<string, string>) {
   const create = Object.keys(files).length > 0;
   const exists = await stateDirectoryExists(root, false);
-  const expected = signature(hashes(files));
+  const next = hashes(files);
+  const expected = signature(next);
   let original: OwnedFiles | undefined;
   if (exists) {
     original = await packageFiles(root);
@@ -38,7 +39,7 @@ export async function planGeneratedTree(root: string, files: Record<string, stri
   } else if (!create) return async () => {};
 
   return async () => {
-    // All generated trees have two workspace-relative parents. Recheck each one at publication.
+    // Recheck both parents, including the workspace itself for a generated Source module.
     await stateDirectoryExists(dirname(dirname(root)), true);
     await stateDirectoryExists(dirname(root), true);
     const stage = await mkdtemp(join(dirname(root), '.uapkg-shards-'));
@@ -50,6 +51,12 @@ export async function planGeneratedTree(root: string, files: Record<string, stri
           const path = join(fresh, name);
           await mkdir(dirname(path), { recursive: true });
           await writeFile(path, content, { flag: 'wx' });
+          // Publishing one new wrapper must not invalidate every unrelated object file.
+          // Keep independent files and copy only timestamps from verified identical bytes.
+          if (original && Object.hasOwn(next, name) && original[name] === next[name]) {
+            const prior = await lstat(join(root, name));
+            await utimes(path, prior.atime, prior.mtime);
+          }
         }
       }
       if (original) await rename(root, previous);

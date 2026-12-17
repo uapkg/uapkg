@@ -10,6 +10,8 @@ import {
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 import type { Command } from '#cli/commands/Command.ts';
 import { describePluginLink } from '#cli/commands/PluginLinkStatus.ts';
+import { reportShardRuntimes } from '#cli/commands/ShardRuntimeReport.ts';
+import { memberGraph } from '#cli/commands/MemberGraph.ts';
 
 interface ListedPlugin {
   installPath: string;
@@ -19,32 +21,9 @@ interface ListedPlugin {
 }
 
 export interface ListCommandOptions {
+  readonly shards?: boolean;
   readonly depth: number;
   readonly outputFormat: 'text' | 'json';
-}
-
-/** A member sees its own direct dependencies and their transitive closure. */
-function memberGraph(lock: Lockfile, member: WorkspaceMember, declared: string[]) {
-  const rootShards = lock.workspaces?.members[member.original.name]?.shards;
-  const sources: Record<string, LockDependency> = lock.packages;
-  const packages: Record<string, LockDependency> = Object.create(null);
-  const shards: Record<string, LockShard> = Object.create(null);
-  const ids = new Set(Object.values(rootShards ?? {}));
-  const names = new Set(declared);
-  for (const name of names) {
-    const entry = Object.hasOwn(sources, name) ? sources[name] : undefined;
-    if (!entry) continue;
-    packages[name] = entry;
-    for (const next of Object.keys(entry.dependencies ?? {})) names.add(next);
-    for (const id of Object.values(entry.shards ?? {})) ids.add(id);
-  }
-  for (const id of ids) {
-    const entry = lock.shards?.[id];
-    if (!entry) continue;
-    shards[id] = entry;
-    for (const next of Object.values(entry.shards ?? {})) ids.add(next);
-  }
-  return { packages, ...(rootShards || Object.keys(shards).length ? { shards, rootShards } : {}) };
 }
 
 /**
@@ -88,6 +67,11 @@ export class ListCommand implements Command {
   }
 
   public async execute(): Promise<number> {
+    if (this.options.shards)
+      return reportShardRuntimes(this.root, this.options.outputFormat, {
+        command: 'list',
+        direct: this.options.depth === 0,
+      });
     const manifestResult = await this.root.packageManifest.readManifest();
     const lockfileResult = await this.root.packageManifest.getLockfileForReadOnly();
 

@@ -2,6 +2,8 @@
   { "args": [], "exempt": true },
   { "args": ["config", "get", "editor"], "exempt": true },
   { "args": ["config", "edit"], "exempt": true },
+  { "args": ["sync"], "exempt": true },
+  { "args": ["sync", "--json"], "exempt": true },
   { "args": ["project", "get", "name"], "exempt": true },
   { "args": ["registry", "--global", "true", "list"], "exempt": true },
   { "args": ["registry", "use", "work"], "exempt": true },

@@ -204,12 +204,37 @@ resolution inputs and plugin descriptor. You can edit local C++ without refreshi
 lockfile. A teammate or CI worker needs the same relative checkout layout.
 Use registry or Git declarations before packing a distributable package.
 
-A [shard](docs/shards.md) compiles private C++ into each consuming Unreal module.
+Package names such as `my-plugin` and `@my-team/my-shard` use lowercase letters
+and digits with single interior hyphens. Neither part may start or end with a
+hyphen or contain consecutive hyphens. The full name can contain up to 214 characters.
+
+A [shard](docs/shards.md) compiles private C++ into each consuming Unreal module by default.
+Shards can also provide a [shared runtime](docs/shards.md#share-state-across-modules)
+when several modules need the same state. Each resolved runtime gets its own generated
+project module. Unreal builds only the runtimes reachable from active consumers.
 Multiple versions can coexist even within one module. Run `uapkg add common` for a
 published shard or `uapkg add ../Shared/Common` for a local one. For registry packages,
 `add` reads the package's `kind` and writes shards to `shards`. An omitted `kind` means
 `plugin`. Pass `--shard` to require a shard or to add one from a Git URL.
-The [authoring guide](docs/shards.md) covers the one-time build rule and namespace convention.
+Use `uapkg list --shards` to see the resolved versions and `uapkg why common --runtime`
+to see which packages share each runtime. Both reports work offline after installation.
+In C++, `acme` and `@acme/common` have [separate namespaces](docs/shards.md#scoped-names-and-aliases)
+under `uapkg::pkg::acme` and `uapkg::org::acme::common`.
+Shared APIs always live under `shared`. For example, a game module calls
+`uapkg::pkg::common::shared::GetRegistry()`. Another shard calls
+`deps::pkg::common::shared::GetRegistry()` from either private or shared code.
+These calls stay the same if Common adds a private API. To migrate older
+shared-only calls, [update the call sites and regenerate the bindings](docs/shards.md#migrate-existing-shared-calls).
+The [authoring guide](docs/shards.md) covers `UAPKG_PRIVATE`, `UAPKG_SHARED`, `UAPKG_EXPORT`,
+[package metadata](docs/shards.md#read-package-names-and-versions) and
+[target-specific module rules](docs/shards.md#select-dependencies-for-an-unreal-target).
+Use `Uapkg.AddShards(this, ConditionalAddModuleDirectory, "common", "pricing")`
+to select several shards. Private code can [request Unreal modules](docs/shards.md#request-unreal-modules-for-private-code)
+through `consumer`. After adding, renaming or deleting a shard `.cpp`, run
+[`uapkg sync`](docs/shards.md#refresh-c-sources-offline) to refresh generated files offline.
+
+Ignore `/Source/UapkgShardRuntime/` for normal installs. [Vendored projects](docs/vendoring.md)
+commit that directory so Unreal can build shared runtimes from a clean checkout.
 
 ### Develop plugins and shards together
 

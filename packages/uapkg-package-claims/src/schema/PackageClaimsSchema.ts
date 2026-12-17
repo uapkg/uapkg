@@ -6,6 +6,7 @@ import {
   PackageNameSchema,
   PackageVersionSchema,
   RegistryNameSchema,
+  ShardAliasSchema,
   VersionRangeSchema,
 } from '@uapkg/common-schema';
 import { z } from 'zod';
@@ -29,6 +30,12 @@ export const ClaimedDependencySchema = z
     'Git source fields require a Git URL, no registry, version "*", and at most one of branch or commit.',
   );
 
+const claimedShard = ClaimedDependencySchema.safeExtend({ alias: ShardAliasSchema.optional() });
+const claimedShards = z.record(PackageNameSchema, claimedShard) as unknown as z.ZodType<
+  Record<string, z.output<typeof claimedShard>>,
+  Record<string, z.input<typeof claimedShard>>
+>;
+
 type ClaimedDependencyRecord = Record<string, z.output<typeof ClaimedDependencySchema>>;
 type ClaimedDependencyRecordInput = Record<string, z.input<typeof ClaimedDependencySchema>>;
 
@@ -50,7 +57,7 @@ export const PackageClaimsSchema = z
     name: PackageNameSchema,
     version: PackageVersionSchema,
     kind: z.enum(['plugin', 'shard']).optional(),
-    shards: ClaimedDependencyRecordSchema.optional(),
+    shards: claimedShards.optional(),
     private: z.boolean(),
     dependencies: ClaimedDependencyRecordSchema,
     devDependencies: ClaimedDependencyRecordSchema,

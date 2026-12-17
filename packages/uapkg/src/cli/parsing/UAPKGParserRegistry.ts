@@ -19,6 +19,7 @@ import { RegistryCommandModule } from '#cli/cli/parsing/modules/RegistryCommandM
 import { RemoveCommandModule } from '#cli/cli/parsing/modules/RemoveCommandModule.ts';
 import { RequestsCommandModule } from '#cli/cli/parsing/modules/RequestsCommandModule.ts';
 import { RunCommandModule } from '#cli/cli/parsing/modules/RunCommandModule.ts';
+import { SyncCommandModule } from '#cli/cli/parsing/modules/SyncCommandModule.ts';
 import { UpdateCommandModule } from '#cli/cli/parsing/modules/UpdateCommandModule.ts';
 import { WhoamiCommandModule } from '#cli/cli/parsing/modules/WhoamiCommandModule.ts';
 import { WhyCommandModule } from '#cli/cli/parsing/modules/WhyCommandModule.ts';
@@ -31,6 +32,7 @@ export class UAPKGParserRegistry {
       new AddCommandModule(),
       new LocalPluginCommandModule(),
       new InstallCommandModule(),
+      new SyncCommandModule(),
       new VendorCommandModule(),
       new UpdateCommandModule(),
       new RemoveCommandModule(),

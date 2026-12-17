@@ -168,19 +168,38 @@ export async function gitSnapshotIntegrity(root: string): Promise<string> {
   return `sha256:${hash.digest('hex')}`;
 }
 
-/** Check a shard's file layout without ever following links into another tree. */
-export async function validateShardSource(directory: string, options: { local?: boolean } = {}): Promise<void> {
+interface ShardSourceOptions {
+  /** Only developer checkouts may contain Git metadata or generated files. */
+  readonly local?: boolean;
+  readonly shared?: ShardManifest['shared'];
+  readonly consumer?: ShardManifest['consumer'];
+}
+
+/** Determine the runtime shape from the same validated tree as its translation units. */
+export async function inspectShardSource(directory: string, options: ShardSourceOptions = {}) {
   const skip = options.local
     ? new Set([...shardPackageExclusions(directory), '.uapkg/state', 'node_modules'])
     : undefined;
-  await checkShardFiles(directory, await files(directory, options.local, skip));
+  const paths = await files(directory, options.local, skip);
+  const sharedSources = await checkShardFiles(directory, paths, options);
+  return { sharedSources, sharedOnly: !paths.includes('include/shard.h') };
 }
 
-async function checkShardFiles(directory: string, paths: readonly string[]): Promise<void> {
-  validateShardFiles(paths);
+/** Check a shard's file layout without ever following links into another tree. */
+export async function validateShardSource(directory: string, options: ShardSourceOptions = {}) {
+  return (await inspectShardSource(directory, options)).sharedSources;
+}
+
+async function checkShardFiles(
+  directory: string,
+  paths: readonly string[],
+  settings?: Pick<ShardManifest, 'shared' | 'consumer'>,
+) {
+  const sharedSources = validateShardFiles(paths, settings);
   for (const file of paths) {
     if (isShardSourceFile(file)) validateShardCpp(file, await readFile(join(directory, file), 'utf8'));
   }
+  return sharedSources;
 }
 
 async function inspect(
@@ -191,8 +210,8 @@ async function inspect(
 ): Promise<GitSourceSnapshot | GitShardSnapshot> {
   const paths = await files(snapshotDir);
   const descriptors = paths.filter((path) => !path.includes('/') && path.toLowerCase().endsWith('.uplugin'));
-  if (kind === 'shard') await checkShardFiles(snapshotDir, paths);
-  else if (descriptors.length !== 1) throw new Error('Git plugin must contain exactly one .uplugin file at its root.');
+  if (kind === 'plugin' && descriptors.length !== 1)
+    throw new Error('Git plugin must contain exactly one .uplugin file at its root.');
   for (const path of paths) {
     const file = join(snapshotDir, ...path.split('/'));
     const stat = await lstat(file);
@@ -215,6 +234,7 @@ async function inspect(
     throw new Error('Git package snapshot failed integrity verification.');
   if (kind === 'shard') {
     const manifest = PublishedShardManifestSchema.safeParse(raw);
+    await checkShardFiles(snapshotDir, paths, manifest.data);
     if (!manifest.success) throw new Error(`Git shard requires a valid shard uapkg.json: ${manifest.error.message}`);
     return { commit, snapshotDir, integrity, manifest: manifest.data };
   }

@@ -12,10 +12,14 @@ export class ListCommandModule implements UAPKGCommandModule {
       'Show installed packages from the lockfile',
       (builder) =>
         withWorkspaceOptions(builder)
+          .option('shards', {
+            type: 'boolean',
+            describe:
+              'List all locked shards and generated runtime modules offline. Use --depth 0 for direct shards only',
+          })
           .option('depth', {
             type: 'number',
-            default: 0,
-            describe: '0: declared dependencies only; greater than 0: include all transitive dependencies',
+            describe: 'Use 0 for declared dependencies only or a positive value to include all transitive dependencies',
           })
           .option('json', { type: 'boolean', default: false, describe: 'Emit JSON on stdout' }),
       (argv) => {
@@ -24,7 +28,8 @@ export class ListCommandModule implements UAPKGCommandModule {
             workspace: argv.workspace,
             workspaces: argv.workspaces,
             cwd: process.cwd(),
-            depth: typeof argv.depth === 'number' ? argv.depth : 0,
+            shards: argv.shards,
+            depth: argv.depth,
             outputFormat: argv.json ? 'json' : 'text',
           }),
         );

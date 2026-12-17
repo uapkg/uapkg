@@ -1,9 +1,12 @@
 import { lstat, readdir } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { projectStateDirectory, sha256, stableStringify, stateDirectoryExists, toForwardSlash } from '@uapkg/common';
+import { SHARD_RUNTIME_PATH, type ShardManifest } from '@uapkg/package-manifest-schema';
 import { containsPath } from '#installer/core/WorkspaceInstallPath.ts';
 import { generatedTreeFiles, planGeneratedTree, verifyGeneratedTree } from '#installer/shards/GeneratedShardFiles.ts';
-import { alias, shardHeaders, shardSource, token } from '#installer/shards/ShardCpp.ts';
+import { runtimeKey, shardFacade, shardHeaders, shardSource, sharedHeader, token } from '#installer/shards/ShardCpp.ts';
+import { shardGraph } from '#installer/shards/ShardGraph.ts';
+import { hasGeneratedRuntime, planRuntime, runtimeSources } from '#installer/shards/ShardRuntime.ts';
 import { shardRules } from '#installer/shards/ShardRules.ts';
 import { planShardIndex, type ShardIndexPlan } from '#installer/shards/ShardIndexPlan.ts';
 import { reconcileShardIndex } from '#installer/shards/ShardIndexStore.ts';
@@ -11,10 +14,23 @@ import { reconcileShardIndex } from '#installer/shards/ShardIndexStore.ts';
 export interface ShardConsumer {
   directory: string;
   shards: Record<string, string>;
+  /** Scoped to this manifest, even when several consumers share the same resolved node. */
+  cppAliases?: Record<string, string>;
 }
 
 export interface ShardBindingNode extends ShardConsumer {
   name: string;
+  /** Actual checkout version, which can differ from a temporarily overridden pin. */
+  version: string;
+  /** Canonical, project-relative checkout from readLocalPackage, including development links. */
+  local?: string;
+  /** Resolved ID of the checkout when multiple linked pins share one binding. */
+  canonical?: string;
+  /** Validated translation units, relative to the installed or local shard. */
+  sharedSources?: readonly string[];
+  sharedOnly?: boolean;
+  shared?: ShardManifest['shared'];
+  consumer?: ShardManifest['consumer'];
 }
 
 async function sources(root: string): Promise<string[]> {
@@ -35,7 +51,7 @@ const nativeNamespace = (id: string) => 'UAPKG_SHARD_NS_' + id;
 
 /** Generate wrappers once per node. UBT supplies the consuming module's namespace at compile time. */
 async function wrappers(root: string, id: string, node: ShardBindingNode, files: Record<string, string>) {
-  const header = join(node.directory, 'include', 'shard.h');
+  const header = join(node.directory, node.sharedOnly ? 'shared/include/shard.h' : 'include/shard.h');
   if (
     !(await stateDirectoryExists(node.directory, false)) ||
     !(await stateDirectoryExists(dirname(header), false)) ||
@@ -44,8 +60,15 @@ async function wrappers(root: string, id: string, node: ShardBindingNode, files:
     throw new Error(`Shard "${node.name}" requires a regular include/shard.h file at ${header}.`);
 
   const prefix = join(root, id);
+  if (node.sharedSources)
+    files[id + '/shared.h'] = sharedHeader(
+      runtimeKey(id, node),
+      relative(prefix, join(node.directory, 'shared/include/shard.h')),
+      node,
+    );
   const headers = shardHeaders(id, node, relative(prefix, header), nativeNamespace, (key) => key);
   for (const [file, content] of Object.entries(headers)) files[id + '/' + file] = content;
+  if (node.sharedOnly) return [];
   const paths: string[] = [];
   for (const source of await sources(node.directory)) {
     const path = toForwardSlash(relative(node.directory, source));
@@ -55,6 +78,8 @@ async function wrappers(root: string, id: string, node: ShardBindingNode, files:
       nativeNamespace(id),
       '../binding.h',
       relative(join(prefix, 'src'), source),
+      node,
+      path,
     );
   }
   return paths;
@@ -78,51 +103,61 @@ async function renderBindings(workspace: string, consumers: readonly ShardConsum
   }
   const files: Record<string, string> = {};
   const sourcePaths = new Map<string, string[]>();
-  const resolved = new Map<string, string[]>();
-  const visiting = new Set<string>();
-  function bindings(shards: Record<string, string>): Record<string, string[]> {
-    const aliases = new Set<string>();
-    return Object.fromEntries(
-      Object.keys(shards)
-        .sort()
-        .map((name) => {
-          const id = shards[name];
-          const key = alias(name);
-          if (aliases.has(key)) throw new Error('Conflicting shard C++ namespace: ' + key);
-          aliases.add(key);
-          if (!Object.hasOwn(nodes, id) || nodes[id].name !== name)
-            throw new Error('Missing shard binding for ' + name);
-          if (visiting.has(id)) throw new Error('Circular shard dependency at ' + name);
-          if (!resolved.has(id)) {
-            visiting.add(id);
-            const children = Object.values(bindings(nodes[id].shards)).flat();
-            resolved.set(id, [...new Set([token(id), ...children])]);
-            visiting.delete(id);
-          }
-          return [name, resolved.get(id)!];
-        }),
-    );
-  }
+  const runtime: Record<string, string> = {};
+  let runtimes = 0;
   if (active.length) {
-    const entries = active.map(({ directory, shards }) => ({
-      directory: toForwardSlash(relative(workspace, directory)) || '.',
-      shards: bindings(shards),
-    }));
+    const { keys, bindings, roots } = shardGraph(active, nodes);
+    const entries = active.map(({ directory, cppAliases }, i) => {
+      const shards = roots[i]!;
+      const facades: Record<string, string> = {};
+      for (const [name, alias] of Object.entries(cppAliases ?? {})) {
+        if (!Object.hasOwn(shards, name)) continue;
+        const id = shards[name]!;
+        // Different consumers may choose aliases that differ only by case, even on Windows.
+        const folder = token(alias);
+        const headers = shardFacade(name, nativeNamespace(id), cppAliases, folder);
+        for (const [path, body] of Object.entries(headers)) files[id + '/' + path] = body;
+        facades[name] = folder;
+      }
+      return {
+        directory: toForwardSlash(relative(workspace, directory)) || '.',
+        shards,
+        ...(Object.keys(facades).length && { facades }),
+      };
+    });
     if (vendor) entries.sort((a, b) => (a.directory < b.directory ? -1 : a.directory > b.directory ? 1 : 0));
-    for (const id of resolved.keys()) sourcePaths.set(id, await wrappers(root, token(id), nodes[id], files));
-    files['bindings.json'] = stableStringify({ consumers: entries }, 2) + '\n';
+    const details: Record<string, unknown> = {};
+    for (const [id, key] of keys) {
+      const node = nodes[id];
+      if (node.sharedSources) {
+        Object.assign(runtime, runtimeSources(workspace, root, key, node, nodes));
+        runtimes++;
+      }
+      const paths = await wrappers(root, key, node, files);
+      sourcePaths.set(id, paths);
+      details[key] = {
+        ...bindings[key],
+        name: node.name,
+        directory: toForwardSlash(relative(workspace, node.directory)) || '.',
+        sources: [...paths, ...(node.sharedSources ?? [])].sort(),
+      };
+    }
+    files['bindings.json'] = stableStringify({ consumers: entries, nodes: details }, 2) + '\n';
   }
   const graph = vendor && active.length ? sha256(stableStringify(files)) : undefined;
-  return { root, helper, files, graph, active, sourcePaths, nodes };
+  const summary = { shards: sourcePaths.size, runtimes, consumers: active.length };
+  return { root, helper, files, graph, active, sourcePaths, nodes, runtime, summary };
 }
 
 type Rendered = Awaited<ReturnType<typeof renderBindings>>;
 
 /** Inventory keys use Git's project-relative path format, even on Windows. */
 export async function renderVendorShardBindings(workspace: string, consumers: readonly ShardConsumer[], nodes: Nodes) {
-  const { files, graph } = await renderBindings(workspace, consumers, nodes, true);
+  const { files, graph, runtime } = await renderBindings(workspace, consumers, nodes, true);
   const result: Record<string, string> = {};
   for (const [name, text] of Object.entries(generatedTreeFiles(files))) result[portableRoot + '/' + name] = text;
+  for (const [name, text] of Object.entries(generatedTreeFiles(runtime)))
+    result[SHARD_RUNTIME_PATH + '/' + name] = text;
   if (graph)
     for (const [name, text] of Object.entries(generatedTreeFiles(shardRules(graph))))
       result[rulesRoot + '/' + name] = text;
@@ -146,7 +181,7 @@ async function indexPlan(workspace: string, rendered: Rendered, indexing: boolea
   const { active, nodes, sourcePaths } = rendered;
   if (!indexing || !active.length) return;
   try {
-    return await planShardIndex(workspace, active, nodes, sourcePaths);
+    return await planShardIndex(workspace, active, nodes, sourcePaths, rendered.root);
   } catch (error) {
     unavailable(warn, error);
   }
@@ -183,9 +218,16 @@ async function publishIndex(workspace: string, graph: string | undefined, index?
 export async function verifyVendorShardBindings(workspace: string, consumers: readonly ShardConsumer[], nodes: Nodes) {
   await checkParents(workspace);
   const rendered = await renderBindings(workspace, consumers, nodes, true);
-  const { files, graph, root, helper } = rendered;
+  const { files, graph, root, helper, runtime } = rendered;
   const bindings = await verifyGeneratedTree(root, files);
   const rules = await verifyGeneratedTree(helper, graph ? shardRules(graph) : {});
+  // Ignore user-owned Source directories when no runtime is in use. Check the
+  // parent before inspecting a required tree, including on a clean checkout.
+  let modules: string[] = [];
+  if (Object.keys(runtime).length || (await hasGeneratedRuntime(workspace))) {
+    await stateDirectoryExists(join(workspace, 'Source'), false);
+    modules = await verifyGeneratedTree(join(workspace, SHARD_RUNTIME_PATH), runtime);
+  }
   const index = async (indexing = true, warn?: Warn) => {
     try {
       await publishIndex(workspace, graph, await indexPlan(workspace, rendered, indexing, warn));
@@ -197,8 +239,10 @@ export async function verifyVendorShardBindings(workspace: string, consumers: re
     files: [
       ...bindings.map((file) => portableRoot + '/' + file),
       ...rules.map((file) => rulesRoot + '/' + file),
+      ...modules.map((file) => SHARD_RUNTIME_PATH + '/' + file),
     ].sort(),
     index,
+    summary: rendered.summary,
   };
 }
 
@@ -208,28 +252,39 @@ export async function writeShardBindings(
   nodes: Nodes,
   indexing = true,
   warn?: Warn,
-  vendor = false,
-): Promise<void> {
+  mode: 'project' | 'vendor' | 'standalone' = 'project',
+  inputs?: string,
+) {
   await checkParents(workspace);
+  const vendor = mode === 'vendor';
   const rendered = await renderBindings(workspace, consumers, nodes, vendor);
   const { root, helper, files, graph, active } = rendered;
+  if (!vendor && active.length && inputs) files['inputs.sha256'] = inputs + '\n';
   const state = await projectStateDirectory(workspace, active.length ? 'write' : 'read');
   const other = vendor ? join(state, 'shards') : join(workspace, portableRoot);
   const index = await indexPlan(workspace, rendered, indexing, warn);
-  // Preflight all three destinations before any switch. Publish the rules last,
+  // Preflight all destinations before any switch. Publish the rules last,
   // so a project file refresh always sees the matching inputs.
+  // Standalone packages still validate all edges and get private bindings.
+  // Their Source/ folders never own the host's shared Unreal modules.
+  const updateRuntime = mode === 'standalone' ? undefined : await planRuntime(workspace, rendered.runtime);
   let updateHelper = await planGeneratedTree(helper, active.length ? shardRules(graph ?? index) : {});
   const updateBindings = await planGeneratedTree(root, files);
   const removeOther = await planGeneratedTree(other, {});
   await updateBindings();
+  await updateRuntime?.();
   try {
     await publishIndex(workspace, graph, index);
   } catch (error) {
     unavailable(warn, error);
     // Preserved .Build.cs files can still reference ConfigureIndex after the last shard is removed.
-    if (!active.length) return removeOther();
+    if (!active.length) {
+      await removeOther();
+      return rendered.summary;
+    }
     if (index && !graph) updateHelper = await planGeneratedTree(helper, shardRules());
   }
   await updateHelper();
   await removeOther();
+  return rendered.summary;
 }

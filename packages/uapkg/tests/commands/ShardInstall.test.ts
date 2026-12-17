@@ -13,7 +13,7 @@ async function pkg(folder: string, name: string, shards: Record<string, string> 
   await mkdir(join(path, 'include'), { recursive: true });
   await writeFile(
     join(path, 'include', 'shard.h'),
-    '#pragma once\nnamespace UAPKG_SHARD_NAMESPACE { inline int version(){return ' + version[0] + ';} }\n',
+    '#pragma once\nnamespace UAPKG_PRIVATE { inline int Version(){return ' + version[0] + ';} }\n',
   );
   await writeFile(join(path, 'uapkg.json'), JSON.stringify({ name, kind: 'shard', version, shards }));
 }
@@ -48,11 +48,13 @@ it('infers local shard names, locks nested versions per edge, and keeps dry runs
   expect(lock.shards[lock.rootShards.pricing].shards.common).toBe(lock.rootShards.common);
   expect(lock.shards[lock.rootShards.crafting].shards.common).not.toBe(lock.rootShards.common);
   expect(JSON.stringify(lock)).not.toContain(root.replaceAll('\\', '/'));
-  expect((await read('.uapkg/state/shards/bindings.json')).consumers[0].shards.pricing).toHaveLength(2);
+  const bindings = await read('.uapkg/state/shards/bindings.json');
+  const direct = bindings.consumers[0].shards;
+  expect(bindings.nodes[direct.pricing].dependencies).toEqual([direct.common]);
   const why = JSON.parse(await fixtureCli(game, ['why', 'common', '--json']));
   expect(why.data.paths).toHaveLength(3);
   expect(JSON.parse(await fixtureCli(game, ['list', '--json'])).data.shards).toEqual(lock.shards);
-  await writeFile(join(root, 'v2', 'include', 'shard.h'), '// edits\nnamespace UAPKG_SHARD_NAMESPACE {}');
+  await writeFile(join(root, 'v2', 'include', 'shard.h'), '// edits\nnamespace UAPKG_PRIVATE {}');
   await fixtureCli(game, ['install', '--frozen']);
   await pkg('v1', 'common', {}, '1.1.0');
   await fixtureCli(game, ['install', '--frozen'], 1);

@@ -38,6 +38,12 @@ describe('PackService', () => {
       };
       const files = await pack();
       expect(files.some((file) => file.includes('Generated.cpp'))).toBe(false);
+      const runtime = path.join(root, 'Source/UapkgShardRuntime');
+      fs.mkdirSync(runtime);
+      fs.writeFileSync(path.join(runtime, 'Runtime.cpp'), '// authored');
+      expect(await pack()).toContain('Source/UapkgShardRuntime/Runtime.cpp');
+      fs.writeFileSync(path.join(runtime, '.uapkg-generated'), 'marker');
+      expect((await pack()).some((file) => file.startsWith('Source/UapkgShardRuntime/'))).toBe(false);
       fs.renameSync(target, target + '.old');
       expect(await pack()).toEqual(files);
       fs.unlinkSync(index);
@@ -99,10 +105,10 @@ describe('PackService', () => {
         fs.writeFileSync(path.join(root, file), text);
       };
       write('uapkg.json', JSON.stringify(manifest));
-      write('include/shard.h', 'namespace UAPKG_SHARD_NAMESPACE { int Next(); }');
+      write('include/shard.h', 'namespace UAPKG_PRIVATE { int Next(); }');
       write(
         'src/internal/Counter.cpp',
-        'namespace UAPKG_SHARD_NAMESPACE { int Next(){ static int value = 0; return ++value; } }',
+        'namespace UAPKG_PRIVATE { int Next(){ static int value = 0; return ++value; } }',
       );
       write('LICENSE', 'License text');
       write('Plugins/uapkg/.shards/common/include/shard.h', 'do not redistribute');
@@ -138,6 +144,105 @@ describe('PackService', () => {
       expect((await dry()).ok).toBe(true);
       write('.uapkgignore', 'include/shard.h\n');
       expect(await dry()).toMatchObject({ ok: false, diagnostics: [{ code: 'PACK_SHARD_INVALID' }] });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['shared-only', 'mixed'])(
+    'packs %s runtime sources and module declarations without generated build outputs',
+    async (kind) => {
+      const root = createTempDir();
+      const unpacked = createTempDir();
+      try {
+        const manifest = {
+          name: 'counter',
+          version: '1.0.0',
+          kind: 'shard',
+          shared: { publicDependencyModuleNames: ['Json'], privateDependencyModuleNames: ['Projects'] },
+          ...(kind === 'mixed' && { consumer: { dynamicallyLoadedModuleNames: ['ImageWrapper'] } }),
+          shards: { common: '^1' },
+        };
+        const files: Record<string, string> = {
+          'uapkg.json': JSON.stringify(manifest),
+          'shared/include/shard.h': 'namespace UAPKG_SHARED { UAPKG_EXPORT int Step(); }',
+          'shared/src/nested/State.cpp':
+            'namespace UAPKG_SHARED { int Step() { return deps::pkg::common::shared::Step(); } }',
+        };
+        if (kind === 'mixed') files['include/shard.h'] = 'namespace UAPKG_PRIVATE {}';
+        const generated = {
+          'Source/UapkgShardRuntime/.uapkg-generated': '{}',
+          'Source/UapkgShardRuntime/UapkgRt_0123456789abcdef/Generated.Build.cs': 'generated rules',
+          'Plugins/uapkg/.shards/common/shared/src/Other.cpp': 'do not redistribute',
+          '.uapkg/state/shards/bindings.json': '{}',
+          '.uapkg/bindings/shards/bindings.json': '{}',
+          '.uapkg/vendor.json': '{}',
+        };
+        for (const [file, text] of Object.entries({ ...files, ...generated })) {
+          fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+          fs.writeFileSync(path.join(root, file), text);
+        }
+        const result = await new PackService().pack({ cwd: root });
+        expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+        if (!result.ok) return;
+        expect([...result.value.files].sort()).toEqual(Object.keys(files).sort());
+        await extract({ file: result.value.archivePath, cwd: unpacked, strip: 1 });
+        for (const [file, text] of Object.entries(files))
+          expect(fs.readFileSync(path.join(unpacked, file), 'utf8')).toBe(text);
+        for (const file of Object.keys(generated)) expect(fs.existsSync(path.join(unpacked, file))).toBe(false);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+        fs.rmSync(unpacked, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('refuses to change a mixed shard API through ignore rules and validates shared C++ sources', async () => {
+    const root = createTempDir();
+    try {
+      const write = (file: string, text: string) => {
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.writeFileSync(path.join(root, file), text);
+      };
+      write('uapkg.json', JSON.stringify({ name: 'counter', version: '1.0.0', kind: 'shard' }));
+      write('include/shard.h', 'namespace UAPKG_PRIVATE {}');
+      write('shared/README.md', 'Ordinary documentation');
+      const pack = (dryRun: boolean) => new PackService().pack({ cwd: root, dryRun });
+      expect(await pack(true)).toMatchObject({
+        ok: true,
+        value: { files: expect.arrayContaining(['shared/README.md']) },
+      });
+      write('shared/include/shard.h', '// shared header');
+      write('shared/src/State.cpp', '// shared source');
+      expect(await pack(true)).toMatchObject({ ok: true });
+      write('shared/src/State.cpp', 'IMPLEMENT_MODULE(FThing, Thing)');
+      expect(await pack(true)).toMatchObject({ ok: false, diagnostics: [{ code: 'PACK_SHARD_INVALID' }] });
+      write('shared/src/State.cpp', '// shared source');
+      for (const ignored of ['shared/', 'include/shard.h', 'shared/src/', 'shared/include/shard.h']) {
+        write('.uapkgignore', ignored + '\n');
+        expect(await pack(false)).toMatchObject({ ok: false, diagnostics: [{ code: 'PACK_SHARD_INVALID' }] });
+      }
+      write('.uapkgignore', 'include/shard.h\n');
+      write(
+        'uapkg.json',
+        JSON.stringify({
+          name: 'counter',
+          version: '1.0.0',
+          kind: 'shard',
+          consumer: { privateDependencyModuleNames: ['Json'] },
+        }),
+      );
+      expect(await pack(true)).toMatchObject({
+        ok: false,
+        diagnostics: [{ code: 'PACK_SHARD_INVALID', message: expect.stringContaining('consumer configuration') }],
+      });
+      write('.uapkgignore', '');
+      write('uapkg.json', JSON.stringify({ name: 'counter', version: '1.0.0', kind: 'shard', shared: {} }));
+      fs.rmSync(path.join(root, 'shared'), { recursive: true });
+      expect(await pack(true)).toMatchObject({
+        ok: false,
+        diagnostics: [{ code: 'PACK_SHARD_INVALID', message: expect.stringContaining('shared configuration') }],
+      });
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

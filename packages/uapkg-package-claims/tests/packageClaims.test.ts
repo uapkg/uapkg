@@ -55,7 +55,7 @@ describe('package claims schemas', () => {
     };
     expect(schema.properties?.dependencies?.propertyNames).toMatchObject({
       maxLength: 214,
-      pattern: '^(?:@[a-z0-9][a-z0-9-]*\\/)?[a-z0-9][a-z0-9-]*$',
+      pattern: '^(?:@[a-z0-9]+(?:-[a-z0-9]+)*\\/)?[a-z0-9]+(?:-[a-z0-9]+)*$',
     });
   });
 });

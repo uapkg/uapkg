@@ -48,9 +48,18 @@ export async function discoverWorkspace(
     const contents = await readFile(join(directory, 'uapkg.json'), 'utf8');
     let manifest: Manifest;
     try {
-      manifest = ManifestSchema.parse(JSON.parse(contents));
+      const parsed = ManifestSchema.safeParse(JSON.parse(contents));
+      if (!parsed.success) {
+        throw new Error(parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('\n'));
+      }
+      manifest = parsed.data;
     } catch (error) {
-      throw new Error('Invalid workspace member at ' + path + '/uapkg.json. ' + String(error));
+      throw new Error(
+        'Invalid workspace member at ' +
+          path +
+          '/uapkg.json. ' +
+          (error instanceof Error ? error.message : String(error)),
+      );
     }
     if (manifest.kind === 'project') throw new Error('Nested projects cannot be workspace members: ' + path);
     const other = names.get(manifest.name);

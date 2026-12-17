@@ -96,10 +96,11 @@ export function expandWorkspaceManifest<T extends Manifest>(
                 workspace: source.workspace,
               };
       }
-      expanded[name] =
-        mode === 'resolve' && declaration.catalog !== undefined
-          ? { ...dependency, catalog: declaration.catalog }
-          : dependency;
+      expanded[name] = {
+        ...dependency,
+        ...(declaration.alias && { alias: declaration.alias }),
+        ...(mode === 'resolve' && declaration.catalog !== undefined && { catalog: declaration.catalog }),
+      };
     }
     result[field] = expanded;
   }

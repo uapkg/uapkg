@@ -1,14 +1,11 @@
-import { CliVersionSelectorSchema, PackageNameSchema } from '@uapkg/common-schema';
+import { CliVersionSelectorSchema } from '@uapkg/common-schema';
 import { z } from 'zod';
-import { BaseManifestSchema } from '#package-manifest-schema/manifest/BaseManifestSchema.ts';
+import { BaseManifestSchema, dependencyName } from '#package-manifest-schema/manifest/BaseManifestSchema.ts';
 import { CatalogEntrySchema, CatalogNameSchema } from '#package-manifest-schema/manifest/DependencySchema.ts';
 import { OverrideSelectorSchema, ProjectOverrideSchema } from '#package-manifest-schema/manifest/ProjectOverride.ts';
 import { ProjectPatchesSchema } from '#package-manifest-schema/manifest/ProjectPatch.ts';
 
-const catalog = z.record(
-  PackageNameSchema.transform((name): string => name),
-  CatalogEntrySchema,
-);
+const catalog = z.record(dependencyName, CatalogEntrySchema);
 const memberPattern = z.string().refine((value) => {
   const pattern = value.replace(/^!/, '');
   return (
@@ -26,6 +23,8 @@ const memberPattern = z.string().refine((value) => {
  */
 export const ProjectManifestSchema = BaseManifestSchema.extend({
   kind: z.literal('project'),
+  shared: z.never({ error: 'Set shared only on a shard with a shared runtime.' }).optional(),
+  consumer: z.never({ error: 'Set consumer only on a shard with private code.' }).optional(),
   /** Include a portable native build and a verified source inventory in the checkout. */
   vendor: z.boolean().optional(),
   workspaces: z.array(memberPattern).optional(),

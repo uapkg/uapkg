@@ -40,6 +40,20 @@ const context = {
 };
 
 describe('Workspace declarations', () => {
+  it('keeps the consumer alias through selectors and conversion to portable sources', () => {
+    const shards = {
+      common: { version: 'workspace:^', alias: 'Common' },
+      counter: { version: 'catalog:legacy', alias: 'OldCounter' },
+      utility: { version: 'catalog:', alias: 'Tools' },
+    };
+    const author = ManifestSchema.parse({ ...base, name: 'inventory', kind: 'plugin', shards });
+    const resolved = expandWorkspaceManifest(author, context, 'resolve').shards!;
+    for (const [name, edge] of Object.entries(shards)) expect(toDependencyDeclaration(resolved[name]!)).toEqual(edge);
+    const packed = expandWorkspaceManifest(author, context, 'pack').shards!;
+    expect(toDependencyDeclaration(packed.common!)).toEqual({ version: '^1.0.0', alias: 'Common' });
+    expect(toDependencyDeclaration(packed.counter!)).toEqual({ version: '^1', alias: 'OldCounter' });
+    expect(toDependencyDeclaration(packed.utility!)).toEqual({ ...git, alias: 'Tools' });
+  });
   it('round-trips authored selectors and limits them to source manifests', () => {
     for (const reference of [
       'workspace:*',

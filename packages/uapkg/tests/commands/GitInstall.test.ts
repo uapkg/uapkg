@@ -48,14 +48,36 @@ describe('Git install and local project state', () => {
     await writeFile(join(packaged, 'uapkg.json'), JSON.stringify({ kind: 'plugin', name: 'mesh', version: '1.0.0' }));
     const shard = join(repo, 'Common');
     await mkdir(join(shard, 'include'), { recursive: true });
-    await writeFile(join(shard, 'uapkg.json'), JSON.stringify({ kind: 'shard', name: 'common', version: '2.0.0' }));
-    await writeFile(join(shard, 'include', 'shard.h'), '#pragma once\nnamespace UAPKG_SHARD_NAMESPACE {}\n');
+    await writeFile(
+      join(shard, 'uapkg.json'),
+      JSON.stringify({
+        kind: 'shard',
+        name: 'common',
+        version: '2.0.0',
+        consumer: { privateDependencyModuleNames: ['Json'] },
+      }),
+    );
+    await writeFile(join(shard, 'include', 'shard.h'), '#pragma once\nnamespace UAPKG_PRIVATE {}\n');
     const scoped = join(repo, 'Legacy');
     await cp(shard, scoped, { recursive: true });
     await writeFile(
       join(scoped, 'uapkg.json'),
       JSON.stringify({ kind: 'shard', name: '@scope/legacy', version: '1.0.0' }),
     );
+    const runtime = join(repo, 'Runtime');
+    await mkdir(join(runtime, 'shared/include'), { recursive: true });
+    await mkdir(join(runtime, 'shared/src'));
+    await writeFile(
+      join(runtime, 'uapkg.json'),
+      JSON.stringify({
+        kind: 'shard',
+        name: 'runtime',
+        version: '1.0.0',
+        shared: { publicDependencyModuleNames: ['Json'], privateDependencyModuleNames: ['Projects'] },
+      }),
+    );
+    await writeFile(join(runtime, 'shared/include/shard.h'), '#pragma once\nnamespace UAPKG_SHARED {}\n');
+    await writeFile(join(runtime, 'shared/src/Run.cpp'), '#include "../include/shard.h"\n');
     git(repo, 'add', '.');
     git(repo, 'commit', '-m', 'first');
     const port = await new Promise<number>((resolve, reject) => {
@@ -171,8 +193,67 @@ describe('Git install and local project state', () => {
     const lock = JSON.parse(await readFile(join(game, 'uapkg.lock'), 'utf8'));
     expect(lock.shards[lock.rootShards.common].git.commit).toBe(git(repo, 'rev-parse', 'HEAD'));
     expect(lock.packages).toEqual({});
-    expect(await readFile(join(game, 'ThirdParty/Shared/include/shard.h'), 'utf8')).toContain('UAPKG_SHARD_NAMESPACE');
+    expect(await readFile(join(game, 'ThirdParty/Shared/include/shard.h'), 'utf8')).toContain('UAPKG_PRIVATE');
     await fixtureCli(game, ['install', '--frozen']);
+  }, 60000);
+  it('uses a Git runtime override for a local shared-only parent, including patch replay and state recovery', async () => {
+    const game = join(root, 'git-runtime');
+    const local = join(game, 'Suite');
+    const target = 'ThirdParty/Runtime';
+    await cp(join(repo, 'Runtime'), local, { recursive: true });
+    await writeFile(
+      join(local, 'uapkg.json'),
+      JSON.stringify({
+        kind: 'shard',
+        name: 'suite',
+        version: '1.0.0',
+        shards: { runtime: '^1' },
+      }),
+    );
+    await writeFile(join(game, 'Game.uproject'), '{}');
+    await writeFile(
+      join(game, 'uapkg.json'),
+      JSON.stringify({
+        kind: 'project',
+        name: 'game',
+        version: '1.0.0',
+        shards: { suite: 'local:Suite', runtime: '^1' },
+        overrides: { runtime: { git: url, branch: 'engine', subdirectory: 'Runtime', path: target } },
+      }),
+    );
+    await fixtureCli(game, ['install']);
+    const text = (path: string) => readFile(join(game, path), 'utf8');
+    const lock = JSON.parse(await text('uapkg.lock'));
+    const { suite, runtime } = lock.rootShards;
+    expect(lock.shards[suite].shards.runtime).toBe(runtime);
+    expect(lock.shards[runtime].git.commit).toBe(git(repo, 'rev-parse', 'HEAD'));
+    const data = JSON.parse(await text('.uapkg/state/shards/bindings.json'));
+    const ids = data.consumers[0].shards;
+    const module = 'UapkgRt_' + ids.runtime;
+    const rules = (id: string) => {
+      const name = data.nodes[id].modules[0];
+      return text(`Source/UapkgShardRuntime/${name}/${name}.Build.cs`);
+    };
+    expect(data.nodes[ids.suite].modules[0]).not.toBe('UapkgRt_' + ids.suite);
+    expect(await rules(ids.suite)).toContain(`Uapkg.ConfigureRuntime(this, "${ids.suite}")`);
+    expect(await rules(ids.suite)).toContain(`"${module}", "Json"`);
+    expect(await rules(ids.suite)).not.toContain('Projects');
+    expect(await rules(ids.runtime)).toContain('Projects');
+    expect(data.nodes[ids.runtime].modules).toEqual([module, 'Core', 'Json']);
+    const added = target + '/shared/src/More.cpp';
+    await writeFile(join(game, added), '// new runtime translation unit\n');
+    expect(await fixtureCli(game, ['patch', 'update', 'runtime'])).toContain('regenerate shard bindings');
+    await rm(join(game, target), { recursive: true });
+    await fixtureCli(game, ['install', '--frozen']);
+    expect(await text(added)).toContain('new runtime translation unit');
+    const pinned = await text('uapkg.lock');
+    await rm(join(game, '.uapkg/state'), { recursive: true });
+    await fixtureCli(game, ['install', '--frozen']);
+    expect(await text('uapkg.lock')).toBe(pinned);
+    expect(await rules(ids.runtime)).toContain('Projects');
+    expect(await fixtureCli(game, ['patch', 'remove', 'runtime'])).toContain('regenerate shard bindings');
+    await fixtureCli(game, ['install', '--frozen']);
+    await expect(text(added)).rejects.toMatchObject({ code: 'ENOENT' });
   }, 60000);
   it('pins Git shards and keeps edited sources in one project', async () => {
     const game = join(root, 'shard-game');
@@ -201,6 +282,10 @@ describe('Git install and local project state', () => {
     expect(shared.packages.inventory.shards.common).toBe(id);
     expect(Object.keys(shared.shards)).toHaveLength(1);
     await fixtureCli(game, ['install', '--frozen']);
+    const bindings = JSON.parse(await readFile(join(game, '.uapkg/state/shards/bindings.json'), 'utf8'));
+    expect(bindings.nodes[bindings.consumers[0].shards.common].consumer).toEqual({
+      privateDependencyModuleNames: ['Json'],
+    });
     await fixtureCli(game, ['remove', 'inventory']);
     const relativeHeader = join('Plugins/uapkg/.shards/common', '2.0.0-' + id.slice(0, 8), 'include/shard.h');
     const header = join(game, relativeHeader);

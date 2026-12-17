@@ -45,9 +45,10 @@ export class DependencyMutator {
   addDependency(manifest: Manifest, name: string, dep: Dependency, options: AddDependencyOptions = {}): Manifest {
     const declaration = normalizeDependencyDeclaration(dep);
     const bucket: DependencyBucket = options.bucket ?? 'dependencies';
+    const alias = bucket === 'shards' ? (declaration.alias ?? manifest.shards?.[name]?.alias) : undefined;
     const next: Manifest = {
       ...manifest,
-      [bucket]: { ...manifest[bucket], [name]: declaration },
+      [bucket]: { ...manifest[bucket], [name]: alias ? { ...declaration, alias } : declaration },
     } as Manifest;
 
     if (options.pin && next.kind === 'project') {
@@ -119,7 +120,7 @@ export class DependencyMutator {
       } as Manifest;
     }
 
-    const declaration = normalizeDependencyDeclaration(dep);
+    const { alias: _alias, ...declaration } = normalizeDependencyDeclaration(dep);
     return {
       ...project,
       overrides: {

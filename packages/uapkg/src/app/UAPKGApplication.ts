@@ -26,6 +26,8 @@ import { RegistryCommand } from '#cli/commands/RegistryCommand.ts';
 import { RemoveCommand } from '#cli/commands/RemoveCommand.ts';
 import { RequestsCommand } from '#cli/commands/RequestsCommand.ts';
 import { RunCommand } from '#cli/commands/RunCommand.ts';
+import { isRuntimeTarget } from '#cli/commands/ShardRuntimeReport.ts';
+import { syncCommand } from '#cli/commands/SyncCommand.ts';
 import { UpdateCommand } from '#cli/commands/UpdateCommand.ts';
 import { WhoamiCommand } from '#cli/commands/WhoamiCommand.ts';
 import { WhyCommand } from '#cli/commands/WhyCommand.ts';
@@ -42,6 +44,7 @@ function workspaceCommandContext(line: UAPKGCommandLine) {
     line.command !== 'unlink' &&
     line.command !== 'patch' &&
     line.command !== 'install' &&
+    line.command !== 'sync' &&
     line.command !== 'vendor'
   )
     return;
@@ -107,13 +110,14 @@ export class UAPKGApplication {
         ('json' in commandLine && commandLine.json === true),
     };
     let cwd = commandLine.cwd;
-    if (gameCommand) {
+    // Runtime module IDs belong to the host, even when looking them up from Source/.
+    if (gameCommand || (commandLine.command === 'why' && isRuntimeTarget(commandLine.target))) {
       try {
         cwd = await gameProjectRoot(cwd);
       } catch (error) {
         return reportWorkspaceFailure(
           new CompositionRoot({ cwd, ...rootOptions }),
-          context,
+          output,
           'PROJECT_MANIFEST_REQUIRED',
           error,
         );
@@ -158,8 +162,9 @@ export class UAPKGApplication {
           timeoutMessage: 'Timed out waiting for another uapkg command to finish in this workspace.',
         });
         return await lock.withLock('workspace', 'install', async () => {
-          // Indexing must never replay transactions affecting tracked files.
-          if (commandLine.command === 'vendor') return this.dispatch(commandLine, root);
+          // Local generation must never replay transactions affecting installed sources.
+          if (commandLine.command === 'vendor' || commandLine.command === 'sync')
+            return this.dispatch(commandLine, root);
           try {
             await recoverManifestTransactions(root.cwd);
             await recoverPluginTransactions(root.cwd);
@@ -195,6 +200,8 @@ export class UAPKGApplication {
   }
   private async dispatch(commandLine: UAPKGCommandLine, root: CompositionRoot): Promise<number> {
     switch (commandLine.command) {
+      case 'sync':
+        return syncCommand(root, commandLine.outputFormat);
       case 'vendor':
         return verifyVendorCommand(root, commandLine);
       case 'link':
@@ -273,12 +280,14 @@ export class UAPKGApplication {
       case 'why':
         return new WhyCommand(root, {
           target: commandLine.target,
+          runtime: commandLine.runtime,
           outputFormat: commandLine.outputFormat,
         }).execute();
 
       case 'list':
         return new ListCommand(root, {
           depth: commandLine.depth,
+          shards: commandLine.shards,
           outputFormat: commandLine.outputFormat,
         }).execute();
 

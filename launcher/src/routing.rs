@@ -150,8 +150,8 @@ impl Invocation {
             }
         }
         let command = command_index.and_then(|index| args[index].to_str().map(str::to_owned));
-        // Verification and local index generation must also avoid launcher downloads.
-        if command.as_deref() == Some("vendor") {
+        // Verification and local shard generation must also avoid launcher downloads.
+        if matches!(command.as_deref(), Some("vendor" | "sync")) {
             offline = true;
         }
         // Package resolvers consume the same option. Keep its original spelling
@@ -371,6 +371,17 @@ pub fn select(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shard_sync_uses_only_an_installed_engine() -> Result<()> {
+        for args in [vec!["sync"], vec!["--cli-version=latest", "sync", "--json"]] {
+            let invocation = Invocation::parse(args.into_iter().map(OsString::from).collect())?;
+            assert!(invocation.offline);
+            assert_eq!(invocation.command.as_deref(), Some("sync"));
+            assert_eq!(invocation.scope(), Scope::Project);
+        }
+        Ok(())
+    }
 
     #[test]
     fn vendor_verification_never_installs_an_engine() -> Result<()> {

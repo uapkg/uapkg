@@ -74,13 +74,25 @@ describe('AssetHashSchema', () => {
 });
 
 describe('PackageNameSchema', () => {
-  it.each(['my-package', 'a', 'pkg2', '@acme/tool', '@a1/b2-c3'])('accepts %s', (value) => {
-    expect(PackageNameSchema.safeParse(value).success).toBe(true);
-  });
+  it.each(['my-package', 'a', 'pkg2', '@acme/tool', '@a1/b2-c3', '@my-org-1/2-core-3', '0', 'x'.repeat(214)])(
+    'accepts %s',
+    (value) => {
+      expect(PackageNameSchema.safeParse(value).success).toBe(true);
+    },
+  );
 
   it.each([
     ['uppercase', 'MyPackage'],
     ['leading hyphen', '-pkg'],
+    ['consecutive hyphens', 'my--pkg'],
+    ['trailing hyphen', 'pkg-'],
+    ['leading scope hyphen', '@-org/pkg'],
+    ['consecutive scope hyphens', '@my--org/pkg'],
+    ['trailing scope hyphen', '@org-/pkg'],
+    ['underscore in scope', '@my_org/pkg'],
+    ['leading hyphen after scope', '@org/-pkg'],
+    ['consecutive hyphens after scope', '@org/my--pkg'],
+    ['trailing hyphen after scope', '@org/pkg-'],
     ['bare scope', '@acme'],
     ['scope only slash', '@acme/'],
     ['double slash', '@acme/a/b'],

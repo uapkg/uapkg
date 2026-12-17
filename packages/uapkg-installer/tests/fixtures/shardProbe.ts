@@ -12,36 +12,36 @@ export async function shardProbe(root: string, cache = join(root, 'Plugins/uapkg
   const nodes: Record<string, ShardBindingNode> = {};
   for (const version of [1, 2]) {
     const directory = join(cache, 'counter-v' + version);
-    nodes['v' + version] = { directory, name: 'counter', shards: {} };
+    nodes['v' + version] = { directory, name: 'counter', version: version + '.0.0', shards: {} };
     await put(
       join(directory, 'include/shard.h'),
       `#pragma once
-namespace UAPKG_SHARD_NAMESPACE { int Version(); int* Counter(); }
+namespace UAPKG_PRIVATE { int Version(); int* Counter(); }
 `,
     );
     // UBT ordinarily rejects duplicate source basenames.
     await put(
       join(directory, 'src/Common.cpp'),
       `#include "../include/shard.h"
-namespace UAPKG_SHARD_NAMESPACE { int Version() { return ${version}; } }
+namespace UAPKG_PRIVATE { int Version() { return ${version}; } }
 `,
     );
     await put(
       join(directory, 'src/nested/Common.cpp'),
       `#include "../../include/shard.h"
-namespace UAPKG_SHARD_NAMESPACE { int* Counter() { static int Value = 0; return &Value; } }
+namespace UAPKG_PRIVATE { int* Counter() { static int Value = 0; return &Value; } }
 `,
     );
   }
   for (const name of ['@scope/legacy', 'via-modern']) {
     const directory = join(cache, name);
-    nodes[name] = { directory, name, shards: { counter: name === 'via-modern' ? 'v2' : 'v1' } };
+    nodes[name] = { directory, name, version: '1.0.0', shards: { counter: name === 'via-modern' ? 'v2' : 'v1' } };
     await put(
       join(directory, 'include/shard.h'),
       `#pragma once
-namespace UAPKG_SHARD_NAMESPACE {
-    inline int Version() { return deps::counter::Version(); }
-    inline int* Counter() { return deps::counter::Counter(); }
+namespace UAPKG_PRIVATE {
+    inline int Version() { return deps::pkg::counter::Version(); }
+    inline int* Counter() { return deps::pkg::counter::Counter(); }
 }
 `,
     );

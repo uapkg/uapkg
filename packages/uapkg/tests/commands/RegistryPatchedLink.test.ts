@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { INTERNAL_PROFILE_HOME_ENV } from '@uapkg/common';
@@ -17,7 +17,10 @@ async function json(file: string, data: unknown) {
   await writeFile(file, JSON.stringify(data));
 }
 
-async function withRegistryProject(run: (game: string, checkout: string) => Promise<void>, shardFixture = false) {
+async function withRegistryProject(
+  run: (game: string, checkout: string) => Promise<void>,
+  shardFixture: boolean | 'shared' = false,
+) {
   const root = await mkdtemp(join(tmpdir(), 'uapkg-patched-registry-'));
   const game = join(root, 'game'),
     checkout = join(root, 'MeshTools');
@@ -62,9 +65,19 @@ async function withRegistryProject(run: (game: string, checkout: string) => Prom
       const versions: Record<string, unknown> = {};
       for (const version of ['1.0.0', '2.0.0']) {
         const folder = join(root, 'common-' + version);
-        await json(join(folder, 'uapkg.json'), { kind: 'shard', name: 'common', version });
-        await mkdir(join(folder, 'include'));
-        await writeFile(join(folder, 'include', 'shard.h'), '#pragma once\nnamespace UAPKG_SHARD_NAMESPACE {}\n');
+        const shared = shardFixture === 'shared' ? { publicDependencyModuleNames: ['Json'] } : undefined;
+        const consumer = shared && version === '2.0.0' ? { privateDependencyModuleNames: ['Projects'] } : undefined;
+        await json(join(folder, 'uapkg.json'), { kind: 'shard', name: 'common', version, shared, consumer });
+        if (!shared || version === '2.0.0') {
+          await mkdir(join(folder, 'include'));
+          await writeFile(join(folder, 'include', 'shard.h'), '#pragma once\nnamespace UAPKG_PRIVATE {}\n');
+        }
+        if (shared) {
+          await mkdir(join(folder, 'shared/include'), { recursive: true });
+          await mkdir(join(folder, 'shared/src'));
+          await writeFile(join(folder, 'shared/include/shard.h'), '#pragma once\nnamespace UAPKG_SHARED {}\n');
+          await writeFile(join(folder, 'shared/src/Step.cpp'), '#include "../include/shard.h"\n');
+        }
         const archive = join(root, version + '.tgz');
         await fixtureCli(folder, ['pack', '--outFile', archive]);
         const bytes = await readFile(archive);
@@ -157,6 +170,22 @@ it('skips unused or conflicting registry patches only for the requested install'
   await withRegistryProject(verifyPatchInstallOptions);
 }, 120000);
 
+it('retains authored aliases during shard add and update without pinning aliases globally', async () => {
+  await withRegistryProject(async (game) => {
+    const file = join(game, 'uapkg.json');
+    const manifest = async () => JSON.parse(await readFile(file, 'utf8'));
+    await json(file, { ...(await manifest()), shards: { common: { version: '^2', alias: 'LocalCommon' } } });
+    await fixtureCli(game, ['add', 'common@^1', '--shard']);
+    expect((await manifest()).shards.common).toEqual({ version: '^1', alias: 'LocalCommon' });
+    await fixtureCli(game, ['update', 'common@^2', '--shard']);
+    expect((await manifest()).shards.common).toEqual({ version: '^2', alias: 'LocalCommon' });
+    await fixtureCli(game, ['add', 'common@2.0.0', '--shard', '--pin']);
+    const pinned = await manifest();
+    expect(pinned.shards.common).toEqual({ version: '2.0.0', alias: 'LocalCommon' });
+    expect(pinned.overrides.common).toBe('2.0.0');
+  }, true);
+}, 120000);
+
 it('packs, resolves, installs and updates shards through a private registry fixture', async () => {
   await withRegistryProject(async (game, checkout) => {
     const manifest = async () => JSON.parse(await readFile(join(game, 'uapkg.json'), 'utf8'));
@@ -190,7 +219,7 @@ it('packs, resolves, installs and updates shards through a private registry fixt
     expect(await readLock()).toEqual(lock);
     delete catalog.versions['1.0.0'].shards;
     await json(file, catalog);
-    await writeFile(header, '// my changes\nnamespace UAPKG_SHARD_NAMESPACE {}');
+    await writeFile(header, '// my changes\nnamespace UAPKG_PRIVATE {}');
     const updated = JSON.parse(await fixtureCli(game, ['update', 'common@^2', '--shard', '--json']));
     expect(updated.diagnostics).toContainEqual(expect.objectContaining({ code: 'SHARD_MODIFIED' }));
     const after = await readLock();
@@ -209,9 +238,150 @@ it('packs, resolves, installs and updates shards through a private registry fixt
     await fixtureCli(game, ['unlink', 'mesh']);
     expect(await readLock()).toEqual(linked);
     await fixtureCli(game, ['install', '--frozen'], 1);
-    await writeFile(header, '#pragma once\nnamespace UAPKG_SHARD_NAMESPACE {}\n');
+    await writeFile(header, '#pragma once\nnamespace UAPKG_PRIVATE {}\n');
     await fixtureCli(game, ['install', '--frozen']);
   }, true);
+}, 60000);
+
+it('installs shared-only and mixed runtime releases, rebinds a selected link and deduplicates an override', async () => {
+  await withRegistryProject(async (game, checkout) => {
+    const modules = async () =>
+      (await readdir(join(game, 'Source/UapkgShardRuntime'))).filter((name) => name.startsWith('UapkgRt_'));
+    const read = (path: string) => readFile(join(game, path), 'utf8');
+    const graph = async () => JSON.parse(await read('.uapkg/state/shards/bindings.json'));
+    await fixtureCli(game, ['add', 'mesh']);
+    const first = (await graph()).consumers[0].shards.common;
+    const facade = (key: string) => read(`.uapkg/state/shards/${key}/binding.h`);
+    expect(await facade(first)).toContain(`= ::uapkg_runtime_${first};`);
+    expect(await read(`.uapkg/state/shards/${first}/shared.h`)).toContain(
+      `namespace shared = ::uapkg_shared_${first};`,
+    );
+    expect(await fixtureCli(game, ['link', 'mesh', checkout])).not.toContain('finish installing project dependencies');
+    await fixtureCli(game, ['unlink', 'mesh']);
+    await fixtureCli(game, ['add', 'common']);
+    const bindings = await graph();
+    const second = bindings.consumers[0].shards.common;
+    expect(second).not.toBe(first);
+    expect(await modules()).toHaveLength(2);
+    expect(await facade(second)).toContain(`namespace shared = ::uapkg_shared_${second};`);
+    expect(bindings.nodes[second].modules).toEqual(['UapkgRt_' + second, 'Core', 'Json']);
+    expect(bindings.nodes[first].consumer).toBeUndefined();
+    expect(bindings.nodes[second].consumer).toEqual({ privateDependencyModuleNames: ['Projects'] });
+    const pin = JSON.parse(await read('uapkg.lock'));
+    const dev = join(game, '../common-2.0.0');
+    await fixtureCli(game, ['link', 'common@^2', dev]);
+    expect(await read(`.uapkg/state/shards/${second}/shared.h`)).toContain('common-2.0.0/shared/include/shard.h');
+    // A qualified override records its selector while preserving both upstream pins.
+    const linked = JSON.parse(await read('uapkg.lock'));
+    expect(linked.rootShards).toEqual(pin.rootShards);
+    expect(linked.shards).toMatchObject(pin.shards);
+    await fixtureCli(game, ['install', '--frozen'], 1);
+    await fixtureCli(game, ['unlink', 'common@^2']);
+    await fixtureCli(game, ['install', '--frozen']);
+    expect(JSON.parse(await read('uapkg.lock'))).toEqual(pin);
+    expect(await read(`.uapkg/state/shards/${second}/shared.h`)).toContain('.shards/common/2.0.0-');
+    await json(join(game, 'uapkg.json'), {
+      ...JSON.parse(await read('uapkg.json')),
+      overrides: { 'common@^1': '2.0.0' },
+    });
+    await fixtureCli(game, ['install']);
+    expect(await modules()).toEqual(['UapkgRt_' + second]);
+    expect((await graph()).consumers[1].shards.common).toBe(second);
+    await fixtureCli(game, ['install', '--frozen']);
+  }, 'shared');
+}, 60000);
+
+it('syncs installed registry shards without consulting either cached or remote registry metadata', async () => {
+  await withRegistryProject(async (game) => {
+    await fixtureCli(game, ['add', 'mesh']);
+    await fixtureCli(game, ['add', 'common']);
+    const read = (file: string) => readFile(join(game, file), 'utf8');
+    const lock = await read('uapkg.lock');
+    const declarations = await read('uapkg.json');
+    const registry = vi.spyOn(CompositionRoot.prototype, 'registryCore', 'get');
+    try {
+      const refresh = async () => {
+        const summary = JSON.parse(await fixtureCli(game, ['sync', '--json']));
+        expect(summary).toMatchObject({ status: 'ok', data: { shards: 2, runtimes: 2, consumers: 2 } });
+        expect(registry).not.toHaveBeenCalled();
+      };
+      await refresh();
+      vi.stubEnv(INTERNAL_PROFILE_HOME_ENV, join(game, '../empty-profile'));
+      await refresh();
+    } finally {
+      registry.mockRestore();
+    }
+    expect(await read('uapkg.lock')).toBe(lock);
+    expect(await read('uapkg.json')).toBe(declarations);
+  }, 'shared');
+}, 60000);
+
+it.each(['mesh', 'mesh@^1'])(
+  'syncs an unchanged shard graph after plugin link and unlink for %s without reinstalling',
+  async (selector) => {
+    await withRegistryProject(async (game, checkout) => {
+      await fixtureCli(game, ['add', 'mesh']);
+      const read = (file: string) => readFile(join(game, file), 'utf8');
+      const consumer = async () => JSON.parse(await read('.uapkg/state/shards/bindings.json')).consumers[0];
+      const initial = await consumer();
+      const refresh = async (target: string) => {
+        const lock = await read('uapkg.lock');
+        const manifest = await read('uapkg.json');
+        expect(JSON.parse(await fixtureCli(game, ['sync', '--json'])).data).toMatchObject({
+          shards: 1,
+          runtimes: 1,
+          consumers: 1,
+        });
+        const current = await consumer();
+        expect(current.shards).toEqual(initial.shards);
+        expect(await realpath(join(game, current.directory))).toBe(await realpath(target));
+        expect(await read('uapkg.lock')).toBe(lock);
+        expect(await read('uapkg.json')).toBe(manifest);
+      };
+      await fixtureCli(game, ['link', selector, checkout]);
+      await refresh(checkout);
+      await fixtureCli(game, ['unlink', selector]);
+      await refresh(join(game, initial.directory));
+    }, 'shared');
+  },
+  60000,
+);
+
+it('syncs a saved shard patch, changed digest and removal without reinstalling', async () => {
+  await withRegistryProject(async (game) => {
+    await fixtureCli(game, ['add', 'common']);
+    const read = (file: string) => readFile(join(game, file), 'utf8');
+    const entry = JSON.parse(await fixtureCli(game, ['list', '--shards', '--json'])).data.shards[0];
+    const source = join(game, entry.path, 'shared/src/Extra.cpp');
+    const wrappers = async () =>
+      (await readdir(join(game, 'Source/UapkgShardRuntime', entry.runtime, 'Private'))).filter((file) =>
+        file.endsWith('.cxx'),
+      );
+    const refresh = async (count: number) => {
+      const lock = await read('uapkg.lock');
+      expect(JSON.parse(lock).rootShards.common).toBe(entry.id);
+      await fixtureCli(game, ['sync']);
+      expect(await wrappers()).toHaveLength(count);
+      expect(await read('uapkg.lock')).toBe(lock);
+      return JSON.parse(lock).shards[entry.id].patch;
+    };
+    expect(await wrappers()).toHaveLength(1);
+    await writeFile(source, '// extra translation unit\n');
+    await fixtureCli(game, ['patch', 'update', 'common']);
+    const saved = await refresh(2);
+    expect(saved.digest).toBeTruthy();
+    const declared = await read('uapkg.json');
+    const withoutPatch = { ...JSON.parse(declared), patchedDependencies: undefined };
+    await writeFile(join(game, 'uapkg.json'), JSON.stringify(withoutPatch));
+    expect(await fixtureCli(game, ['sync', '--json'], 1)).toContain('uapkg install');
+    await writeFile(join(game, 'uapkg.json'), declared);
+    await writeFile(source, '// changed translation unit\n');
+    await fixtureCli(game, ['patch', 'update', 'common']);
+    expect((await refresh(2)).digest).not.toBe(saved.digest);
+    await fixtureCli(game, ['patch', 'remove', 'common']);
+    expect(await refresh(1)).toBeUndefined();
+    await expect(readFile(source)).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 'shared');
 }, 60000);
 
 it('keeps registry shard patches isolated by version and suspends them for a development link', async () => {

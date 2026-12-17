@@ -128,7 +128,9 @@ function needsInstall(workspace: string, name: string, manifest: ProjectManifest
     const shard = location.entry;
     if (manifest.overrides?.[shard.override ?? shard.name]?.link) return false;
     return (
-      !existsSync(join(workspace, location.path, 'include/shard.h')) || Object.values(shard.shards ?? {}).some(missing)
+      (!existsSync(join(workspace, location.path, 'include/shard.h')) &&
+        !existsSync(join(workspace, location.path, 'shared/include/shard.h'))) ||
+      Object.values(shard.shards ?? {}).some(missing)
     );
   };
   return [

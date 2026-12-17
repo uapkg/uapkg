@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { cp, link, lstat, mkdtemp, readFile, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { projectStateDirectory, sha256, stateDirectoryExists } from '@uapkg/common';
-import { gitSnapshotIntegrity, validateShardSource } from '@uapkg/package-manifest';
+import { gitSnapshotIntegrity } from '@uapkg/package-manifest';
+import { readManagedShard } from '#installer/shards/ManagedShard.ts';
 import type { ShardLocation } from '#installer/shards/ShardLocation.ts';
 import { entryIdentity } from '#installer/core/LocalPluginCheckout.ts';
 import { protectRecordedSources } from '#installer/core/LocalSources.ts';
@@ -119,16 +120,19 @@ export async function recoverShard(workspace: string, location: ShardLocation, s
       throw new Error('Shard directory changed during recovery: ' + directory);
   };
   await check();
+  // Patches are applied after fetching the verified upstream, including during receipt recovery.
+  const source = await readManagedShard(staged, location.entry);
   const expected = await gitSnapshotIntegrity(staged);
   if ((await gitSnapshotIntegrity(directory)) !== expected) throw new Error('Files differ from the locked shard.');
   await shardDestination(workspace, location);
   await check();
   await record(workspace, location, expected, identity, true);
+  return source;
 }
 
 export async function recordShardPatch(workspace: string, location: ShardLocation, staged: string) {
   const { id, entry } = location;
-  await validateShardSource(staged);
+  await readManagedShard(staged, entry);
   const tracked = await gitSnapshotIntegrity(staged);
   const saved = await ownedShard(workspace, location);
   if (!saved || saved.id !== id || saved.integrity !== entry.integrity)
@@ -148,9 +152,10 @@ export async function publishShard(
   const backup = join(temp, 'old');
   const staged = join(temp, 'new');
   try {
+    let source;
     if (desired) {
       await cp(desired.directory, staged, { recursive: true, force: false });
-      await validateShardSource(staged);
+      source = await readManagedShard(staged, location.entry);
     }
     const before = await ownedShard(workspace, location);
     if (!!before !== (expectedDigest !== undefined)) throw new Error('Shard destination changed: ' + directory);
@@ -177,6 +182,7 @@ export async function publishShard(
       throw error;
     }
     if (before) await rm(backup, { recursive: true });
+    if (desired) return source;
   } finally {
     await rm(staged, { recursive: true, force: true });
     // If restoration failed the backup stays available.
@@ -207,5 +213,5 @@ export async function replaceShard(
   trackedDigest: string,
 ) {
   await verifyShardOwnership(workspace, location);
-  return publishShard(workspace, location, expectedDigest, { directory: desired, trackedDigest });
+  await publishShard(workspace, location, expectedDigest, { directory: desired, trackedDigest });
 }

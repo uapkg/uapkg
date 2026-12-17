@@ -82,14 +82,38 @@ it('isolates the same source across modules and versions and shares a diamond wi
   for (const file of sources) {
     expect(file).toMatch(/^u_[a-f0-9]{12}\.cpp$/);
     expect(wrapper[file]).toMatch(/^#ifdef UAPKG_SHARD_NS_[a-f0-9]+\n/);
-    expect(wrapper[file]).toContain('#define UAPKG_SHARD_NAMESPACE uapkg_shard_Inventory_');
-    expect(wrapper[file]).toContain('#pragma pop_macro("UAPKG_SHARD_NAMESPACE")\n#endif');
+    expect(wrapper[file]).toContain('#define UAPKG_PRIVATE uapkg_shard_Inventory_');
+    expect(wrapper[file]).toContain('#pragma pop_macro("UAPKG_PRIVATE")\n#endif');
   }
   for (const key of [v1, v2]) {
+    const version = key === v1 ? '1.0.0' : '2.0.0';
+    expect(aliases[key].files['binding.h']).toContain(`#define UAPKG_SHARD_VERSION "${version}"`);
     expect(aliases[key].files['binding.h']).toContain(`/i/${key}/s/include/shard.h"`);
     for (const file of ['Common.cpp', 'nested/Common.cpp'])
-      expect(sources.filter((path) => wrapper[path].includes(`/i/${key}/s/src/${file}"`))).toHaveLength(1);
+      expect(
+        sources.filter(
+          (path) =>
+            wrapper[path].includes(`/i/${key}/s/src/${file}"`) &&
+            wrapper[path].includes(`#define UAPKG_SHARD_VERSION "${version}"`),
+        ),
+      ).toHaveLength(1);
   }
+});
+
+it('uses the consumer alias for IDE facades and the parent shard alias for its own dependencies', async () => {
+  const { project, consumers, nodes, plan } = await fixture();
+  await descriptor(project, 'Game');
+  const before = (await plan())!.views.get('Inventory')!.name;
+  consumers[0].cppAliases = { counter: 'items' };
+  nodes['via-modern'].cppAliases = { counter: 'inner' };
+  const { views, aliases } = (await plan())!;
+  const inventory = views.get('Inventory')!;
+  expect(inventory.name).not.toBe(before);
+  expect(aliases[inventory.keys[token('v2')]].files['include/uapkg/counter.h']).toContain('namespace items =');
+  expect(aliases[views.get('Game')!.keys[token('v2')]].files['include/uapkg/counter.h']).toContain(
+    'namespace counter =',
+  );
+  expect(aliases[inventory.keys[token('via-modern')]].files['binding.h']).toContain('namespace inner =');
 });
 
 it('changes only affected module names for dependency and source-list changes', async () => {
@@ -119,10 +143,15 @@ it('keeps repeated diamonds flat and exposes header-only shards without compilin
     const left = 'left-' + i;
     const right = 'right-' + i;
     for (const branch of [left, right]) {
-      nodes[branch] = { name: branch, directory: nodes.v1.directory, shards: { [nodes[child].name]: child } };
+      nodes[branch] = {
+        name: branch,
+        version: '1.0.0',
+        directory: nodes.v1.directory,
+        shards: { [nodes[child].name]: child },
+      };
       sources.set(branch, []);
     }
-    nodes[name] = { name, directory: nodes.v1.directory, shards: { [left]: left, [right]: right } };
+    nodes[name] = { name, version: '1.0.0', directory: nodes.v1.directory, shards: { [left]: left, [right]: right } };
     sources.set(name, []);
     child = name;
   }

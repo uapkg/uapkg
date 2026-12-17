@@ -15,6 +15,13 @@ const engine = process.env.UAPKG_UNREAL_ENGINE_ROOT;
 
 async function makeProject(root: string) {
   const { consumers, nodes } = await shardProbe(root, join(root, 'Vendor'));
+  // Inventory gets v1 through the legacy facade and v2 through two paths.
+  nodes.v1!.consumer = {
+    privateDependencyModuleNames: ['Json'],
+    conditions: [{ target: 'Editor', privateDependencyModuleNames: ['Projects'] }],
+  };
+  nodes.v2!.consumer = { privateDependencyModuleNames: ['Core'], dynamicallyLoadedModuleNames: ['ImageWrapper'] };
+  nodes['via-modern']!.consumer = { dynamicallyLoadedModuleNames: ['ImageWrapper'] };
   const declaration = (owner: string, folder: string) => 'local:' + relative(owner, folder).split(sep).join('/');
   const requirements = (owner: string, edges: Record<string, string>) =>
     Object.fromEntries(
@@ -38,6 +45,7 @@ async function makeProject(root: string) {
         kind: 'shard',
         version: id === 'v2' ? '2.0.0' : '1.0.0',
         shards: requirements(node.directory, node.shards),
+        consumer: node.consumer,
       }),
     );
   }
@@ -79,9 +87,17 @@ public class ${module} : ModuleRules {
     public ${module}(ReadOnlyTargetRules Target) : base(Target) {
         PrivateDependencyModuleNames.Add("Core");
         UnityFileTypes |= UnityFileType.CXX;
-        ${Object.keys(shards)
-          .map((key) => `Uapkg.AddShard(this, "${key}", ConditionalAddModuleDirectory);`)
-          .join('\n        ')}
+        Uapkg.AddShards(this, ConditionalAddModuleDirectory, ${Object.keys(shards)
+          .reverse()
+          .map((key) => JSON.stringify(key))
+          .join(', ')});
+        // Re-selecting a previously visited node must not import it a second time.
+        Uapkg.AddShard(this, "counter", ConditionalAddModuleDirectory);
+        if (PrivateDependencyModuleNames.FindAll(n => n == "Core").Count != 1 ||
+            PrivateDependencyModuleNames.FindAll(n => n == "Json").Count != ${name === 'Crafting' ? 0 : 1} ||
+            PrivateDependencyModuleNames.FindAll(n => n == "Projects").Count != (Target.Type == TargetType.Editor ? ${name === 'Crafting' ? 0 : 1} : 0) ||
+            DynamicallyLoadedModuleNames.FindAll(n => n == "ImageWrapper").Count != ${name === 'Serialization' ? 0 : 1})
+            throw new BuildException("Incorrect shard dependencies for ${module}");
         PrivateDefinitions.Add("PROBE_OWNER=${name}");
     }
 }
@@ -91,7 +107,7 @@ public class ${module} : ModuleRules {
     await put(
       join(src, 'Private', 'Second' + name + '.cxx'),
       `#include "uapkg/counter.h"
-int* Second${name}() { return uapkg::counter::Counter(); }
+int* Second${name}() { return uapkg::pkg::counter::Counter(); }
 `,
     );
     await put(
@@ -112,19 +128,19 @@ ${
     ? `
 #include "uapkg/@scope/legacy.h"
 #include "uapkg/via-modern.h"
-int* ProbeLegacy() { return uapkg::scope_legacy::Counter(); }
+int* ProbeLegacy() { return uapkg::org::scope::legacy::Counter(); }
 static bool Nested() {
-    return uapkg::scope_legacy::Version() == 1 && uapkg::via_modern::Version() == 2
-        && uapkg::scope_legacy::Counter() != uapkg::counter::Counter()
-        && uapkg::via_modern::Counter() == uapkg::counter::Counter();
+    return uapkg::org::scope::legacy::Version() == 1 && uapkg::pkg::via_modern::Version() == 2
+        && uapkg::org::scope::legacy::Counter() != uapkg::pkg::counter::Counter()
+        && uapkg::pkg::via_modern::Counter() == uapkg::pkg::counter::Counter();
 }`
     : ''
 }
 int* Second${name}();
 int* Probe${name}() {
-    if (Second${name}() != uapkg::counter::Counter()) return nullptr;
-    if (uapkg::counter::Version() != ${name === 'Serialization' ? 1 : 2}${name === 'Inventory' ? ' || !Nested()' : ''}) return nullptr;
-    return uapkg::counter::Counter();
+    if (Second${name}() != uapkg::pkg::counter::Counter()) return nullptr;
+    if (uapkg::pkg::counter::Version() != ${name === 'Serialization' ? 1 : 2}${name === 'Inventory' ? ' || !Nested()' : ''}) return nullptr;
+    return uapkg::pkg::counter::Counter();
 }
 `,
     );
@@ -187,8 +203,8 @@ static int CheckCounters() {
     if (!I || !C || !S || I == C || I == S || C == S) return 1;
     int* L = ProbeLegacy();
     if (!L || L == I || L == C || L == S) return 4;
-    int* G = uapkg::counter::Counter();
-    if (uapkg::counter::Version() != 1 || !G || G == I || G == C || G == S || G == L || ++*G != 1) return 5;
+    int* G = uapkg::pkg::counter::Counter();
+    if (uapkg::pkg::counter::Version() != 1 || !G || G == I || G == C || G == S || G == L || ++*G != 1) return 5;
     if (++*I != 1 || ++*C != 1 || ++*S != 1 || ++*L != 1) return 2;
     return ++*ProbeInventory() == 2 && ++*ProbeCrafting() == 2 && ++*ProbeSerialization() == 2 && ++*ProbeLegacy() == 2 ? 0 : 3;
 }
@@ -255,7 +271,7 @@ static FGameCheck GameCheck;
   // Exercise the portable renderer separately. The fixture's temporary version
   // overrides are intentionally unsuitable for a full vendor install.
   consumers.push({ directory: root, shards: { counter: 'v1' } });
-  const vendor = () => writeShardBindings(root, consumers, nodes, true, undefined, true);
+  const vendor = () => writeShardBindings(root, consumers, nodes, true, undefined, 'vendor');
   return { project, vendor };
 }
 
@@ -324,7 +340,7 @@ async function inspectRiderExport(root: string) {
     for (const unit of await readdir(view.Directory)) {
       if (!unit.endsWith('.cpp')) continue;
       const text = await readFile(join(view.Directory, unit), 'utf8');
-      expect(text).toContain('#define UAPKG_SHARD_NAMESPACE uapkg_shard_' + name + '_');
+      expect(text).toContain('#define UAPKG_PRIVATE uapkg_shard_' + name + '_');
       const source = text.match(/#include "([^"]+\/s\/src\/[^"]+\.cpp)"/)?.[1];
       if (!source) throw new Error('Missing linked shard source in ' + unit);
       sources.push(

@@ -2,8 +2,12 @@ import { formatCliPathArgument, prettyBytes } from '@uapkg/common';
 import type { PatchSelection, PluginPatchChange } from '@uapkg/installer';
 import { patchFileByteLength, type PatchFile } from '@uapkg/package-manifest';
 
-export const refreshShardBindings =
-  '\nRun "uapkg install" to regenerate shard bindings for the changed C++ source list.';
+export const refreshShardBindings = '\nRun "uapkg sync" to regenerate shard bindings for the changed C++ source list.';
+
+/** Adding or removing an entry header also changes the generated runtime facade. */
+export function affectsShardBindings(path: string) {
+  return /^(?:shared\/)?(?:src\/.+\.cpp|include\/shard\.h)$/.test(path);
+}
 
 export function formatPatchBytes(bytes: number): string {
   if (bytes < 1000) return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;

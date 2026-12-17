@@ -1,6 +1,6 @@
 import { PackageNameSchema, PackageVersionSchema } from '@uapkg/common-schema';
 import { z } from 'zod';
-import { DependencySchema } from '#package-manifest-schema/manifest/DependencySchema.ts';
+import { DependencySchema, ShardDependencySchema } from '#package-manifest-schema/manifest/DependencySchema.ts';
 import {
   IntegrationEntrySchema,
   LifecycleSchema,
@@ -8,6 +8,9 @@ import {
 } from '#package-manifest-schema/manifest/Lifecycle.ts';
 import { ManifestKindSchema } from '#package-manifest-schema/manifest/ManifestKind.ts';
 import { PublishSchema } from '#package-manifest-schema/manifest/PublishSchema.ts';
+
+export const dependencyName = PackageNameSchema.transform((name): string => name);
+const dependencies = z.record(dependencyName, DependencySchema).optional();
 
 /**
  * Fields shared by all manifest kinds.
@@ -31,15 +34,10 @@ export const BaseManifestSchema = z.looseObject({
     .optional(),
   private: z.boolean().optional(),
   publish: PublishSchema.optional(),
-  dependencies: z.record(z.string(), DependencySchema).optional(),
-  devDependencies: z.record(z.string(), DependencySchema).optional(),
-  peerDependencies: z.record(z.string(), DependencySchema).optional(),
-  shards: z
-    .record(
-      PackageNameSchema.transform((name): string => name),
-      DependencySchema.refine((source) => !source.path, 'Shards have no install path override.'),
-    )
-    .optional(),
+  dependencies,
+  devDependencies: dependencies,
+  peerDependencies: dependencies,
+  shards: z.record(dependencyName, ShardDependencySchema).optional(),
 });
 
 export type BaseManifest = z.infer<typeof BaseManifestSchema>;

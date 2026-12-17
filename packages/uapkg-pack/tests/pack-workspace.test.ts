@@ -50,7 +50,7 @@ function fixture() {
     version: '3.1.0',
     shards: { counter: 'catalog:legacy' },
   });
-  write('Shards/Common/include/shard.h', 'namespace UAPKG_SHARD_NAMESPACE {}');
+  write('Shards/Common/include/shard.h', 'namespace UAPKG_PRIVATE {}');
   const cwd = join(root, 'Plugins/Inventory');
   const outFile = join(root, 'package.tgz');
   const unpack = async () => {
@@ -101,12 +101,72 @@ it('rewrites named catalog declarations inside a workspace shard', async () => {
   expect((await unpack()).shards).toEqual({ counter: '^1' });
 });
 
+it('preserves shared module declarations when publishing a workspace runtime with workspace and catalog edges', async () => {
+  const { root, outFile, unpack, write } = fixture();
+  const source = {
+    kind: 'shard',
+    name: 'suite',
+    version: '1.0.0',
+    shared: { publicDependencyModuleNames: ['Json'], privateDependencyModuleNames: ['Projects'] },
+    shards: { common: 'workspace:^', counter: 'catalog:legacy' },
+  };
+  write('Shards/Common/shared/include/shard.h', 'namespace UAPKG_SHARED {}');
+  write('Shards/Common/shared/src/State.cpp', '// mixed runtime');
+  write('Shards/Suite/uapkg.json', source);
+  write('Shards/Suite/shared/include/shard.h', 'namespace UAPKG_SHARED {}');
+  write('Shards/Suite/shared/src/Suite.cpp', '// shared-only runtime');
+  const cwd = join(root, 'Shards/Suite');
+  const result = await pack({ cwd, outFile });
+  expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+  expect(await unpack()).toEqual({ ...source, shards: { common: '^3.1.0', counter: '^1' } });
+  expect(JSON.parse(readFileSync(join(cwd, 'uapkg.json'), 'utf8'))).toEqual(source);
+});
+
+it('publishes aliases on portable shard declarations without editing the workspace', async () => {
+  const { cwd, outFile, write, unpack } = fixture();
+  const shards = {
+    common: { version: 'workspace:*', alias: 'Common' },
+    counter: { version: 'catalog:legacy', alias: 'Legacy' },
+    mesh: { version: 'catalog:', alias: 'Meshes' },
+  };
+  write('Plugins/Inventory/uapkg.json', { ...defaults, shards });
+  const result = await pack({ cwd, outFile });
+  expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+  expect((await unpack()).shards).toEqual({
+    common: { version: '3.1.0', alias: 'Common' },
+    counter: { version: '^1', alias: 'Legacy' },
+    mesh: { ...external, alias: 'Meshes' },
+  });
+  expect(JSON.parse(readFileSync(join(cwd, 'uapkg.json'), 'utf8')).shards).toEqual(shards);
+});
+
+it.each(['plugin', 'shard'])('identifies invalid and conflicting C++ aliases before packing a %s', async (kind) => {
+  const { root, outFile, write } = fixture();
+  const location = kind === 'plugin' ? 'Plugins/Inventory' : 'Shards/Common';
+  const cwd = join(root, location);
+  const name = kind === 'plugin' ? 'inventory' : 'common';
+  const check = async (alias: string) => {
+    const shards = { '@org/math': { version: '^1', alias: 'math' }, utils: { version: '^2', alias } };
+    write(location + '/uapkg.json', { ...defaults, kind, name, shards });
+    return pack({ cwd, outFile });
+  };
+  const invalid = await check('class');
+  expect(invalid.ok).toBe(false);
+  expect(JSON.stringify(invalid.diagnostics)).toContain('shards.utils.alias');
+  const collision = await check('math');
+  expect(collision).toMatchObject({ ok: false, diagnostics: [{ code: 'MANIFEST_INVALID' }] });
+  const details = JSON.stringify(collision.diagnostics);
+  for (const part of ['@org/math', 'utils', 'alias']) expect(details).toContain(part);
+  expect(existsSync(outFile)).toBe(false);
+  expect((await check('math_tools')).ok).toBe(true);
+});
+
 it('keeps nested workspace packages out of the parent archive', async () => {
   const { root, cwd, outFile, write, unpack } = fixture();
   write('uapkg.json', { kind: 'project', name: 'game', version: '1.0.0', workspaces: ['Plugins/**'] });
   write('Plugins/Inventory/uapkg.json', { ...defaults, shards: { common: 'workspace:~' } });
   write('Plugins/Inventory/Common/uapkg.json', { kind: 'shard', name: 'common', version: '1.2.3' });
-  write('Plugins/Inventory/Common/include/shard.h', 'namespace UAPKG_SHARD_NAMESPACE {}');
+  write('Plugins/Inventory/Common/include/shard.h', 'namespace UAPKG_PRIVATE {}');
   const result = await pack({ cwd, outFile });
   expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
   expect((await unpack()).shards).toEqual({ common: '~1.2.3' });

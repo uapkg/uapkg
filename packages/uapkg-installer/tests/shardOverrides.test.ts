@@ -33,9 +33,9 @@ import type { RegistryCore } from '@uapkg/registry-core';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { Installer } from '../src/core/Installer.ts';
 import { textPatch } from '../src/patch/ApplyPluginPatch.ts';
-import { pluginInstallPath } from '../src/core/LocalPluginCheckout.ts';
+import { entryIdentity, pluginInstallPath } from '../src/core/LocalPluginCheckout.ts';
 import { shardLocations } from '../src/shards/ShardLocation.ts';
-import { verifyShardOwnership } from '../src/shards/ShardStore.ts';
+import { recoverShard, verifyShardOwnership } from '../src/shards/ShardStore.ts';
 
 const snapshot = vi.hoisted(() => vi.fn());
 vi.mock(import('@uapkg/package-manifest'), async (load) => ({ ...(await load()), acquireGitSource: snapshot }));
@@ -48,7 +48,7 @@ const id = '1'.repeat(64);
 const project = { kind: 'project', name: 'game', version: '1.0.0' };
 const destination = 'Vendor/Common';
 const header = 'include/shard.h';
-const original = '#pragma once\nnamespace UAPKG_SHARD_NAMESPACE {}\n';
+const original = '#pragma once\nnamespace UAPKG_PRIVATE {}\n';
 const modified = original + '// edited\n';
 const rule = 'common@^1';
 let root: string, workspace: string, item: LockShard;
@@ -165,13 +165,21 @@ it('uses only the selected path, refreshes links in place, and relocates a manag
   expect(existsSync(path('Vendor/Unused'))).toBe(false);
   await cp(join(root, 'upstream'), join(root, 'dev'), { recursive: true });
   await writeFile(path('../dev', header), modified);
+  await writeFile(
+    path('../dev/uapkg.json'),
+    JSON.stringify({ kind: 'shard', name: 'common', version: '2.3.4-dev.1+local' }),
+  );
   const linked = { ...options(), manifest: manifest(destination, '../dev') };
   await installer.refreshShardBindings(graph, graph, linked);
   expect(await binding()).toContain('/dev/include/shard.h');
+  expect(await binding()).toContain('#define UAPKG_SHARD_VERSION "2.3.4-dev.1+local"');
+  expect(await binding()).toContain('#define UAPKG_SHARD_VERSION_PATCH 4');
+  expect(graph.shards![id].version).toBe('1.0.0');
   expect(await read(destination, header)).toBe(original);
   await expect(installer.refreshShardBindings(graph, graph, { ...linked, frozen: true })).rejects.toThrow('Frozen');
   await installer.refreshShardBindings(graph, graph, options());
   expect(await binding()).toContain('Vendor/Common/include/shard.h');
+  expect(await binding()).toContain('#define UAPKG_SHARD_VERSION "1.0.0"');
   expect(snapshot).toHaveBeenCalledTimes(1);
   const moved = lock({ ...item, path: undefined });
   await successful(moved, graph, { manifest: manifest('') });
@@ -298,6 +306,10 @@ it('compiles one copy when two version links and a local shard share a physical 
     const { integrity, local } = await readLocalPackage(workspace, name, name, 'shard');
     return { name, version: '1.0.0', local, integrity, registry: 'default', shards: { common: child } };
   };
+  await mkdir(path('../upstream/shared/include'), { recursive: true });
+  await mkdir(path('../upstream/shared/src'));
+  await writeFile(path('../upstream/shared/include/shard.h'), '// shared API');
+  await writeFile(path('../upstream/shared/src/State.cpp'), '// shared state');
   const checkout = await readLocalPackage(workspace, '../upstream', 'common', 'shard');
   const graph = LockfileSchema.parse({
     lockfileVersion: 4,
@@ -323,10 +335,27 @@ it('compiles one copy when two version links and a local shard share a physical 
     overrides: { 'common@1.1.0': 'link:../upstream', 'common@^2': 'link:../upstream' },
   });
   await successful(graph, null, { manifest: linked });
-  const { consumers } = JSON.parse(await read('.uapkg/state/shards/bindings.json'));
+  const { consumers, nodes } = JSON.parse(await read('.uapkg/state/shards/bindings.json'));
   const { common, pricing, crafting } = consumers[0].shards;
-  expect(pricing.slice(1)).toEqual(common);
-  expect(crafting.slice(1)).toEqual(common);
+  expect(nodes[pricing].dependencies).toEqual([common]);
+  expect(nodes[crafting].dependencies).toEqual([common]);
+  expect(nodes[common].aliases).toEqual([old, modern].map((key) => sha256(key).slice(0, 16)).sort());
+  const runtime = nodes[common].modules[0];
+  const generated = async () =>
+    (await readdir(path('Source/UapkgShardRuntime'))).filter((f) => f.startsWith('UapkgRt_'));
+  expect(await generated()).toEqual([runtime]);
+  // Dropping the direct local edge makes a linked pin the canonical binding of the same checkout.
+  const { [id]: removed, ...pins } = graph.shards!;
+  expect(removed.local).toBe('../upstream');
+  const linkedOnly = { ...graph, rootShards: { pricing: a, crafting: b }, shards: pins };
+  await successful(linkedOnly, graph, {
+    manifest: { ...linked, shards: { pricing: linked.shards!.pricing, crafting: linked.shards!.crafting } },
+  });
+  const rebound = JSON.parse(await read('.uapkg/state/shards/bindings.json'));
+  const other = rebound.nodes[pricing].dependencies[0];
+  expect(other).not.toBe(common);
+  expect(rebound.nodes[other].modules[0]).toBe(runtime);
+  expect(await generated()).toEqual([runtime]);
   expect(snapshot).not.toHaveBeenCalled();
   expect(await read('../upstream', header)).toBe(original);
 });
@@ -437,6 +466,52 @@ it('reports shard patch conflicts and installs pristine bytes only when requeste
     value: { ignoredPatchFailures: ['shard:' + id] },
   });
   expect(await read(destination, header)).toBe(original);
+});
+
+it('binds a runtime from a development link and preserves unrecorded cache edits on recovery', async () => {
+  const graph = lock();
+  const location = shardLocations(graph.shards).get(id)!;
+  await successful(graph);
+  const folder = path(destination);
+  await mkdir(join(folder, 'shared/include'), { recursive: true });
+  await mkdir(join(folder, 'shared/src'));
+  await writeFile(join(folder, 'shared/include/shard.h'), '// shared header');
+  await writeFile(join(folder, 'shared/src/State.cpp'), '// state');
+  const staged = join(root, 'staged');
+  await cp(folder, staged, { recursive: true });
+  const linked = { manifest: manifest(destination, '../staged') };
+  await successful(graph, graph, { ...linked, dryRun: true });
+  expect(await binding()).not.toContain('shared.h');
+  await successful(graph, graph, linked);
+  expect(await binding()).toContain('shared.h');
+  const unit = async (name: string) => {
+    const dir = path('Source/UapkgShardRuntime', name, 'Private');
+    return readFile(
+      join(
+        dir,
+        (await readdir(dir)).find((file) => file.endsWith('.cxx'))!,
+      ),
+      'utf8',
+    );
+  };
+  const key = sha256(id).slice(0, 16);
+  const active = async () => JSON.parse(await read('.uapkg/state/shards/bindings.json')).nodes[key].modules[0];
+  const linkedModule = await active();
+  expect(linkedModule).not.toBe('UapkgRt_' + key);
+  expect(await unit(linkedModule)).toContain('staged/shared/src/State.cpp');
+  const cached = await execute(graph, graph);
+  expect(cached.ok).toBe(true);
+  expect(JSON.stringify(cached.diagnostics)).toMatch(/Preserved modified shard/);
+  expect(await active()).toBe('UapkgRt_' + key);
+  expect(await unit(await active())).toContain('Vendor/Common/shared/src/State.cpp');
+  expect(existsSync(path('Source/UapkgShardRuntime', linkedModule))).toBe(false);
+  await rm(path('.uapkg/state'), { recursive: true });
+  const identity = (await entryIdentity(folder))!;
+  await expect(recoverShard(workspace, location, join(root, 'upstream'), identity)).rejects.toThrow('Files differ');
+  await writeFile(join(staged, 'shared/src/State.cpp'), 'UCLASS() class UUnexpected {};');
+  await expect(recoverShard(workspace, location, staged, identity)).rejects.toThrow('reflection');
+  expect(await entryIdentity(folder)).toBe(identity);
+  expect(existsSync(path('.uapkg/state/shard-receipts'))).toBe(false);
 });
 
 it('recovers a patched Git shard at a custom path and preserves unverified changes even with force', async () => {

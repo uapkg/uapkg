@@ -1,14 +1,17 @@
 import { z } from 'zod';
 import type { Brand } from '#common-schema/brand/Brand.ts';
+import { PACKAGE_NAME_SEGMENT } from '#common-schema/primitives/PackageName.ts';
 
 /**
  * Branded type for a scoped-organization name (the `@org` in `@org/pkg`).
- * Follows npm-style scope rules: lowercase alphanumerics, hyphens, underscores;
- * must start with an alphanumeric.
+ * Uses the same segment grammar as the package name.
  */
 export type OrgName = Brand<string, 'OrgName'>;
 
 export const OrgNameSchema = z
   .string()
-  .regex(/^[a-z0-9][a-z0-9-_]*$/, 'Organization name must be lowercase alphanumeric with hyphens or underscores')
+  .regex(
+    new RegExp(`^${PACKAGE_NAME_SEGMENT}$`),
+    'Use lowercase letters and digits with single hyphens only between them',
+  )
   .brand('OrgName');

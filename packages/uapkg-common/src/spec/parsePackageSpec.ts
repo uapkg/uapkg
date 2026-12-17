@@ -1,11 +1,4 @@
-import {
-  OrgNameSchema,
-  type PackageName,
-  PackageNameSchema,
-  type PackageSpec,
-  type VersionRange,
-  VersionRangeSchema,
-} from '@uapkg/common-schema';
+import { type PackageSpec, PackageSpecSchema, type VersionRange, VersionRangeSchema } from '@uapkg/common-schema';
 import {
   createInvalidOrgNameDiagnostic,
   createInvalidPackageSpecDiagnostic,
@@ -65,21 +58,14 @@ export function parsePackageSpec(input: string): Result<PackageSpec> {
     }
   }
 
-  // Validate the pieces via their schemas
-  let org: PackageSpec['org'];
-  if (orgRaw !== undefined) {
-    const orgResult = OrgNameSchema.safeParse(orgRaw);
-    if (!orgResult.success) {
-      return fail([createInvalidOrgNameDiagnostic(input, orgRaw)]);
-    }
-    org = orgResult.data;
+  // Validate the complete name, including the scope but excluding the version selector.
+  const spec = PackageSpecSchema.safeParse({ org: orgRaw, name: nameRaw });
+  if (!spec.success) {
+    const issue = spec.error.issues[0];
+    if (orgRaw !== undefined && issue?.path[0] === 'org') return fail([createInvalidOrgNameDiagnostic(input, orgRaw)]);
+    return fail([createInvalidPackageSpecDiagnostic(input, issue?.message ?? 'invalid package name')]);
   }
-
-  const nameResult = PackageNameSchema.safeParse(nameRaw);
-  if (!nameResult.success) {
-    return fail([createInvalidPackageSpecDiagnostic(input, `invalid package name "${nameRaw}"`)]);
-  }
-  const name: PackageName = nameResult.data;
+  const { org, name } = spec.data;
 
   let range: VersionRange | undefined;
   if (rangeRaw !== undefined) {

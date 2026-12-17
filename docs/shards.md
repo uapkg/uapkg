@@ -1,20 +1,21 @@
 # Shards for Unreal Engine
 
-A shard is a C++ source package that a module compiles privately. It can have headers,
-implementation files and dependencies on other shards. A shard has no Unreal module,
-plugin descriptor, reflected types, assets or automatic lifecycle hooks. Use a plugin
-when consumers need those features or a single shared runtime service.
+A shard is a C++ source package that a module compiles privately by default. It can have headers,
+implementation files and dependencies on other shards. A shard ships without Unreal
+module rules, plugin descriptors, reflected types, assets or automatic lifecycle hooks. Use a plugin
+when consumers need those features. Any shard can opt into a
+[shared runtime](#share-state-across-modules) for state that spans consuming modules.
 
 ## Author a shard
 
-In a new folder, run `uapkg init --kind shard --name common`. Add the public entry
+In a new folder, run `uapkg init --kind shard --name common`. For a private API, add the public entry
 header at `include/shard.h`. Use relative includes for other headers. Put all externally
-linked definitions inside `UAPKG_SHARD_NAMESPACE` so uapkg can isolate each compiled instance.
+linked definitions inside `UAPKG_PRIVATE` so uapkg can isolate each compiled instance.
 
 ```cpp
 #pragma once
 
-namespace UAPKG_SHARD_NAMESPACE {
+namespace UAPKG_PRIVATE {
     int NextCounter();
 }
 ```
@@ -24,7 +25,7 @@ For compiled code, create `src/Counter.cpp`. Header-only shards can omit `src/`.
 ```cpp
 #include "../include/shard.h"
 
-namespace UAPKG_SHARD_NAMESPACE {
+namespace UAPKG_PRIVATE {
     int NextCounter() {
         static int Count = 0;
         return ++Count;
@@ -59,11 +60,23 @@ still need `--shard` for shards and accept a branch or full commit and an option
 subdirectory. Explicit local sources are read directly. Projects pointing to the same
 checkout see the same source edits.
 
-In each consuming module's `.Build.cs` constructor, add one call per direct shard.
+In the consuming module's `.Build.cs` constructor, select the direct shards that
+module uses. Place the call after your other module dependencies.
 
 ```csharp
 Uapkg.AddShard(this, "common", ConditionalAddModuleDirectory);
 ```
+
+For several shards, pass their package names after the callback.
+
+```csharp
+Uapkg.AddShards(this, ConditionalAddModuleDirectory, "common", "@acme/pricing");
+```
+
+Both forms can appear in the same constructor. Repeated selections and
+dependencies reached by several paths compile once per resolved instance.
+Declaring a transitive dependency directly also makes its header available to
+this module. Use the original package name even when you set a C++ alias.
 
 In a private source file, include its generated header and call the public function.
 
@@ -71,15 +84,11 @@ In a private source file, include its generated header and call the public funct
 #include "uapkg/common.h"
 
 int NextInventoryId() {
-    return uapkg::common::NextCounter();
+    return uapkg::pkg::common::NextCounter();
 }
 ```
 
-For a name such as `super-common-methods`, the header is
-`"uapkg/super-common-methods.h"` and the alias is `uapkg::super_common_methods`.
-The alias drops an initial `@`, replaces runs of hyphens and slashes with an underscore,
-and prefixes an underscore for leading digits and C++ keywords. Choose distinct aliases
-within each direct dependency list. Keep shard types out of public module interfaces.
+Keep shard types out of public module interfaces.
 
 A [workspace](workspaces.md) can contain plugin and shard packages. Each member
 explicitly declares the shards it uses. For example, a plugin can reference a
@@ -87,6 +96,90 @@ project-owned shard with `"pricing": "workspace:^"` and a centrally chosen range
 with `"counter": "catalog:legacy"` in its `shards` map. The same
 `Uapkg.AddShard` call works for either source. The project manifest owns
 `Source/` modules. Membership never grants access to the project's other shards.
+
+### Request Unreal modules for private code
+
+A shard with an `include/shard.h` can declare the Unreal modules its private
+code needs. For example, this shard links Json for all targets, requests
+ImageWrapper for dynamic loading, and adds PropertyEditor only for Editor builds.
+
+```json
+{
+  "kind": "shard",
+  "name": "reporting",
+  "version": "1.0.0",
+  "consumer": {
+    "privateDependencyModuleNames": ["Json"],
+    "dynamicallyLoadedModuleNames": ["ImageWrapper"],
+    "conditions": [{ "target": "Editor", "privateDependencyModuleNames": ["PropertyEditor"] }]
+  }
+}
+```
+
+`consumer` uses the same [target filters](#select-dependencies-for-an-unreal-target)
+as `shared`. Each consuming Unreal module receives the matching requirements of
+its selected private code, including nested private dependencies. The traversal
+stops at a shared-only API. A mixed shard uses `consumer` for its private code
+and `shared` for the generated runtime. A shared-only shard uses `shared` alone.
+The dynamic list tells Unreal which modules your code can load. Your code still
+loads them through the module manager.
+
+These imports affect the whole consuming Unreal module. `consumer` disallows
+`publicDependencyModuleNames`, `publicDefinitions` and `privateDefinitions`, even
+in conditions. Engine modules can expose their own public definitions. Check
+your existing module rules for conflicts. A single target cannot both link
+and dynamically load the same module.
+
+## Scoped names and aliases
+
+Unscoped packages live under `pkg`. Scoped packages live under `org` followed
+by their organization name. A project or shard can depend on `acme` and
+`@acme/common` together. Each part uses lowercase letters and digits with
+single interior hyphens. The generated C++ identifier replaces each hyphen
+with an underscore and prefixes leading digits and C++ keywords with an
+underscore. Keep the original package name in includes and `Uapkg.AddShard`.
+
+| Package            | Header                       | Game or plugin                 | Inside another shard          |
+| ------------------ | ---------------------------- | ------------------------------ | ----------------------------- |
+| `acme`             | `"uapkg/acme.h"`             | `uapkg::pkg::acme`             | `deps::pkg::acme`             |
+| `@acme/common`     | `"uapkg/@acme/common.h"`     | `uapkg::org::acme::common`     | `deps::org::acme::common`     |
+| `acme-common`      | `"uapkg/acme-common.h"`      | `uapkg::pkg::acme_common`      | `deps::pkg::acme_common`      |
+| `@acme/math-utils` | `"uapkg/@acme/math-utils.h"` | `uapkg::org::acme::math_utils` | `deps::org::acme::math_utils` |
+
+For a shorter name, set `alias` in the manifest that declares the dependency.
+
+```json
+{
+  "shards": {
+    "@acme/common": { "version": "^2.0.0", "alias": "core" },
+    "acme": "^1.0.0"
+  }
+}
+```
+
+Run `uapkg install`. A game module still adds `"@acme/common"` and includes
+`"uapkg/@acme/common.h"`. The alias replaces the package namespace for this
+consumer. For a private function, the game calls `uapkg::core::NextCounter()`.
+Another shard with the same declaration calls `deps::core::NextCounter()`.
+Other consumers can choose their own aliases while using the same resolved
+runtime and state.
+
+For shared functions, append `::shared` to the package namespace. The same
+dependency syntax works in a shard's private code and its shared implementation.
+
+| Dependency                       | Game or plugin                                    | Inside another shard                             |
+| -------------------------------- | ------------------------------------------------- | ------------------------------------------------ |
+| `common`                         | `uapkg::pkg::common::shared::GetRegistry()`       | `deps::pkg::common::shared::GetRegistry()`       |
+| `@acme/common`                   | `uapkg::org::acme::common::shared::GetRegistry()` | `deps::org::acme::common::shared::GetRegistry()` |
+| `@acme/common` with alias `core` | `uapkg::core::shared::GetRegistry()`              | `deps::core::shared::GetRegistry()`              |
+
+Choose one C++ identifier starting with a letter. Avoid keywords, double
+underscores and the `UAPKG_` prefix. The exact aliases `pkg` and `org` are
+reserved. Packages named `pkg` or `org` remain valid and resolve under `pkg`.
+Each alias must be unique within the declaring manifest. For Git and
+local sources add `alias` beside `git` or `local`. For a workspace or catalog
+reference use `{ "version": "workspace:*", "alias": "tools" }` or
+`{ "version": "catalog:legacy", "alias": "older_tools" }`.
 
 ## Nested versions and state
 
@@ -106,8 +199,8 @@ Use the child through the generated `deps` alias inside the parent namespace.
 ```cpp
 #pragma once
 
-namespace UAPKG_SHARD_NAMESPACE {
-    inline int NextPriceId() { return deps::common::NextCounter(); }
+namespace UAPKG_PRIVATE {
+    inline int NextPriceId() { return deps::pkg::common::NextCounter(); }
 }
 ```
 
@@ -119,6 +212,324 @@ The helper binds each parent to its own children.
 - Two paths to the same resolved Common v2 inside Inventory share a counter. Separate source files in Inventory see that same counter.
 - A second Unreal module gets a separate counter even when it uses the same v2 files.
 - Static state lasts for the lifetime of its compiled instance. Multiple worlds or tests in the same process and module can share it.
+
+## Read package names and versions
+
+uapkg reads the manifest from the source being built. A temporary `link:`
+exposes the checkout's own version while the lockfile retains the upstream pin.
+For example, a checkout at `2.3.4-beta.1+local` provides the following values
+while compiling its private or shared code.
+
+| Macro                       | Example value          |
+| --------------------------- | ---------------------- |
+| `UAPKG_SHARD_NAME`          | `"@team/pricing"`      |
+| `UAPKG_SHARD_VERSION`       | `"2.3.4-beta.1+local"` |
+| `UAPKG_SHARD_VERSION_MAJOR` | `2`                    |
+| `UAPKG_SHARD_VERSION_MINOR` | `3`                    |
+| `UAPKG_SHARD_VERSION_PATCH` | `4`                    |
+
+The generated wrapper saves and restores each macro around the shard's own
+header or implementation. Use C++ constants to inspect a dependency. For
+example, Pricing can check the version of Common selected for its own edge.
+
+```cpp
+namespace UAPKG_PRIVATE {
+    static_assert(deps::pkg::common::version::major >= 2);
+    inline constexpr auto& LibraryName = deps::pkg::common::package::name;
+}
+```
+
+In a consuming Unreal module, include `"uapkg/common.h"` and use
+`uapkg::pkg::common::package::name` and `uapkg::pkg::common::package::version`.
+The generated `version` namespace exposes `major`, `minor`, `patch` and
+`string`, which is the same full version as `package::version`. The strings
+are narrow character arrays. Metadata stays at package level for private,
+shared-only and mixed shards. With an alias such as `core`, the version check
+becomes `deps::core::version::major`.
+
+Inside each package namespace, uapkg reserves `shared`, `deps`, `package` and
+`version` for generated bindings. Keep your own declarations clear of those
+names. All four remain valid package names. For example, a package named
+`shared` lives at `uapkg::pkg::shared` and exposes its name at
+`uapkg::pkg::shared::package::name`.
+
+## Share state across modules
+
+Suppose two incompatible versions of a testing framework need one test registry.
+Keep the framework code in each version's ordinary `include/` and `src/`. Declare
+`"shards": { "common": "^1.0.0" }` in both framework versions. When both resolve
+to the same release from the same registry, they share the test registry object.
+Another framework requiring Common v2 gets separate storage. To develop with
+sibling checkouts, use `"shards": { "common": "local:../Common" }`.
+
+For a shared-only version of Common, create these three files in `Common/`. Omit the
+private `include/shard.h` and `src/`. Each resolved runtime gets one generated
+Unreal module. Every consumer of that instance reaches the same storage.
+
+**`uapkg.json`**
+
+```json
+{
+  "kind": "shard",
+  "name": "common",
+  "version": "1.0.0",
+  "shared": {
+    "publicDependencyModuleNames": ["Core"]
+  }
+}
+```
+
+**`shared/include/shard.h`**
+
+```cpp
+#pragma once
+#include "CoreMinimal.h"
+
+namespace UAPKG_SHARED {
+    struct FRegistry {
+        TArray<FString> Names;
+        int32 Passed = 0;
+    };
+    UAPKG_EXPORT FRegistry& GetRegistry();
+}
+```
+
+**`shared/src/Registry.cpp`**
+
+```cpp
+#include "../include/shard.h"
+
+namespace UAPKG_SHARED {
+    FRegistry& GetRegistry() {
+        static FRegistry Registry;
+        return Registry;
+    }
+}
+```
+
+Inside either framework's `UAPKG_PRIVATE` namespace, call `deps::pkg::common::shared::GetRegistry()`.
+A game or plugin module that declares `common` directly can call
+`Uapkg.AddShard(this, "common", ConditionalAddModuleDirectory)` and use the same object.
+
+```cpp
+#include "uapkg/common.h"
+
+void RecordPass() {
+    ++uapkg::pkg::common::shared::GetRegistry().Passed;
+}
+```
+
+To make Common a **mixed shard**, add the private `include/shard.h` and optional
+`src/` alongside `shared/`. The private API lives under `uapkg::pkg::common`.
+The shared API stays under `uapkg::pkg::common::shared`. Common's own private
+code can call `shared::GetRegistry()`. Adding or removing the private entry
+header leaves every shared call unchanged.
+
+Keep the storage in a shared `.cpp` file. A header guard only guards one translation
+unit, and an inline static can have separate copies in different DLLs.
+
+| Macro           | Where to use it                             |
+| --------------- | ------------------------------------------- |
+| `UAPKG_PRIVATE` | Private headers and implementations         |
+| `UAPKG_SHARED`  | Shared headers and implementations          |
+| `UAPKG_EXPORT`  | Shared symbols that cross module boundaries |
+
+### Migrate existing shared calls
+
+Earlier shared-only bindings exposed functions directly on the package.
+uapkg no longer re-exports those functions. Insert `::shared` before each
+shared symbol in game modules, plugins and dependent shards, including calls
+from another shared runtime. For example, use `deps::pkg::common::shared::GetRegistry()`.
+Keep private calls and metadata such as `deps::pkg::common::version::major`
+at package level. Includes and `Uapkg.AddShard` declarations stay the same.
+
+Run `uapkg install` in the host project to regenerate the bindings and Unreal
+build helper, then rebuild the affected Unreal targets. For a vendored project,
+commit the refreshed snapshot with the updated call sites.
+
+### Declare engine modules and shared dependencies
+
+Use `shared.publicDependencyModuleNames` for Unreal libraries used by the
+public shared header. Use `shared.privateDependencyModuleNames` for implementation
+details. For example, a second shared shard can expose `FJsonObject`, use
+`IPluginManager` internally and depend on the registry above.
+
+```json
+{
+  "kind": "shard",
+  "name": "reporting",
+  "version": "1.0.0",
+  "shards": { "common": "local:../Common" },
+  "shared": {
+    "publicDependencyModuleNames": ["Core", "Json"],
+    "privateDependencyModuleNames": ["Projects"]
+  }
+}
+```
+
+In `reporting/shared/src/Report.cpp`, use the dependency alias inside the
+generated shared namespace.
+
+```cpp
+#include "../include/shard.h"
+
+namespace UAPKG_SHARED {
+    int32 PassedCount() {
+        static_assert(deps::pkg::common::version::major == 1);
+        return deps::pkg::common::shared::GetRegistry().Passed;
+    }
+}
+```
+
+- The helper links `Json` into direct consumers of Reporting. `Projects` stays
+  private to Reporting. The project does not need to repeat these declarations.
+- Omitting `shared` uses public `Core` and private
+  `CoreUObject` and `Engine`. Providing `shared` replaces those lists. `Core`
+  is added publicly unless you explicitly list it. Use each module name once.
+- Shared implementation files use `::shared` after the dependency's
+  [package namespace or alias](#scoped-names-and-aliases). Private shard code
+  and consumer macros are unavailable to a runtime. A shared-only
+  shard requires every direct dependency to supply a shared runtime.
+- Runtime-to-runtime dependencies are private. Keep these aliases and the
+  dependency's types out of exported headers. A module that also wants the
+  dependency's API must declare it directly. Cycles are rejected.
+
+### Select dependencies for an Unreal target
+
+Use `shared.conditions` when the same checkout builds for different targets.
+For example, this library can use the Property Editor only in Editor builds,
+and request ImageWrapper dynamically on Win64.
+
+```json
+{
+  "shared": {
+    "publicDependencyModuleNames": ["Core"],
+    "privateDefinitions": ["REPORTING_ENABLE_STATS=1"],
+    "conditions": [
+      {
+        "target": "Editor",
+        "privateDependencyModuleNames": ["PropertyEditor"],
+        "privateDefinitions": ["REPORTING_WITH_DETAILS=1"]
+      },
+      {
+        "platform": "Win64",
+        "dynamicallyLoadedModuleNames": ["ImageWrapper"]
+      },
+      {
+        "withDevAutomationTests": true,
+        "privateDependencyModuleNames": ["Json"],
+        "privateDefinitions": ["REPORTING_TEST_JSON=1"]
+      }
+    ]
+  }
+}
+```
+
+UnrealBuildTool evaluates these rules for each target. All filters in a rule
+must match. Every matching rule adds its settings to the unconditional lists.
+Reinstall after editing the manifest. Switching targets alone requires no reinstall.
+
+| Filter                   | Values or meaning                                                       |
+| ------------------------ | ----------------------------------------------------------------------- |
+| `target`                 | `Game`, `Editor`, `Client`, `Server` or `Program`                       |
+| `platform`               | An Unreal platform name such as `Win64`, matched without regard to case |
+| `configuration`          | `Debug`, `DebugGame`, `Development`, `Test` or `Shipping`               |
+| `withEditor`             | Whether the target compiles against the editor                          |
+| `withDevAutomationTests` | Whether development automation tests are enabled                        |
+
+The last condition follows Unreal's `WITH_DEV_AUTOMATION_TESTS` build flag.
+In UE 5.7.3 this normally includes Debug, DebugGame and Development and excludes
+Test and Shipping. Target rules can override those defaults. Use `false` to
+select the inverse. The condition does not run tests or exclude source files.
+Guard code that uses the test-only dependency in the shared implementation.
+
+```cpp
+#if defined(REPORTING_TEST_JSON)
+#include "Dom/JsonObject.h"
+#endif
+```
+
+Each rule needs at least one filter and at least one module or definition.
+All four settings below are available on `shared` and on individual rules.
+
+- `publicDependencyModuleNames` makes matching libraries available to the shared
+  runtime and its direct consumers. Keep conditional declarations in public
+  headers behind guards visible to both sides.
+- `privateDependencyModuleNames` links libraries into the runtime implementation.
+- `dynamicallyLoadedModuleNames` declares runtime dependencies. Your C++ code
+  controls loading through Unreal's module manager. A module cannot be both
+  dynamically loaded and statically linked for the same target.
+- `privateDefinitions` sets macros only for compilation of the generated shared
+  module. For example, use `#if defined(REPORTING_WITH_DETAILS)` around the matching
+  implementation. Use `NAME` or `NAME=value` with an integer or identifier.
+  The shard's consumer-side code, including a mixed shard's private implementation,
+  does not inherit these flags. Keep them out of exported layouts, signatures
+  and inline implementations.
+
+Use distinct names for flags and declare each module or definition only once
+per target. Mutually exclusive rules can give a flag different values.
+`publicDefinitions` is rejected because two runtime versions can reach the
+same consumer. Put project-wide flags in the owning Unreal module instead.
+
+### Build and maintain shared runtimes
+
+Run `uapkg install` from the host project after changing a dependency, the
+entry headers or module settings. The installer generates
+`Source/UapkgShardRuntime/UapkgRt_<id>/` for each resolved runtime. The helper
+adds the appropriate private dependencies when a module calls `Uapkg.AddShard`.
+Unreal skips runtimes reachable only through disabled plugins. The installer
+leaves your descriptors, targets and authored module rules untouched.
+For normal installs, ignore `/Source/UapkgShardRuntime/` in Git. When
+[vendoring](vendoring.md), commit the generated runtime directory and its hidden
+marker. Always ignore `/Source/UapkgIndex`.
+The installer refreshes and removes its own unchanged generated files. Keep edits
+in the local checkout.
+
+For a local shard, workspace member or development link, the Unreal module name
+comes from the checkout's canonical project-relative path, package name and
+version. Adding or removing a private implementation keeps the same module and
+DLL name. Changing build settings can still require recompilation. The lockfile
+and generated bindings track layout and settings separately, so run
+`uapkg install` after those changes before using `--frozen` again.
+Registry and Git runtimes keep their resolved package identities.
+
+Moving a checkout relative to the project, changing versions or switching
+sources can give a runtime a new name. Unreal can retain the previous DLL or
+its Editor module entry. If you see a stale entry, clean and rebuild the Editor
+target. uapkg leaves Unreal's `Binaries/` and `Intermediate/` directories alone.
+
+- All callers of one resolved runtime share its storage in a process, including
+  multiple PIE worlds. Reset per-test or per-world data explicitly. Synchronize
+  concurrent mutations. Separate processes have separate storage.
+- Different runtime versions or separate local checkouts get distinct namespaces
+  and storage, even when two checkouts have identical package names and versions.
+  Ordinary private shard state remains isolated by module and resolved instance.
+- Use relative includes and export cross-module functions with `UAPKG_EXPORT`.
+  The same reflection restrictions apply. Avoid static initialization with side effects.
+- The build map stores direct dependencies. Multiple paths to the same runtime
+  produce one generated module. Each active runtime adds Editor compilation,
+  linking and debug symbol costs. A monolithic Game links them into its executable.
+
+### Distribute a shared runtime
+
+Keep `"kind": "shard"`. The registry uses the same package record for private,
+mixed and shared-only releases. Run `uapkg pack` in the shard directory and
+include `shared/include/shard.h`, its supporting headers and `shared/src/*.cpp`.
+Keep `include/shard.h` in the archive for a mixed shard. The host reads the
+module configuration and source layout from the installed package after
+applying patches. It generates its own Unreal module for each resolved runtime.
+
+Consumers use the same `add`, `update`, `remove` and `install` commands as for
+ordinary shards. For example, `uapkg add common` installs a published shard.
+Git references, workspace members and catalogs work the same way. An install
+in a standalone plugin or shard can fetch and pin its dependencies. Run
+`uapkg install` in the host project to generate the build bindings.
+
+The shared-only dependency rule is checked once all relevant source layouts
+are known. A dry run can validate a local graph but cannot inspect a registry
+archive it hasn't downloaded. A temporary `link:` uses the checkout's layout
+and module declarations while retaining the upstream pins. Remove links before
+using `--frozen` or vendoring.
 
 ## Override, link or patch one version
 
@@ -163,7 +574,8 @@ uapkg patch remove common@1.0.0
 
 Use the full commit for Git sources. A bare name works for an unambiguous
 instance. Patches belong to the project in `patchedDependencies`. Run
-`uapkg install` after adding or removing C++ source files to regenerate wrappers.
+`uapkg install` after adding or removing C++ source files or entry headers to regenerate wrappers.
+Patch capture includes new files under `shared/include/` and `shared/src/` by default.
 
 ## Install, update and distribute
 
@@ -211,6 +623,56 @@ the author's files, and excludes uapkg-generated bindings and cached dependencie
 Add Unreal build output directories such as `Intermediate/` to `.uapkgignore`. Consumers
 obtain those dependencies through their own install. Registry support also requires a
 registry that understands shard metadata.
+
+## Refresh C++ sources offline
+
+| Change                                                                                         | Next step                    |
+| ---------------------------------------------------------------------------------------------- | ---------------------------- |
+| Edit an existing implementation or supporting header                                           | Build normally               |
+| Add, rename, move or remove a `.cpp` under `src/` or `shared/src/`                             | Run `uapkg sync` and rebuild |
+| Change dependencies, entry headers, aliases or module settings, or lose the installation state | Run `uapkg install`          |
+
+Run `uapkg sync` from the host project or a workspace member. It uses the
+installed graph and regenerates wrappers, shared modules and enabled IDE
+navigation locally. It leaves the manifest and lockfile untouched and skips
+registry requests, lifecycle hooks and host integrations. `uapkg sync --json`
+reports the number of bound shards, runtimes and consumers. A vendored
+project must pass its inventory checks first. Capture edits to managed
+sources as patches. Commit updated vendored bindings with your source changes.
+
+When UnrealBuildTool evaluates module rules, it compares the selected shard
+source lists with the generated bindings. The diagnostic identifies the
+package, consumer, added or removed files and the command to run. A cached
+Unreal makefile can skip the rules and silently miss an addition. **Run
+`uapkg sync` after a file list change even if the build reports that it is
+up to date.** Generated wrappers also report a missing source during compilation.
+
+## Inspect runtime sharing
+
+```sh
+uapkg list --shards
+uapkg list --shards --depth 0
+uapkg why common --runtime
+uapkg why common --runtime --workspace inventory --json
+uapkg why UapkgRt_0123456789abcdef
+```
+
+If an Unreal diagnostic mentions a generated module, copy its full `UapkgRt_…`
+name into `uapkg why`. The report identifies the package, resolved version,
+consumers, generated module directory and original shared sources. Generated
+wrappers also identify the package and source path in their first comment.
+
+`list --shards` shows all locked shards and counts distinct generated runtime
+modules. Use `--depth 0` for direct declarations. `why <name> --runtime` groups
+the matching instances by resolved identity and shows the source, path, direct
+parents and project or plugin consumers. Two pins linked to the same checkout
+can share one generated module. A link can display a different active version.
+
+Both commands work offline with `--json`, `--workspace <name>` and `--workspaces`.
+They read the lockfile and the last generated binding map. A missing or stale map
+can leave the mode `unknown`. Run `uapkg install` in the host project to refresh it.
+The lockfile includes disabled plugins. Unreal decides which generated modules
+are actually built for each target.
 
 ## Navigate shard source
 
@@ -273,8 +735,8 @@ links are unavailable, uapkg warns with `SHARD_INDEX_UNAVAILABLE` and keeps
 native bindings available. Move a conflicting entry aside only after checking
 its contents and run `uapkg install` to retry.
 
-Run `uapkg install` again after adding or removing implementation files or
-changing the modules in an Unreal descriptor. If Rider shows stale source after
+Run `uapkg sync` after adding or removing implementation files. Run `uapkg install`
+after changing the modules in an Unreal descriptor. If Rider shows stale source after
 an external edit, use **Reload All from Disk**. If Rider selects the wrong
 conditional branch or stops at a declaration after the first import or a
 configuration change, reopen the solution and let the Unreal model finish

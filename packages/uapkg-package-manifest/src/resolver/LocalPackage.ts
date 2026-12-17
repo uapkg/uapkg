@@ -6,7 +6,7 @@ import { SHARD_MANAGED_PATHS, type Manifest } from '@uapkg/package-manifest-sche
 import type { WorkspaceContext } from '#package-manifest/workspaces/Workspace.ts';
 import { ManifestReader } from '#package-manifest/io/ManifestReader.ts';
 import { DevDependencyPolicy } from '#package-manifest/core/DevDependencyPolicy.ts';
-import { validateShardSource } from '#package-manifest/git/GitSource.ts';
+import { inspectShardSource } from '#package-manifest/git/GitSource.ts';
 
 function contains(parent: string, child: string) {
   const path = relative(parent, child);
@@ -62,13 +62,21 @@ export async function readLocalPackage(
     );
   let descriptor: string | undefined;
   let descriptorContent: string | undefined;
+  let sharedSources: string[] | undefined;
+  let sharedOnly = false;
   if (kind === 'plugin') {
     const files = (await readdir(folder, { withFileTypes: true })).filter((entry) => /\.uplugin$/i.test(entry.name));
     if (files.length !== 1 || !files[0]?.isFile())
       throw new Error('Expected one regular .uplugin descriptor in ' + local);
     descriptor = files[0].name;
     descriptorContent = (await readFile(resolve(folder, descriptor), 'utf8')).replaceAll('\r\n', '\n');
-  } else await validateShardSource(folder, { local: true });
+  } else {
+    ({ sharedSources, sharedOnly } = await inspectShardSource(folder, {
+      local: true,
+      shared: manifest.shared,
+      consumer: manifest.consumer,
+    }));
+  }
   const metadata = stableStringify({
     name,
     kind,
@@ -77,11 +85,24 @@ export async function readLocalPackage(
     ...(member ? { devDependencies: manifest.devDependencies } : {}),
     peerDependencies: manifest.peerDependencies,
     shards: manifest.shards,
+    // The shared-only facade and module declarations affect the API. Adding a
+    // translation unit to a normal checkout without changing its API does not.
+    ...(sharedOnly && { sharedOnly }),
+    ...(manifest.shared && { shared: manifest.shared }),
+    ...(manifest.consumer && { consumer: manifest.consumer }),
     descriptor,
     descriptorContent,
   });
   const integrity = AssetHashSchema.parse(sha256Prefixed(metadata));
-  return { local, manifest, integrity, descriptor, ...(member ? { member: true } : {}) };
+  return {
+    local,
+    manifest,
+    integrity,
+    descriptor,
+    ...(sharedSources && { sharedSources }),
+    ...(sharedOnly && { sharedOnly }),
+    ...(member ? { member: true } : {}),
+  };
 }
 
 export type LocalPackage = Awaited<ReturnType<typeof readLocalPackage>>;

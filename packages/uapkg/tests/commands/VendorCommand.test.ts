@@ -5,6 +5,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -22,6 +23,7 @@ const manifest = { kind: 'project', name: 'sample', version: '1.0.0', vendor: tr
 const inventory = '.uapkg/vendor.json';
 const native = '.uapkg/bindings/shards/bindings.json';
 const helper = 'Plugins/uapkg/UapkgShardRules/Source/UapkgShardRules.Build.cs';
+const runtime = 'Source/UapkgShardRuntime';
 const put = (file: string, value: unknown) => {
   const target = join(game, file);
   mkdirSync(dirname(target), { recursive: true });
@@ -29,10 +31,25 @@ const put = (file: string, value: unknown) => {
 };
 const read = (path: string) => readFileSync(join(game, path), 'utf8');
 const run = async (args: string[], expected = 0) => JSON.parse(await fixtureCli(game, [...args, '--json'], expected));
+function relocate(...extra: string[]) {
+  const copy = join(root, 'Relocated');
+  for (const path of [
+    'Game.uproject',
+    'uapkg.json',
+    'uapkg.lock',
+    inventory,
+    '.uapkg/bindings',
+    'Plugins',
+    'Shards',
+    ...extra,
+  ])
+    cpSync(join(game, path), join(copy, path), { recursive: true });
+  game = copy;
+}
 function source() {
   put('Game.uproject', { FileVersion: 3, Modules: [{ Name: 'Game', Type: 'Runtime' }] });
   put('Shards/Price/uapkg.json', { kind: 'shard', name: 'price', version: '1.0.0' });
-  put('Shards/Price/include/shard.h', '#pragma once\nnamespace UAPKG_SHARD_NAMESPACE {}\n');
+  put('Shards/Price/include/shard.h', '#pragma once\nnamespace UAPKG_PRIVATE {}\n');
   put('Shards/Price/src/Price.cpp', '#include "../include/shard.h"\n');
   put('uapkg.json', { ...manifest, shards: { price: 'local:Shards/Price' } });
 }
@@ -54,10 +71,7 @@ it('builds a relocatable snapshot and verifies it without state or a registry', 
   const files = [inventory, native, helper, 'uapkg.lock'];
   const contents = files.map(read);
   for (const text of contents) expect(text).not.toContain(root.replaceAll('\\', '/'));
-  const copy = join(root, 'Relocated');
-  for (const path of ['Game.uproject', 'uapkg.json', 'uapkg.lock', inventory, '.uapkg/bindings', 'Plugins', 'Shards'])
-    cpSync(join(game, path), join(copy, path), { recursive: true });
-  game = copy;
+  relocate();
   expect((await run(['vendor', 'verify'])).data).toMatchObject({ action: 'verify', plugins: 0, shards: 1 });
   expect(existsSync(join(game, '.uapkg/state'))).toBe(false);
   await run(['vendor', 'verify', '--index']);
@@ -98,6 +112,123 @@ it('updates, removes and switches the snapshot without claiming unexpected files
   put('uapkg.json', { ...manifest, vendor: false });
   await run(['install'], 1);
   expect(read(inventory)).toBe('{"mine":true}');
+});
+
+it('relocates workspace runtimes selected through a catalog, then regenerates only the local index offline', async () => {
+  put('uapkg.json', {
+    ...manifest,
+    workspaces: ['Shards/*'],
+    shards: { price: 'workspace:*' },
+    catalogs: { current: { counter: 'workspace:^1' } },
+  });
+  put('Shards/Price/uapkg.json', {
+    kind: 'shard',
+    name: 'price',
+    version: '1.0.0',
+    shards: { counter: 'catalog:current' },
+    consumer: { dynamicallyLoadedModuleNames: ['ImageWrapper'] },
+  });
+  put('Shards/Counter/uapkg.json', {
+    kind: 'shard',
+    name: 'counter',
+    version: '1.0.0',
+    shared: { publicDependencyModuleNames: ['Json'], privateDependencyModuleNames: ['Projects'] },
+  });
+  for (const folder of ['Price', 'Counter']) {
+    put('Shards/' + folder + '/shared/include/shard.h', '// public runtime');
+    put('Shards/' + folder + '/shared/src/nested/State.cpp', '// runtime implementation');
+  }
+  await run(['install', '--dry-run']);
+  expect(existsSync(join(game, runtime))).toBe(false);
+  await run(['install']);
+  const map = JSON.parse(read(native));
+  const price = map.consumers[0].shards.price;
+  const [counter] = map.nodes[price].dependencies;
+  const [priceModule] = map.nodes[price].modules;
+  const [counterModule] = map.nodes[counter].modules;
+  expect(priceModule).toMatch(/^UapkgRt_[a-f0-9]{16}$/);
+  expect(counterModule).toMatch(/^UapkgRt_[a-f0-9]{16}$/);
+  expect(priceModule).not.toBe(counterModule);
+  expect(map.nodes[price].consumer).toEqual({ dynamicallyLoadedModuleNames: ['ImageWrapper'] });
+  expect(map.nodes[counter].modules).toEqual([counterModule, 'Core', 'Json']);
+  const rules = `${runtime}/${counterModule}/${counterModule}.Build.cs`;
+  const parentRules = `${runtime}/${priceModule}/${priceModule}.Build.cs`;
+  expect(read(parentRules)).toContain(`"${counterModule}", "Json"`);
+  expect(read(rules)).toContain(`Uapkg.ConfigureRuntime(this, "${counter}")`);
+  expect(read(rules)).toContain('"Projects"');
+  const units = readdirSync(join(game, runtime), { recursive: true, encoding: 'utf8' })
+    .filter((file) => file.endsWith('.cxx'))
+    .map((file) => runtime + '/' + file);
+  expect(units).toHaveLength(2);
+  expect(units.map(read).join('')).toContain(`.uapkg/bindings/shards/${counter}/shared.h`);
+  const outputs = [inventory, helper, native, rules, parentRules, ...units, runtime + '/.uapkg-generated'];
+  const expected = outputs.map(read);
+  for (const content of expected) {
+    expect(content).not.toContain(game.replaceAll('\\', '/'));
+    expect(content).not.toContain('.uapkg/state/shards');
+  }
+  relocate(runtime);
+  await run(['vendor', 'verify']);
+  expect(existsSync(join(game, '.uapkg/state'))).toBe(false);
+  await run(['vendor', 'verify', '--index']);
+  const views = JSON.parse(read('.uapkg/state/shard-index/views.json'));
+  for (const id of [price, counter]) {
+    const alias = views.views.Game.keys[id];
+    const header = read('.uapkg/state/i/' + alias + '/binding.h');
+    expect(header).toContain(join(game, '.uapkg/bindings/shards', id, 'shared.h').replaceAll('\\', '/'));
+    const key = map.nodes[id].modules[0].slice('UapkgRt_'.length);
+    expect(header).toContain(id === price ? `namespace shared = ::uapkg_shared_${key}` : `= ::uapkg_runtime_${key}`);
+  }
+  expect(existsSync(join(game, '.uapkg/state/shards'))).toBe(false);
+  put('.uapkg/config.json', { install: { shardIndexing: false } });
+  await run(['install', '--frozen']);
+  expect(outputs.map(read)).toEqual(expected);
+  const member = read('Shards/Counter/uapkg.json');
+  put('Shards/Counter/uapkg.json', { ...JSON.parse(member), shared: { publicDependencyModuleNames: ['Core'] } });
+  await run(['vendor', 'verify'], 1);
+  await run(['install', '--frozen'], 1);
+  expect(outputs.map(read)).toEqual(expected);
+  await run(['install']);
+  await run(['vendor', 'verify']);
+  const updated = JSON.parse(read(native));
+  const [next] = updated.nodes[price].dependencies;
+  expect(next).not.toBe(counter);
+  expect(updated.nodes[price].modules[0]).toBe(priceModule);
+  expect(updated.nodes[next].modules).toEqual([counterModule, 'Core']);
+  expect(read(rules)).toContain(`Uapkg.ConfigureRuntime(this, "${next}")`);
+  expect(read(rules)).not.toContain('"Projects"');
+  expect(read(parentRules)).not.toContain('"Json"');
+  expect(units.map(read).join('')).toContain(`.uapkg/bindings/shards/${next}/shared.h`);
+  put('Shards/Counter/uapkg.json', member);
+  await run(['install']);
+  expect(outputs.map(read)).toEqual(expected);
+  put('Shards/Price/shared/src/Extra.cpp', '// new translation unit');
+  await run(['vendor', 'verify', '--index'], 1);
+  await run(['install', '--frozen']);
+  await run(['vendor', 'verify']);
+  put(rules, '// user edited');
+  expect(JSON.stringify(await run(['vendor', 'verify', '--index'], 1))).toContain('UapkgShardRuntime');
+  await run(['install', '--force'], 1);
+  expect(read(rules)).toBe('// user edited');
+});
+
+it('switches runtime index headers between binding locations and removes unchanged generated modules', async () => {
+  put('Shards/Price/shared/include/shard.h', '// header');
+  put('Shards/Price/shared/src/State.cpp', '// implementation');
+  const project = JSON.parse(read('uapkg.json'));
+  for (const vendor of [true, false, true]) {
+    put('uapkg.json', { ...project, vendor });
+    await run(['install']);
+    const alias = readdirSync(join(game, '.uapkg/state/i')).find((name) => /^[a-f0-9]+$/.test(name));
+    expect(read('.uapkg/state/i/' + alias + '/binding.h')).toContain(
+      vendor ? '.uapkg/bindings/shards/' : '.uapkg/state/shards/',
+    );
+    expect(existsSync(join(game, runtime, '.uapkg-generated'))).toBe(true);
+  }
+  await run(['remove', '--shard', 'price']);
+  await run(['vendor', 'verify']);
+  expect(existsSync(join(game, runtime))).toBe(false);
+  expect(read('Shards/Price/shared/src/State.cpp')).toBe('// implementation');
 });
 
 it('blocks links, mounted local plugins, and external dependencies without touching sources', async () => {

@@ -32,7 +32,7 @@ export interface DiskStateEntry {
   readonly hasManifest: boolean;
   readonly installedName?: PackageName;
   readonly installedVersion?: PackageVersion;
-  readonly checkout?: { local: string; descriptor: string; installedPath: string };
+  readonly checkout?: { local: string; descriptor: string; installedPath: string; linked: boolean };
   readonly local?: LocalPlugin;
 }
 
@@ -182,7 +182,12 @@ export class DiskStateInspector {
             hasManifest: false,
             installedName: pkgName as PackageName,
             installedVersion: entry.version,
-            checkout: { local: link, descriptor: found.descriptor, installedPath: found.destination },
+            checkout: {
+              local: link,
+              descriptor: found.descriptor,
+              installedPath: found.destination,
+              linked: found.linked,
+            },
           });
           continue;
         }

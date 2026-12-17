@@ -59,11 +59,13 @@ interface IndexNode {
 /** Render a private namespace per module and node. Prefixes distinguish the same source under different compiler flags. */
 function emitModule(
   state: string,
+  bindingRoot: string,
   owner: string,
   view: string,
   graph: readonly IndexNode[],
   keys: Record<string, string>,
   result: ShardIndexPlan,
+  cppAliases?: Record<string, string>,
 ) {
   const files: Files = {};
   result.modules[view] = files;
@@ -84,11 +86,19 @@ public class ${view} : ModuleRules
   for (const { id, target, node, sources } of graph) {
     const key = keys[id];
     const folder = join(state, 'i', key);
-    const headers = shardHeaders(id, node, join(folder, 's/include/shard.h'), namespace, (child) => keys[child]);
+    const headers = shardHeaders(
+      id,
+      node,
+      join(folder, 's/include/shard.h'),
+      namespace,
+      (child) => keys[child],
+      join(bindingRoot, id, 'shared.h'),
+      cppAliases,
+    );
     result.aliases[key] = { target, files: headers };
     for (const source of sources) {
       const unit = sha256(stableStringify([owner, id, source]));
-      const body = shardSource(namespace(id), join(folder, 'binding.h'), join(folder, 's', source));
+      const body = shardSource(namespace(id), join(folder, 'binding.h'), join(folder, 's', source), node, source);
       // Index the active subset of a plugin's declarations, including only transitive nodes it actually uses.
       units.set(
         unit,
@@ -106,13 +116,17 @@ export async function planShardIndex(
   consumers: readonly ShardConsumer[],
   nodes: Readonly<Record<string, ShardBindingNode>>,
   sources: ReadonlyMap<string, readonly string[]>,
+  bindingRoot = resolve(workspace, '.uapkg/state/shards'),
 ): Promise<ShardIndexPlan | undefined> {
   if (!consumers.length) return;
   const project = await descriptorModules(workspace, '.uproject');
   if (!project) return;
   const state = resolve(workspace, '.uapkg/state');
   const instances = new Map<string, IndexNode>();
-  const modules = new Map<string, { owner: string; hash: string; graph: IndexNode[]; aliases: string[] }>();
+  const modules = new Map<
+    string,
+    { owner: string; hash: string; graph: IndexNode[]; aliases: string[]; cppAliases?: Record<string, string> }
+  >();
   for (const consumer of consumers) {
     const path = relative(workspace, consumer.directory);
     const names = path ? await descriptorModules(consumer.directory, '.uplugin') : project;
@@ -120,7 +134,10 @@ export async function planShardIndex(
 
     // Native binding validation has already rejected missing nodes and cycles.
     const ids = new Set(Object.values(consumer.shards));
-    for (const id of ids) for (const child of Object.values(nodes[id].shards)) ids.add(child);
+    for (const id of ids) {
+      // A shared-only node's dependencies are compiled by its runtime, never by the consumer.
+      if (!nodes[id].sharedOnly) for (const child of Object.values(nodes[id].shards)) ids.add(child);
+    }
     const graph: IndexNode[] = [];
     for (const id of [...ids].sort()) {
       let entry = instances.get(id);
@@ -132,13 +149,14 @@ export async function planShardIndex(
       graph.push(entry);
     }
     // Editors can keep a stale .cpp index when the generated module's name survives a graph change.
-    const fingerprint = sha256(stableStringify({ format: 1, path, shards: consumer.shards, graph }));
+    const { cppAliases } = consumer;
+    const fingerprint = sha256(stableStringify({ format: 2, path, shards: consumer.shards, cppAliases, graph }));
     for (const owner of names) {
       const label = owner.toLowerCase();
       if (modules.has(label)) throw new Error('Ambiguous Unreal module name: ' + owner);
       const hash = sha256(owner + ':' + fingerprint);
       const aliases = graph.map(({ id, target }) => sha256(stableStringify([owner, id, target])));
-      modules.set(label, { owner, hash, graph, aliases });
+      modules.set(label, { owner, hash, graph, aliases, cppAliases });
     }
   }
   if (!modules.size) return;
@@ -146,11 +164,11 @@ export async function planShardIndex(
   const views = shortIndexKeys(ordered.map((m) => m.hash));
   const links = shortIndexKeys(ordered.flatMap((m) => m.aliases));
   const result: ShardIndexPlan = { aliases: {}, modules: {}, views: new Map() };
-  for (const { owner, hash, graph, aliases } of ordered) {
+  for (const { owner, hash, graph, aliases, cppAliases } of ordered) {
     const keys = Object.fromEntries(graph.map(({ id }, i) => [id, links.get(aliases[i])!]));
     const view = 'UapkgIndex_' + views.get(hash);
     if (modules.has(view.toLowerCase())) throw new Error('Reserved indexing module name: ' + view);
-    emitModule(state, owner, view, graph, keys, result);
+    emitModule(state, bindingRoot, owner, view, graph, keys, result, cppAliases);
   }
   return result;
 }

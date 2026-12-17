@@ -38,35 +38,47 @@ it('generates module-private sources, scopes nested aliases, and shares a diamon
   await install();
   const map = join(state, 'bindings.json');
   const contents = await readFile(map, 'utf8');
-  const { consumers: entries } = JSON.parse(contents);
-  expect(contents).toBe(JSON.stringify({ consumers: entries }, null, 2) + '\n');
+  const { consumers: entries, nodes: edges } = JSON.parse(contents);
+  expect(contents).toBe(JSON.stringify({ consumers: entries, nodes: edges }, null, 2) + '\n');
   const [inventory, crafting, serialization, project, local] = entries;
-  const [v1] = serialization.shards.counter;
-  const [v2] = inventory.shards.counter;
+  const v1 = serialization.shards.counter;
+  const v2 = inventory.shards.counter;
   expect(v1).not.toEqual(v2);
-  expect(project).toEqual({ directory: '.', shards: { counter: [v1] } });
-  expect(local).toEqual({ directory: '../external', shards: { counter: [v2] } });
-  expect(crafting.shards.counter).toEqual([v2]);
-  const [legacy, old] = inventory.shards['@scope/legacy'];
-  const [modern, current] = inventory.shards['via-modern'];
-  expect([old, current]).toEqual([v1, v2]);
+  expect(edges[v2]).toMatchObject({
+    name: 'counter',
+    version: '2.0.0',
+    sources: ['src/Common.cpp', 'src/nested/Common.cpp'],
+  });
+  expect(project).toEqual({ directory: '.', shards: { counter: v1 } });
+  expect(local).toEqual({ directory: '../external', shards: { counter: v2 } });
+  expect(crafting.shards.counter).toEqual(v2);
+  const legacy = inventory.shards['@scope/legacy'];
+  const modern = inventory.shards['via-modern'];
+  expect(edges[legacy].dependencies).toEqual([v1]);
+  expect(edges[modern].dependencies).toEqual([v2]);
   expect(await readFile(join(state, legacy, 'include/uapkg/@scope/legacy.h'), 'utf8')).toContain(
-    'namespace scope_legacy',
+    'namespace org::scope { namespace legacy = ::UAPKG_SHARD_NS_' + legacy,
   );
   expect(await readFile(join(state, modern, 'binding.h'), 'utf8')).toContain(
-    'namespace counter = ::UAPKG_SHARD_NS_' + v2,
+    'namespace pkg { namespace counter = ::UAPKG_SHARD_NS_' + v2,
   );
   const sources = await readdir(join(state, v2, 'src'));
   expect(sources).toHaveLength(2);
   for (const file of sources) {
     expect(file).toMatch(/\.cxx$/);
     const wrapper = await readFile(join(state, v2, 'src', file), 'utf8');
-    expect(wrapper).toContain('#define UAPKG_SHARD_NAMESPACE UAPKG_SHARD_NS_' + v2);
-    expect(wrapper).toContain('#pragma pop_macro("UAPKG_SHARD_NAMESPACE")');
+    expect(wrapper).toContain('#define UAPKG_PRIVATE UAPKG_SHARD_NS_' + v2);
+    expect(wrapper).toContain('#pragma pop_macro("UAPKG_PRIVATE")');
   }
   const timestamp = (await lstat(map)).mtimeMs;
   await install();
   expect((await lstat(map)).mtimeMs).toBe(timestamp);
+  const originalUnit = join(state, v2, 'src', sources[0]);
+  const previous = (await lstat(originalUnit)).mtimeMs;
+  await put(join(nodes.v2.directory, 'src/Another.cpp'), '// added\n');
+  await install();
+  expect(Math.abs((await lstat(originalUnit)).mtimeMs - previous)).toBeLessThan(2);
+  expect(await readdir(join(state, v2, 'src'))).toHaveLength(3);
   consumers.splice(0, consumers.length, { directory: workspace, shards: { counter: 'v1' } });
   await install();
   await expect(lstat(join(state, v2))).rejects.toMatchObject({ code: 'ENOENT' });
@@ -76,6 +88,28 @@ it('generates module-private sources, scopes nested aliases, and shares a diamon
   expect(await readdir(external)).toEqual(['MyModule.Build.cs']);
   expect(await readFile(join(external, 'MyModule.Build.cs'), 'utf8')).toBe('unchanged');
   expect(await readdir(nodes.v2.directory)).toContain('include');
+});
+
+it('gives consumers their own public alias while sharing a single native binding, including vendored builds', async () => {
+  const { workspace, consumers, nodes } = await fixture();
+  consumers[0].cppAliases = { counter: 'Items' };
+  consumers[1].cppAliases = { counter: 'items' };
+  nodes['@scope/legacy'].cppAliases = { counter: 'prior' };
+  const files = await renderVendorShardBindings(workspace, consumers, nodes);
+  const root = '.uapkg/bindings/shards/';
+  const { consumers: entries } = JSON.parse(files[root + 'bindings.json']);
+  const [crafting, inventory] = entries;
+  const id = inventory.shards.counter;
+  expect(crafting.shards.counter).toBe(id);
+  expect(crafting.facades.counter).not.toBe(inventory.facades.counter);
+  for (const entry of [inventory, crafting]) {
+    const alias = entry.directory.endsWith('Inventory') ? 'Items' : 'items';
+    const file = files[root + id + '/' + entry.facades.counter + '/uapkg/counter.h'];
+    expect(file).toContain('#include "../../binding.h"');
+    expect(file).toContain(`namespace ${alias} = ::UAPKG_SHARD_NS_${id}`);
+  }
+  const legacy = inventory.shards['@scope/legacy'];
+  expect(files[root + legacy + '/binding.h']).toContain('namespace prior = ::UAPKG_SHARD_NS_');
 });
 
 it('rejects unowned rules plugins and preserves modifications during refresh and cleanup', async () => {
@@ -116,8 +150,8 @@ it('rejects ambiguous C++ namespaces, incomplete graphs and cycles before genera
   nodes.v1.shards = { counter: 'missing' };
   await expect(install()).rejects.toThrow('Missing shard binding');
   nodes.v1.shards = {};
-  consumers[0].shards['scope-legacy'] = 'conflict';
-  await expect(install()).rejects.toThrow('namespace');
+  consumers[0].cppAliases = { counter: 'conflict', '@scope/legacy': 'conflict' };
+  await expect(install()).rejects.toThrow(/namespace.*@scope\/legacy.*"alias"/);
   await expect(lstat(helper)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
@@ -131,9 +165,16 @@ it('renders identical vendor output in different checkouts independent of index 
   const original = await fixture();
   const { workspace, consumers, nodes } = original;
   const clone = await fixture();
+  for (const project of [original, clone]) {
+    const counter = project.nodes.v2;
+    counter.sharedSources = ['shared/src/Counter.cpp'];
+    await put(join(counter.directory, 'shared/include/shard.h'), '// shared header');
+    await put(join(counter.directory, 'shared/src/Counter.cpp'), '// shared source');
+  }
   const files = await renderVendorShardBindings(workspace, consumers, nodes);
   expect(await renderVendorShardBindings(clone.workspace, clone.consumers.reverse(), clone.nodes)).toEqual(files);
-  expect(Object.keys(files).filter((name) => name.endsWith('.uapkg-generated'))).toHaveLength(2);
+  expect(Object.keys(files).filter((name) => name.endsWith('.uapkg-generated'))).toHaveLength(3);
+  expect(files['Source/UapkgShardRuntime/.uapkg-generated']).toMatch(/^[a-f0-9]{64}\n$/);
   expect(Object.keys(files).some((name) => name.includes('\\'))).toBe(false);
   for (const content of Object.values(files)) {
     expect(content).not.toContain(workspace);
@@ -144,10 +185,11 @@ it('renders identical vendor output in different checkouts independent of index 
   const lookup = join(workspace, '.uapkg/state/shard-index/views.json');
   for (const indexing of [true, false, true]) {
     const warnings: string[] = [];
-    await writeShardBindings(workspace, consumers, nodes, indexing, (message) => warnings.push(message), true);
+    await writeShardBindings(workspace, consumers, nodes, indexing, (message) => warnings.push(message), 'vendor');
     expect(warnings).toEqual([]);
     for (const [path, contents] of Object.entries(files))
       expect(await readFile(join(workspace, path), 'utf8')).toBe(contents);
+    expect((await verifyVendorShardBindings(workspace, consumers, nodes)).files).toEqual(Object.keys(files).sort());
     if (indexing) {
       const { graph, project, views } = JSON.parse(await readFile(lookup, 'utf8'));
       expect(project).toBe(workspace);
@@ -157,6 +199,24 @@ it('renders identical vendor output in different checkouts independent of index 
       expect(rules).not.toContain(views.Inventory.name);
     } else await expect(lstat(lookup)).rejects.toMatchObject({ code: 'ENOENT' });
   }
+});
+
+it('refuses to verify or refresh runtime modules through a redirected Source directory', async () => {
+  const { root, workspace, nodes, consumers } = await fixture();
+  nodes.v1.sharedSources = ['shared/src/Counter.cpp'];
+  const files = await renderVendorShardBindings(workspace, consumers, nodes);
+  const outside = join(root, 'outside');
+  for (const [name, contents] of Object.entries(files))
+    await put(
+      name.startsWith('Source/') ? join(outside, name.slice('Source/'.length)) : join(workspace, name),
+      contents,
+    );
+  await symlink(outside, join(workspace, 'Source'), process.platform === 'win32' ? 'junction' : 'dir');
+  await expect(verifyVendorShardBindings(workspace, consumers, nodes)).rejects.toThrow(/link/i);
+  await expect(writeShardBindings(workspace, consumers, nodes, true, undefined, 'vendor')).rejects.toThrow(/link/i);
+  expect(await readFile(join(outside, 'UapkgShardRuntime/.uapkg-generated'), 'utf8')).toBe(
+    files['Source/UapkgShardRuntime/.uapkg-generated'],
+  );
 });
 
 it('verifies a clean checkout without writing any state, then recreates only the local index on request', async () => {
@@ -188,7 +248,7 @@ it('verifies a clean checkout without writing any state, then recreates only the
 
 it('switches locations only after both binding trees and helper pass ownership checks', async () => {
   const { workspace, consumers, nodes, state, helper, install, clean } = await fixture();
-  const vendor = () => writeShardBindings(workspace, consumers, nodes, false, undefined, true);
+  const vendor = () => writeShardBindings(workspace, consumers, nodes, false, undefined, 'vendor');
   const portable = join(workspace, '.uapkg/bindings/shards');
   const rules = () => readFile(join(helper, 'Source/UapkgShardRules.Build.cs'), 'utf8');
   await install();
@@ -213,7 +273,7 @@ it('disables a modified local index without changing portable files or deleting 
   const project = await fixture();
   await describeProject(project);
   const { workspace, consumers, nodes } = project;
-  await writeShardBindings(workspace, consumers, nodes, true, undefined, true);
+  await writeShardBindings(workspace, consumers, nodes, true, undefined, 'vendor');
   const lookup = join(workspace, '.uapkg/state/shard-index/views.json');
   const source = join(workspace, 'Source/UapkgIndex');
   expect((await lstat(source)).isSymbolicLink()).toBe(true);
@@ -237,6 +297,6 @@ it('rejects external sources and redirected portable output without writing into
   await mkdir(join(workspace, '.uapkg'));
   await symlink(outside, join(workspace, '.uapkg/bindings'), process.platform === 'win32' ? 'junction' : 'dir');
   await expect(verifyVendorShardBindings(workspace, consumers, nodes)).rejects.toThrow(/link/i);
-  await expect(writeShardBindings(workspace, consumers, nodes, true, undefined, true)).rejects.toThrow(/link/i);
+  await expect(writeShardBindings(workspace, consumers, nodes, true, undefined, 'vendor')).rejects.toThrow(/link/i);
   expect(await readdir(outside)).toEqual([]);
 });

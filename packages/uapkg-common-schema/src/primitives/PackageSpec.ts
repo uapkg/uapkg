@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { OrgNameSchema } from '#common-schema/primitives/OrgName.ts';
-import { PackageNameSchema } from '#common-schema/primitives/PackageName.ts';
+import { PACKAGE_NAME_MAX_LENGTH, PackageNameSchema } from '#common-schema/primitives/PackageName.ts';
 import { VersionRangeSchema } from '#common-schema/primitives/VersionRange.ts';
 
 /**
@@ -20,6 +20,10 @@ export const PackageSpecSchema = z
     name: PackageNameSchema,
     range: VersionRangeSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    ({ org, name }) => !org || org.length + name.length + 2 <= PACKAGE_NAME_MAX_LENGTH,
+    'Package name including the scope must be at most 214 characters',
+  );
 
 export type PackageSpec = z.infer<typeof PackageSpecSchema>;

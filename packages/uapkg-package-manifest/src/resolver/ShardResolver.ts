@@ -16,7 +16,8 @@ import {
   type RegistryVersion,
 } from '@uapkg/registry-core';
 import type { ResolvedGraph, ResolverOptions } from '#package-manifest/contracts/ManifestTypes.ts';
-import { acquireGitSource } from '#package-manifest/git/GitSource.ts';
+import { checkShardNamespaces, shardAliases } from '#package-manifest/core/ShardNamespaces.ts';
+import { acquireGitSource, type GitShardSnapshot } from '#package-manifest/git/GitSource.ts';
 import { readLocalPackage, type LocalPackage } from '#package-manifest/resolver/LocalPackage.ts';
 import { type OverrideSelection, overrideWarning } from '#package-manifest/resolver/OverrideSelection.ts';
 import { readRegistryPackage } from '#package-manifest/resolver/RegistryPackage.ts';
@@ -28,6 +29,19 @@ interface Source {
 }
 
 type Edges = Record<string, string>;
+
+// Keep one link per active edge. Copying the full path into each suspended visit
+// retains a quadratic number of names on a long chain.
+interface ShardPath {
+  readonly name: string;
+  readonly parent?: ShardPath;
+}
+
+function pathNames(path: ShardPath | undefined) {
+  const names: string[] = [];
+  for (let step = path; step; step = step.parent) names.push(step.name);
+  return names.reverse();
+}
 
 export class ShardKindMismatch extends Error {
   constructor(readonly diagnostic: PackageKindMismatchDiagnostic) {
@@ -59,6 +73,8 @@ export async function resolveShards(
   const memberByPath = new Map(members.map((member) => [member.path, member.manifest.name]));
   // Validate a shared checkout once per solve, even when many members use it.
   const checkouts = new Map<string, LocalPackage>();
+  const gitSnapshots = new Map<string, GitShardSnapshot>();
+  const gitSelectors = new Map<string, Set<string>>();
   const selectedOwner = (owner: string) => (options.allMembers ? owner !== '' : owner === (options.member ?? ''));
   const catalogSources = new Map<string, Source>();
   const catalogRefresh = new Set<string>();
@@ -72,7 +88,7 @@ export async function resolveShards(
   }
 
   async function select(
-    chain: readonly string[],
+    chain: ShardPath,
     dep: Dependency,
     directory: string | undefined,
     registry: string,
@@ -80,7 +96,7 @@ export async function resolveShards(
     update: boolean,
     direct: boolean,
   ): Promise<Source> {
-    const name = chain[chain.length - 1]!;
+    const { name } = chain;
     if (dep.local) {
       if (!directory) throw new Error('Remote packages cannot select local shard sources.');
       const path = resolve(directory, dep.local);
@@ -115,10 +131,21 @@ export async function resolveShards(
           ? old
           : undefined;
       if (options.frozen && !pin) throw new Error('Git declaration differs from uapkg.lock.');
-      const snapshot = await acquireGitSource(
-        { url: dep.git, branch: dep.branch, commit: pin?.commit ?? dep.commit, subdirectory: dep.subdirectory },
-        { kind: 'shard', expectedIntegrity: pin ? prior?.integrity : undefined },
-      );
+      // Reuse verification only for identical requests in this solve. Each edge
+      // still checks its own selector, lock pin and declared package name.
+      const request = {
+        url: dep.git,
+        branch: dep.branch,
+        commit: pin?.commit ?? dep.commit,
+        subdirectory: dep.subdirectory,
+      };
+      const expectedIntegrity = pin ? prior?.integrity : undefined;
+      const key = JSON.stringify([request, expectedIntegrity]);
+      let snapshot = gitSnapshots.get(key);
+      if (!snapshot) {
+        snapshot = await acquireGitSource(request, { kind: 'shard', expectedIntegrity });
+        gitSnapshots.set(key, snapshot);
+      }
       if (snapshot.manifest.name !== name)
         throw new Error('Git package declares ' + snapshot.manifest.name + ' instead of ' + name + '.');
       return {
@@ -143,7 +170,7 @@ export async function resolveShards(
       const record = await readRegistryPackage(core, registry, name, options.prefetchedPackage);
       if (!record.ok) throw new Error(record.diagnostics.map((d) => d.message).join('\n'));
       if (record.value.kind !== 'shard')
-        throw new ShardKindMismatch(createPackageKindMismatchDiagnostic(name, 'plugin', chain));
+        throw new ShardKindMismatch(createPackageKindMismatchDiagnostic(name, 'plugin', pathNames(chain)));
       releases = record.value.versions;
       versions.set(key, releases);
     }
@@ -188,7 +215,7 @@ export async function resolveShards(
   // Store the original selection on each incoming edge. Two ranges can converge on
   // one physical shard, and must still match their respective rules on a frozen install.
   async function selectEdge(
-    chain: readonly string[],
+    chain: ShardPath,
     owner: string,
     dep: Dependency,
     directory: string | undefined,
@@ -197,7 +224,7 @@ export async function resolveShards(
     update: boolean,
     direct: boolean,
   ): Promise<Source> {
-    const name = chain[chain.length - 1]!;
+    const { name } = chain;
     const registry = dep.registry ?? inherited;
     const original = () => select(chain, dep, directory, registry, prior, update, direct);
     if (!overrides.has(name)) return original();
@@ -241,7 +268,7 @@ export async function resolveShards(
         name,
         selected.entry.version,
         selector,
-        chain.slice(0, -1).join(' -> '),
+        pathNames(chain.parent).join(' -> '),
         dep.version,
       );
       if (warning) diagnostics.push(warning);
@@ -257,12 +284,13 @@ export async function resolveShards(
     directory: string | undefined,
     inherited: string,
     priorEdges: Edges | undefined,
-    parents: string[],
+    parent: ShardPath,
     owner: string,
     refresh: boolean,
     directOwner?: string,
   ): Promise<Edges | undefined> {
     if (!declarations || !Object.keys(declarations).length) return;
+    checkShardNamespaces(parent.name, Object.keys(declarations), shardAliases(declarations));
     const edges: Edges = {};
     // Visit recursively updated roots first, so a shared node cannot be frozen by a different consumer.
     const direct = directOwner !== undefined;
@@ -282,7 +310,7 @@ export async function resolveShards(
         (catalog !== undefined
           ? catalogRefresh.has(catalog)
           : refresh || (selected && (refreshAll || targets?.includes(name) === true)));
-      const chain = [...parents, name];
+      const chain = { name, parent };
       let source: Source;
       try {
         const cached = catalog === undefined ? undefined : catalogSources.get(catalog);
@@ -293,7 +321,7 @@ export async function resolveShards(
         if (error instanceof ShardKindMismatch) throw error;
         throw new Error(
           'Cannot resolve shard ' +
-            chain.join(' -> ') +
+            pathNames(chain).join(' -> ') +
             ': ' +
             (error instanceof Error ? error.message : String(error)),
         );
@@ -311,18 +339,21 @@ export async function resolveShards(
           entry.integrity,
         ]),
       );
-      if (active.has(id)) throw new Error('Circular shard dependency: ' + chain.join(' -> '));
+      if (active.has(id)) throw new Error('Circular shard dependency: ' + pathNames(chain).join(' -> '));
       edges[name] = id;
       const existing = shards[id];
       if (existing) {
         const link = (item: LockShard) => options.overrides?.[item.override ?? item.name]?.link;
         if (existing.path !== entry.path || link(existing) !== link(entry))
           throw new Error('Conflicting paths or links for the same resolved shard ' + name + '@' + entry.version + '.');
-        if (entry.overrideInputs) existing.overrideInputs = { ...existing.overrideInputs, ...entry.overrideInputs };
+        if (entry.overrideInputs) Object.assign((existing.overrideInputs ??= {}), entry.overrideInputs);
         if (entry.override && (!existing.override || entry.override < existing.override))
           existing.override = entry.override;
-        if (entry.gitSelectors)
-          existing.gitSelectors = [...new Set([...(existing.gitSelectors ?? []), ...entry.gitSelectors])].sort();
+        if (entry.gitSelectors) {
+          const selectors = gitSelectors.get(id) ?? new Set(existing.gitSelectors);
+          for (const selector of entry.gitSelectors) selectors.add(selector);
+          gitSelectors.set(id, selectors);
+        }
         continue;
       }
       active.add(id);
@@ -370,7 +401,7 @@ export async function resolveShards(
       plugin.local ? resolve(workspace, plugin.local) : undefined,
       plugin.registry,
       previous?.packages[PackageNameSchema.parse(plugin.name)]?.shards,
-      [plugin.name],
+      { name: plugin.name },
       'plugin:' + plugin.name,
       updatePlugin(plugin.name),
       owner,
@@ -383,7 +414,7 @@ export async function resolveShards(
     workspace,
     DEFAULT_REGISTRY_ALIAS,
     previous?.rootShards,
-    [manifest.name],
+    { name: manifest.name },
     'root',
     refreshAll && selectedOwner(''),
     '',
@@ -400,12 +431,25 @@ export async function resolveShards(
       workspace,
       DEFAULT_REGISTRY_ALIAS,
       previousId ? { [name]: previousId } : undefined,
-      [manifest.name],
+      { name: manifest.name },
       'workspace',
       false,
     );
     memberIds[name] = edges![name]!;
   }
+  // A shared-only shard needs a runtime on every edge. Only local layouts
+  // are known here. Check downloaded, patched and linked sources at binding time.
+  const locals = new Map([...checkouts.values()].map((pkg) => [pkg.local, pkg]));
+  for (const entry of Object.values(shards)) {
+    if (!entry.local || !locals.get(entry.local)?.sharedOnly) continue;
+    for (const [name, id] of Object.entries(entry.shards ?? {})) {
+      const child = shards[id]?.local;
+      if (child && !locals.get(child)?.sharedSources)
+        throw new Error(`Shared-only shard "${entry.name}" requires "${name}" to provide a shared runtime.`);
+    }
+  }
+  // Several selectors can resolve to the same commit. Sort their union once per identity.
+  for (const [id, selectors] of gitSelectors) shards[id]!.gitSelectors = [...selectors].sort();
   return Object.keys(shards).length
     ? { shards, owners, ...(rootShards ? { rootShards } : {}), ...(Object.keys(memberIds).length ? { memberIds } : {}) }
     : undefined;

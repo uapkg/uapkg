@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { CompositionRoot } from '../../src/app/CompositionRoot.ts';
 import { UAPKG_BUILD_METADATA } from '../../src/build/BuildMetadata.ts';
 import { InitCommand } from '../../src/commands/InitCommand.ts';
@@ -20,6 +20,25 @@ const prompts = {
 
 afterEach(async () => {
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+});
+
+it.each(['plugin', 'shard'] as const)('explains invalid hyphens before writing a %s manifest', async (kind) => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'uapkg-init-invalid-'));
+  directories.push(cwd);
+  const command = new InitCommand(
+    new CompositionRoot({ cwd }),
+    { explicitKind: kind, explicitName: '@my-group/bad--name' },
+    new ProjectContextDetector(),
+    prompts,
+  );
+  const error = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  try {
+    expect(await command.execute()).toBe(1);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('single hyphens'));
+  } finally {
+    error.mockRestore();
+  }
+  await expect(readFile(path.join(cwd, 'uapkg.json'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 describe('init CLI version pin', () => {

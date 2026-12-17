@@ -1,3 +1,5 @@
+import type { ShardManifest } from '@uapkg/package-manifest-schema';
+
 export interface PackOptions {
   cwd?: string;
   ignoreScripts?: boolean;
@@ -27,6 +29,8 @@ export interface PackManifest {
   devDependencies?: Record<string, unknown>;
   peerDependencies?: Record<string, unknown>;
   shards?: Record<string, unknown>;
+  shared?: ShardManifest['shared'];
+  consumer?: ShardManifest['consumer'];
 }
 
 export interface CollectedFile {

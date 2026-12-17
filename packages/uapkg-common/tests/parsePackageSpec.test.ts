@@ -2,6 +2,29 @@ import { describe, expect, it } from 'vite-plus/test';
 import { formatPackageSpec, parsePackageSpec } from '../src/spec/parsePackageSpec.ts';
 
 describe('parsePackageSpec', () => {
+  it.each(['@a--b/c', '@a-/c', '@-a/c', '@a_b/c@^1'])('identifies a malformed scope in %s', (input) => {
+    expect(parsePackageSpec(input)).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'INVALID_ORG_NAME', hint: expect.stringContaining('single hyphens') }],
+    });
+  });
+
+  it.each(['a--b', '@a/b-', '@a/-b', '@a/b--c@^1'])('identifies a malformed package name in %s', (input) => {
+    expect(parsePackageSpec(input)).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'INVALID_PACKAGE_SPEC', message: expect.stringContaining('single hyphens') }],
+    });
+  });
+
+  it('accepts 214 characters with a scope and excludes the version selector from the limit', () => {
+    const name = '@a-1/' + 'n'.repeat(209);
+    expect(parsePackageSpec(name + '@1.0.0-rc.1').ok).toBe(true);
+    expect(parsePackageSpec(name + 'n')).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'INVALID_PACKAGE_SPEC', message: expect.stringContaining('214 characters') }],
+    });
+  });
+
   it('parses unscoped package names', () => {
     const result = parsePackageSpec('core-utils');
     expect(result.ok).toBe(true);

@@ -1,8 +1,10 @@
 import type { PackageName } from '@uapkg/common-schema';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 import type { Command } from '#cli/commands/Command.ts';
+import { isRuntimeTarget, reportShardRuntimes } from '#cli/commands/ShardRuntimeReport.ts';
 
 export interface WhyCommandOptions {
+  readonly runtime?: boolean;
   readonly target: string;
   readonly outputFormat: 'text' | 'json';
 }
@@ -22,6 +24,8 @@ export class WhyCommand implements Command {
   ) {}
 
   public async execute(): Promise<number> {
+    if (this.options.runtime || isRuntimeTarget(this.options.target))
+      return reportShardRuntimes(this.root, this.options.outputFormat, { command: 'why', target: this.options.target });
     const target = this.options.target as PackageName;
     const result = await this.root.packageManifest.explainWhy(
       target,

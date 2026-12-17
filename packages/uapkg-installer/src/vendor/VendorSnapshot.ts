@@ -9,7 +9,7 @@ import {
   prepareWorkspace,
   readLocalPackage,
   readProjectPatch,
-  type WorkspaceContext,
+  shardAliases,
 } from '@uapkg/package-manifest';
 import {
   LockfileSchema,
@@ -17,8 +17,8 @@ import {
   type Lockfile,
   type ProjectManifest,
   type LockDependency,
-  type Manifest,
 } from '@uapkg/package-manifest-schema';
+import { projectDigest } from '#installer/shards/ShardInputs.ts';
 import { DiskStateInspector } from '#installer/core/DiskStateInspector.ts';
 import { isOwnedFiles, packageFiles, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
 import { VerifiedReleaseStore } from '#installer/core/VerifiedReleaseStore.ts';
@@ -29,6 +29,7 @@ import {
   type ShardBindingNode,
   type ShardConsumer,
 } from '#installer/shards/ShardBindings.ts';
+import { readManagedShard, runtimeOf, pluginShardConsumer } from '#installer/shards/ManagedShard.ts';
 import { shardLocations } from '#installer/shards/ShardLocation.ts';
 import { ownedShard, shardDestination } from '#installer/shards/ShardStore.ts';
 import { assertVendorMounts, assertVendorSources } from '#installer/vendor/VendorSources.ts';
@@ -79,31 +80,6 @@ async function publish(root: string, previous: string | undefined, text: string)
   }
 }
 
-function dependencies(manifest: Manifest) {
-  const { name, version, kind, dependencies, devDependencies, peerDependencies, shards } = manifest;
-  return {
-    name,
-    version,
-    kind,
-    dependencies,
-    devDependencies,
-    peerDependencies,
-    shards,
-    ...(manifest.kind === 'project' && {
-      overrides: manifest.overrides,
-      patchedDependencies: manifest.patchedDependencies,
-      workspaces: manifest.workspaces,
-      catalog: manifest.catalog,
-      catalogs: manifest.catalogs,
-    }),
-  };
-}
-
-function projectDigest(original: ProjectManifest, context: WorkspaceContext) {
-  const members = Object.fromEntries(context.members.map((member) => [member.path, dependencies(member.original)]));
-  return digest({ manifest: dependencies(original), members });
-}
-
 /** A patch edit cannot resolve unrelated dependency changes. Check before saving any files. */
 export async function assertVendorPatchReady(root: string, manifest: ProjectManifest, lock: Lockfile | null) {
   const previous = await previousInventory(root);
@@ -126,7 +102,7 @@ function changed(path: string): never {
 }
 
 export interface VendorOptions {
-  mode: 'verify' | 'publish' | 'patch';
+  mode: 'verify' | 'publish' | 'patch' | 'sync';
   index?: boolean;
   indexing?: boolean;
   warn?: (message: string) => void;
@@ -134,7 +110,7 @@ export interface VendorOptions {
 
 /** Never acquire a package or use a path supplied by the saved inventory to access the filesystem. */
 export async function vendorSnapshot(root: string, options: VendorOptions) {
-  const verify = options.mode === 'verify';
+  const verify = options.mode === 'verify' || options.mode === 'sync';
   const original = ProjectManifestSchema.parse(JSON.parse(await regularFile(join(root, 'uapkg.json'))));
   if (!original.vendor) throw new Error('Set "vendor": true in the root uapkg.json and run uapkg install first.');
   const previous = await previousInventory(root);
@@ -160,7 +136,8 @@ export async function vendorSnapshot(root: string, options: VendorOptions) {
     throw new Error(
       'Project manifests or uapkg.lock differ from .uapkg/vendor.json. Run uapkg install to refresh the snapshot.',
     );
-  if (lock.rootShards) consumers.push({ directory: root, shards: lock.rootShards });
+  if (lock.rootShards)
+    consumers.push({ directory: root, shards: lock.rootShards, cppAliases: shardAliases(manifest.shards) });
   async function patch(entry: LockDependency) {
     if (!entry.patch) return;
     const { path, digest } = entry.patch;
@@ -177,8 +154,8 @@ export async function vendorSnapshot(root: string, options: VendorOptions) {
     const path = posix.normalize(entry.local ?? state.path).replace(/\/$/, '');
     const directory = resolve(root, path);
     locations[name] = path;
-    if (entry.shards) consumers.push({ directory, shards: entry.shards });
     if (entry.local) {
+      if (entry.shards) consumers.push(await pluginShardConsumer(directory, entry.shards));
       required.add(path + '/uapkg.json');
       required.add(path + '/' + state.local!.descriptor + '.uplugin');
       continue;
@@ -201,18 +178,24 @@ export async function vendorSnapshot(root: string, options: VendorOptions) {
       files[file] = hash;
     }
     for (const key of Object.keys(expected ?? {})) if (!Object.hasOwn(actual, key)) changed(path + '/' + key);
+    if (entry.shards) consumers.push(await pluginShardConsumer(directory, entry.shards));
   }
 
   for (const location of shardLocations(lock.shards).values()) {
     const { id, entry, path } = location;
     const directory = entry.local ? resolve(root, path) : await shardDestination(root, location);
-    nodes[id] = { directory, name: entry.name, shards: entry.shards ?? {} };
+    const node: ShardBindingNode = { directory, name: entry.name, version: entry.version, shards: entry.shards ?? {} };
     if (entry.local) {
       const local = await readLocalPackage(root, path, entry.name, 'shard', context);
       if (local.local !== path || local.integrity !== entry.integrity)
         throw new Error('Local shard differs from uapkg.lock at ' + path);
+      nodes[id] = { ...node, ...runtimeOf(local) };
       required.add(path + '/uapkg.json');
-      required.add(path + '/include/shard.h');
+      if (!local.sharedOnly) required.add(path + '/include/shard.h');
+      if (local.sharedSources) {
+        required.add(path + '/shared/include/shard.h');
+        for (const source of local.sharedSources) required.add(path + '/' + source);
+      }
       continue;
     }
     await patch(entry);
@@ -226,14 +209,15 @@ export async function vendorSnapshot(root: string, options: VendorOptions) {
       if (saved.digest !== (await gitSnapshotIntegrity(directory))) changed(path);
     }
     for (const [key, hash] of Object.entries(await packageFiles(directory))) {
-      files[path + '/' + key] = hash;
+      const file = path + '/' + key;
+      if (verify && hash !== previous!.files[file]) changed(file);
+      files[file] = hash;
     }
+    // Derive the module rules from the actual patched files. Verification must
+    // work without a registry, a Git cache or installation receipts.
+    nodes[id] = { ...node, ...runtimeOf(await readManagedShard(directory, entry)) };
   }
 
-  if (options.mode === 'patch') {
-    await writeShardBindings(root, consumers, nodes, options.indexing, options.warn, true);
-  }
-  const generated = await verifyVendorShardBindings(root, consumers, nodes);
   const data = {
     format: 1,
     project,
@@ -253,12 +237,18 @@ export async function vendorSnapshot(root: string, options: VendorOptions) {
       throw new Error(
         'Project manifests or uapkg.lock differ from .uapkg/vendor.json. Run uapkg install to refresh the snapshot.',
       );
-  } else {
+  }
+  if (options.mode === 'patch' || options.mode === 'sync') {
+    await writeShardBindings(root, consumers, nodes, options.indexing, options.warn, 'vendor');
+  }
+  const generated = await verifyVendorShardBindings(root, consumers, nodes);
+  if (!verify) {
     await publish(root, previous?.text, stableStringify({ ...data, checksum }, 2) + '\n');
   }
-  if (verify && options.index) await generated.index(options.indexing, options.warn);
+  if (options.mode === 'verify' && options.index) await generated.index(options.indexing, options.warn);
   const managedFiles = [...generated.files, ...Object.keys(files)];
   return {
+    ...(options.mode === 'sync' && { synced: generated.summary }),
     plugins: Object.keys(lock.packages).length,
     shards: Object.keys(nodes).length,
     files: [...required, ...managedFiles].sort(),

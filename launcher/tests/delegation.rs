@@ -462,6 +462,9 @@ fn two_project_pins_global_commands_unknown_commands_and_override_delegate_corre
         &b.join(".uapkg/config.json"),
         json!({"launcher":{"defaultCliVersion":"99.0.0"}}),
     );
+    let sync = selected(run(&home, &b, &["sync", "--json"]), "2.0.0");
+    assert_eq!(sync["offline"], "1");
+    assert_eq!(sync["args"], json!(["sync", "--json"]));
     let plain = selected(run(&home, &a, &["install"]), "1.2.3");
     assert!(plain["retryFlags"].is_null());
     let offline = selected(run(&home, &a, &["--offline", "install"]), "1.2.3");

@@ -130,6 +130,7 @@ function normalizeRegistryBucket(bucket: RegistryVersion['dependencies']): Reado
   for (const [name, dependency] of Object.entries(bucket)) {
     result[name] = {
       version: dependency.version,
+      ...(dependency.alias !== undefined ? { alias: dependency.alias } : {}),
       ...(dependency.registry !== undefined ? { registry: dependency.registry } : {}),
       ...(dependency.git !== undefined ? { git: dependency.git } : {}),
       ...(dependency.branch !== undefined ? { branch: dependency.branch } : {}),

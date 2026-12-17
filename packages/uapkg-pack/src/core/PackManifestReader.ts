@@ -7,7 +7,7 @@ import {
   ok,
   type Result,
 } from '@uapkg/diagnostics';
-import { findWorkspace, type WorkspaceContext } from '@uapkg/package-manifest';
+import { checkShardNamespaces, findWorkspace, shardAliases, type WorkspaceContext } from '@uapkg/package-manifest';
 import {
   expandWorkspaceManifest,
   PublishedManifestSchema,
@@ -59,24 +59,25 @@ export class PackManifestReader {
       return fail([createManifestReadErrorDiagnostic(manifestPath, details)]);
     }
 
-    let workspace: WorkspaceContext | undefined;
     try {
       const physical = fs.realpathSync(pluginRoot);
-      workspace = await findWorkspace(physical);
+      const workspace = await findWorkspace(physical);
       if (workspace && path.relative(workspace.root, physical)) {
         source = portableMemberManifest(workspace, physical, source, parsed);
       }
+      const validated = PublishedManifestSchema.safeParse(parsed);
+      if (!validated.success) {
+        const issues = validated.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
+        return fail([createManifestInvalidDiagnostic(manifestPath, issues)]);
+      }
+
+      const { name, shards } = validated.data;
+      if (shards) checkShardNamespaces(name, Object.keys(shards), shardAliases(shards));
+      return ok({ manifest: validated.data, workspace, contents: Buffer.from(source) }, workspace?.diagnostics);
     } catch (error) {
       return fail([
         createManifestInvalidDiagnostic(manifestPath, [error instanceof Error ? error.message : String(error)]),
       ]);
     }
-    const validated = PublishedManifestSchema.safeParse(parsed);
-    if (!validated.success) {
-      const issues = validated.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
-      return fail([createManifestInvalidDiagnostic(manifestPath, issues)]);
-    }
-
-    return ok({ manifest: validated.data, workspace, contents: Buffer.from(source) }, workspace?.diagnostics);
   }
 }

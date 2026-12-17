@@ -1,7 +1,10 @@
 import { GitTreeSchema, PackageNameSchema, UnixTimestampSchema } from '@uapkg/common-schema';
 import { z } from 'zod';
 import { RegistryAssetSchema } from '#registry-schema/schemas/RegistryAssetSchema.ts';
-import { RegistryDependencySchema } from '#registry-schema/schemas/RegistryDependencySchema.ts';
+import {
+  RegistryDependencySchema,
+  RegistryShardDependencySchema,
+} from '#registry-schema/schemas/RegistryDependencySchema.ts';
 
 /**
  * Release files attached to a version.
@@ -36,7 +39,7 @@ export const RegistryVersionSchema = z.object({
   dependencies: z.record(PackageNameSchema, RegistryDependencySchema).optional(),
   devDependencies: z.record(PackageNameSchema, RegistryDependencySchema).optional(),
   peerDependencies: z.record(PackageNameSchema, RegistryDependencySchema).optional(),
-  shards: z.record(PackageNameSchema, RegistryDependencySchema).optional(),
+  shards: z.record(PackageNameSchema, RegistryShardDependencySchema).optional(),
 });
 
 export type RegistryVersion = z.infer<typeof RegistryVersionSchema>;

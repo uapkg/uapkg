@@ -40,6 +40,7 @@ of any third-party sources you intend to share.
 | Project and member manifests, `uapkg.lock`, patches and project-owned sources   | Dependency declarations and local code                                                      |
 | Managed plugins and `Plugins/uapkg/.shards/`, including any custom destinations | Resolved package sources                                                                    |
 | `Plugins/uapkg/UapkgShardRules/` and `.uapkg/bindings/shards/`                  | Native Unreal integration for projects using shards, including the hidden ownership markers |
+| `Source/UapkgShardRuntime/` when present                                        | Generated modules for shared runtimes, including the hidden ownership marker                |
 | `.uapkg/vendor.json`                                                            | Versioned dependency and file integrity inventory                                           |
 | `.uapkg/integration-ownership.json` and associated host edits, when present     | Shared ownership of project integration changes                                             |
 
@@ -50,7 +51,8 @@ local side effects of scripts.
 ## Git configuration
 
 Remove any broad ignore rules for `Plugins/uapkg/` or `.uapkg/` that hide
-required files. Keep these entries in the project's `.gitignore` in both modes.
+required files. Also remove any rule hiding `/Source/UapkgShardRuntime/` while
+vendoring. Keep these entries in the project's `.gitignore` in both modes.
 
 ```gitignore
 /.uapkg/state/
@@ -71,6 +73,7 @@ paths to the actual managed destinations and patch locations.
 ```gitattributes
 /Plugins/uapkg/** -text
 /.uapkg/bindings/** -text
+/Source/UapkgShardRuntime/** -text
 /.uapkg/vendor.json -text
 /patches/** -text
 ```
@@ -110,8 +113,11 @@ on a fresh checkout.
 Successful `install`, `add`, `remove`, `update` and patch changes refresh the
 snapshot. Capture intentional edits to installed code with
 `uapkg patch update <package>`. A modified managed source prevents a clean
-snapshot. Local and workspace source edits remain developer-owned. Reinstall
-when a shard gains or loses a translation unit.
+snapshot. Local and workspace source edits remain developer-owned. When a local
+or workspace shard gains or loses a C++ source file, run [`uapkg sync`](shards.md#refresh-c-sources-offline)
+and commit the refreshed bindings and runtime wrappers. Sync works offline
+without installation receipts. It verifies the snapshot inputs before writing
+generated files and leaves the inventory and lockfile unchanged.
 
 To stop vendoring, remove `vendor` or set it to `false` and run `uapkg install`.
 This switches the generated native bindings back to local state. Review the

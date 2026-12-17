@@ -13,6 +13,7 @@ function normalizeBucket(bucket: Record<string, Dependency> | undefined): Record
     // `path` is a local install concern and is never part of published claims.
     result[name] = {
       version: normalized.version,
+      ...(normalized.alias !== undefined ? { alias: normalized.alias } : {}),
       ...(normalized.registry !== undefined ? { registry: normalized.registry } : {}),
       ...(normalized.git !== undefined ? { git: normalized.git } : {}),
       ...(normalized.branch !== undefined ? { branch: normalized.branch } : {}),

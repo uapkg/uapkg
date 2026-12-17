@@ -60,7 +60,9 @@ export {
 } from '#installer/patch/CapturePluginPatch.ts';
 
 export { withShardUpstream } from '#installer/shards/InstallShards.ts';
+export { syncShards } from '#installer/shards/SyncShards.ts';
 export { shardLocations, type ShardLocation } from '#installer/shards/ShardLocation.ts';
+export { readShardRuntimeMap, type ShardRuntimeInfo } from '#installer/shards/ShardRuntimeMap.ts';
 export { recordShardPatch, verifyShardOwnership } from '#installer/shards/ShardStore.ts';
 export { removeShardPatch } from '#installer/shards/RemoveShardPatch.ts';
 export { vendorSnapshot, removeVendorInventory, assertVendorPatchReady } from '#installer/vendor/VendorSnapshot.ts';

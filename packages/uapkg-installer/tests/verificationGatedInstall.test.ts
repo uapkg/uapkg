@@ -275,8 +275,8 @@ it(
     const root = await makeTempDir('uapkg-vendor-');
     const clone = await makeTempDir('uapkg-clone-');
     const version = '1.0.0';
-    const header = 'include/shard.h';
-    const original = '#pragma once\nnamespace UAPKG_SHARD_NAMESPACE {}\n';
+    const header = 'shared/include/shard.h';
+    const original = '#pragma once\nnamespace UAPKG_SHARED {}\n';
     const mesh = await makeArtifact(
       'mesh',
       version,
@@ -291,8 +291,8 @@ it(
     const pricing = await makeArtifact(
       'pricing',
       version,
-      { kind: 'shard', name: 'pricing', version },
-      { [header]: original },
+      { kind: 'shard', name: 'pricing', version, shared: { publicDependencyModuleNames: ['Json'] } },
+      { [header]: original, 'shared/src/State.cpp': '// pricing' },
     );
     const fixtures = new Map<string, RegistryFixtureVersion>([
       [fixtureKey('mesh', version), { artifact: mesh, recordShards: { pricing: version } }],
@@ -302,7 +302,12 @@ it(
       'Mechanics.uplugin': '{}',
       'Source/Mechanics.cpp': '// mechanics',
     });
-    const counter = await gitFixture('counter', 'shard', { [header]: original, 'src/counter.cpp': '// counter' });
+    const counter = await gitFixture('counter', 'shard', {
+      'include/shard.h': '#pragma once\nnamespace UAPKG_PRIVATE {}\n',
+      'src/counter.cpp': '// counter',
+      [header]: original,
+      'shared/src/State.cpp': '// counter runtime',
+    });
     const manifest = {
       kind: 'project',
       name: 'game',
@@ -361,12 +366,19 @@ it(
     const snapshot = await vendorSnapshot(root, { mode: 'publish' });
     expect(snapshot).toMatchObject({ plugins: 2, shards: 2 });
     const gitSource = shardLocations(lock.shards).get(counterId)!.path + '/src/counter.cpp';
+    const gitRuntime = shardLocations(lock.shards).get(counterId)!.path + '/shared/src/State.cpp';
     const registrySource = 'Vendor/Pricing/' + header;
+    const generated = snapshot.files.filter((file) => file.startsWith('Source/UapkgShardRuntime/'));
+    expect(generated.filter((file) => file.endsWith('.Build.cs'))).toHaveLength(2);
+    expect(generated.filter((file) => file.endsWith('.cxx'))).toHaveLength(2);
+    expect(snapshot.byteExact).toEqual(expect.arrayContaining([...generated, gitRuntime, registrySource]));
     expect(snapshot.files).toEqual(
       expect.arrayContaining([
         'pricing.patch',
         '.uapkg/vendor.json',
         '.uapkg/bindings/shards/bindings.json',
+        'Source/UapkgShardRuntime/.uapkg-generated',
+        gitRuntime,
         gitSource,
         registrySource,
         'Plugins/CustomMesh/Mesh.uplugin',
@@ -379,6 +391,10 @@ it(
       await copyFile(join(root, file), join(clone, file));
     }
     expect(await readFile(join(clone, registrySource))).toEqual(after);
+    const pricingModule = 'UapkgRt_' + sha256(pricingId).slice(0, 16);
+    expect(
+      await readFile(join(clone, 'Source/UapkgShardRuntime', pricingModule, pricingModule + '.Build.cs'), 'utf8'),
+    ).toContain('PublicDependencyModuleNames.AddRange(new[] { "Core", "Json" })');
     const profile = process.env.UAPKG_INTERNAL_CONFIG_CACHE_HOME!;
     process.env.UAPKG_INTERNAL_CONFIG_CACHE_HOME = await makeTempDir('uapkg-empty-profile-');
     try {
@@ -410,12 +426,16 @@ it(
       'Plugins/uapkg/mechanics/Source/Mechanics.cpp',
       registrySource,
       gitSource,
+      gitRuntime,
     ]) {
       const path = join(clone, file);
       await writeFile(path, 'developer changes');
       await expect(vendorSnapshot(clone, { mode: 'verify' })).rejects.toThrow('Vendored source changed');
       const forced = await installer.execute(lock, lock, { ...options, manifestRoot: clone, force: true });
-      expect(forced, JSON.stringify(forced.diagnostics)).toMatchObject({ ok: true, value: { failed: [] } });
+      if ([registrySource, gitSource, gitRuntime].includes(file)) {
+        expect(forced.ok).toBe(false);
+        expect(JSON.stringify(forced.diagnostics)).toContain('patch update');
+      } else expect(forced, JSON.stringify(forced.diagnostics)).toMatchObject({ ok: true, value: { failed: [] } });
       await expect(vendorSnapshot(clone, { mode: 'publish' })).rejects.toThrow('Vendored source changed');
       expect(await readFile(path, 'utf8')).toBe('developer changes');
       expect(await readFile(inventory)).toEqual(pristine);
@@ -560,7 +580,7 @@ describe('verification-gated partial installation', () => {
       version,
       { kind: 'shard', name, version },
       {
-        'include/shard.h': '#pragma once\nnamespace UAPKG_SHARD_NAMESPACE {}\n',
+        'include/shard.h': '#pragma once\nnamespace UAPKG_PRIVATE {}\n',
       },
     );
     const installer = new Installer({

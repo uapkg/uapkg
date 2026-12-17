@@ -81,7 +81,7 @@ function indexRules(plan?: ShardIndexPlan | string) {
   return `${portable ? portableViews(plan) : inlineViews(plan)}
     static readonly ConditionalWeakTable<ReadOnlyTargetRules, Dictionary<string, ModuleRules>> Owners = new();
 
-    static bool TryIndex(ModuleRules owner, DirectoryReference project, string[] ids, ref string include)
+    static bool TryIndex(ModuleRules owner, DirectoryReference project, List<string> ids, ref string include)
     {
         if (!${view}
             || !File.Exists(Path.Combine(project.FullName, "Source", "UapkgIndex", view, view + ".Build.cs")))
@@ -92,7 +92,8 @@ function indexRules(plan?: ShardIndexPlan | string) {
         {
             if (${missingKey}
                 || !File.Exists(Path.Combine(root, key, "binding.h"))
-                || !File.Exists(Path.Combine(root, key, "s", "include", "shard.h")))
+                || !(File.Exists(Path.Combine(root, key, "s", "include", "shard.h"))
+                    || File.Exists(Path.Combine(root, key, "s", "shared", "include", "shard.h"))))
                 return false;
             if (id == ids[0]) dir = Path.Combine(root, key, "include");
         }
@@ -123,8 +124,6 @@ function indexRules(plan?: ShardIndexPlan | string) {
 `;
 }
 
-// UBT compiles project plugin rules even when the plugin is disabled. No runtime
-// module or edits inside the consuming plugin are needed.
 export function shardRules(plan?: ShardIndexPlan | string): Record<string, string> {
   return {
     'UapkgShardRules.uplugin':
@@ -150,45 +149,258 @@ using UnrealBuildTool;
 
 public static class Uapkg
 {
-    // Index the map once per build target. No directory discovery or persistent process cache.
-    static readonly ConditionalWeakTable<ReadOnlyTargetRules, Dictionary<DirectoryReference, JsonObject>> Bindings = new();
+    // Index the map once per build target. Check only the source trees selected for this build.
+    sealed class Graph
+    {
+        readonly HashSet<string> Checked = new();
+        public readonly Dictionary<DirectoryReference, JsonObject> Consumers = new();
+        public readonly JsonObject Nodes;
+        public readonly DirectoryReference Project;
+        public readonly FileReference Map;
+
+        public Graph(ReadOnlyTargetRules target)
+        {
+            Project = target.ProjectFile?.Directory
+                ?? throw new BuildException("uapkg shards require an Unreal project.");
+            Map = FileReference.Combine(Project, ".uapkg", "${typeof plan === 'string' ? 'bindings' : 'state'}", "shards", "bindings.json");
+            if (!FileReference.Exists(Map))
+                throw new BuildException($"Missing uapkg bindings at {Map}. Run 'uapkg install' from {Project}.");
+            var data = JsonObject.Read(Map);
+            Nodes = data.GetObjectField("nodes");
+            foreach (var entry in data.GetObjectArrayField("consumers"))
+                Consumers.Add(DirectoryReference.Combine(Project, entry.GetStringField("directory")), entry);
+        }
+
+        public void CheckSources(ModuleRules owner, string id)
+        {
+            if (!Checked.Add(id)) return;
+            var node = Nodes.GetObjectField(id);
+            var package = node.GetStringField("name") + "@" + node.GetStringField("version");
+            var root = DirectoryReference.Combine(Project, node.GetStringField("directory")).FullName;
+            var expected = new SortedSet<string>(node.GetStringArrayField("sources"), StringComparer.Ordinal);
+            var added = new SortedSet<string>(StringComparer.Ordinal);
+            var context = $"uapkg shard {package} ({id}) used by module '{owner.Name}' at {root}";
+            bool hasPrivate = !node.TryGetBoolField("sharedOnly", out var single) || !single;
+            if (File.Exists(Path.Combine(root, "include", "shard.h")) != hasPrivate ||
+                File.Exists(Path.Combine(root, "shared", "include", "shard.h")) != node.TryGetStringArrayField("modules", out _))
+                throw new BuildException($"{context} changed its entry headers. Check include/shard.h and shared/include/shard.h, then run 'uapkg install'.");
+            var pending = new Stack<string>();
+            foreach (var folder in new[] { "src", "shared/src" })
+            {
+                var dir = Path.Combine(root, folder);
+                if (Directory.Exists(dir)) pending.Push(dir);
+            }
+            while (pending.Count > 0)
+            {
+                var dir = pending.Pop();
+                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                    throw new BuildException($"{context} contains an unsupported directory link at {dir}.");
+                foreach (var file in Directory.EnumerateFileSystemEntries(dir))
+                {
+                    if (Directory.Exists(file)) pending.Push(file);
+                    else if (file.EndsWith(".cpp", StringComparison.Ordinal))
+                    {
+                        var path = Path.GetRelativePath(root, file).Replace(Path.DirectorySeparatorChar, '/');
+                        if (!expected.Remove(path)) added.Add(path);
+                    }
+                }
+            }
+            if (added.Count != 0 || expected.Count != 0)
+            {
+                string changes = (added.Count > 0 ? $" Added: {String.Join(", ", added)}." : "") +
+                                 (expected.Count > 0 ? $" Removed: {String.Join(", ", expected)}." : "");
+                throw new BuildException($"{context} has stale source bindings.{changes} Run 'uapkg sync' from {Project} and rebuild.");
+            }
+        }
+    }
+
+    sealed class Selection
+    {
+        public readonly HashSet<string> Shards = new();
+        readonly HashSet<string> Modules = new(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> Dynamic = new(StringComparer.OrdinalIgnoreCase);
+        string Origin = "";
+        int PublicCount, PrivateCount, DynamicCount;
+
+        public void From(JsonObject node)
+        {
+            Origin = $" (shard {node.GetStringField("name")}@{node.GetStringField("version")}, {node.GetStringField("directory")}/uapkg.json)";
+        }
+
+        bool Register(ModuleRules owner, string module, bool loadDynamically)
+        {
+            if ((loadDynamically ? Modules : Dynamic).Contains(module))
+                throw new BuildException($"Module '{owner.Name}' cannot both link and dynamically load '{module}' for this target{Origin}. Check its Build.cs and the selected shards' consumer and shared dependencies.");
+            if (!(loadDynamically ? Dynamic : Modules).Add(module)) return false;
+            if (Origin.Length != 0)
+            {
+                try { owner.GetModuleDirectory(module); }
+                catch (UnrealBuildBase.CompilationResultException)
+                {
+                    throw new BuildException($"Unreal module '{module}' required by '{owner.Name}'{Origin} is unavailable on {owner.Target.Platform} {owner.Target.Type}. Check the module name, plugin availability and target conditions. Run 'uapkg install' after changing the manifest.");
+                }
+            }
+            return true;
+        }
+
+        public void ReadDependencies(ModuleRules owner, bool manual = false)
+        {
+            if (manual) Origin = "";
+            // Include additions the author made between calls, without rescanning a large dependency graph.
+            while (PublicCount < owner.PublicDependencyModuleNames.Count)
+                Register(owner, owner.PublicDependencyModuleNames[PublicCount++], false);
+            while (PrivateCount < owner.PrivateDependencyModuleNames.Count)
+                Register(owner, owner.PrivateDependencyModuleNames[PrivateCount++], false);
+            while (DynamicCount < owner.DynamicallyLoadedModuleNames.Count)
+                Register(owner, owner.DynamicallyLoadedModuleNames[DynamicCount++], true);
+        }
+
+        public void Link(ModuleRules owner, string[] modules)
+        {
+            foreach (var module in modules)
+                if (Register(owner, module, false)) owner.PrivateDependencyModuleNames.Add(module);
+        }
+
+        public void ApplyConsumer(ModuleRules owner, JsonObject rule)
+        {
+            if (rule.TryGetStringArrayField("privateDependencyModuleNames", out var linked))
+                Link(owner, linked);
+            if (rule.TryGetStringArrayField("dynamicallyLoadedModuleNames", out var loaded))
+                foreach (var module in loaded)
+                    if (Register(owner, module, true)) owner.DynamicallyLoadedModuleNames.Add(module);
+        }
+    }
+
+    static readonly ConditionalWeakTable<ReadOnlyTargetRules, Graph> Bindings = new();
+    static readonly ConditionalWeakTable<ModuleRules, Selection> Selected = new();
 ${indexRules(plan)}
+    static Graph LoadGraph(ModuleRules owner)
+    {
+        var graph = Bindings.GetValue(owner.Target, target => new Graph(target));
+        if (!owner.ExternalDependencies.Contains(graph.Map.FullName))
+            owner.ExternalDependencies.Add(graph.Map.FullName);
+        return graph;
+    }
+
+    // Use the same target test for shared libraries, their runtime dependencies and ordinary consumers.
+    static IEnumerable<JsonObject> ActiveRules(ReadOnlyTargetRules target, JsonObject node)
+    {
+        if (!node.TryGetObjectArrayField("conditions", out var conditions)) yield break;
+        // Matches UBT's WITH_DEV_AUTOMATION_TESTS. WithAutomationTests also includes performance tests.
+        bool devTests = !target.bForceDisableAutomationTests && (target.bForceCompileDevelopmentAutomationTests ||
+            (target.Configuration != UnrealTargetConfiguration.Test && target.Configuration != UnrealTargetConfiguration.Shipping));
+        foreach (var rule in conditions)
+        {
+            if (rule.TryGetStringField("target", out var kind) && kind != target.Type.ToString()) continue;
+            if (rule.TryGetStringField("platform", out var platform) && !String.Equals(platform, target.Platform.ToString(), StringComparison.OrdinalIgnoreCase)) continue;
+            if (rule.TryGetStringField("configuration", out var config) && config != target.Configuration.ToString()) continue;
+            if (rule.TryGetBoolField("withEditor", out var editor) && editor != target.bCompileAgainstEditor) continue;
+            if (rule.TryGetBoolField("withDevAutomationTests", out var tests) && tests != devTests) continue;
+            yield return rule;
+        }
+    }
+
+    static void ImportPublic(ModuleRules owner, Selection selected, JsonObject node)
+    {
+        foreach (var rule in ActiveRules(owner.Target, node))
+            if (rule.TryGetStringArrayField("publicDependencyModuleNames", out var modules))
+                selected.Link(owner, modules);
+    }
+
+    public static void ConfigureRuntime(ModuleRules owner, string id, params string[] dependencies)
+    {
+        var graph = LoadGraph(owner);
+        graph.CheckSources(owner, id);
+        var privateNames = new HashSet<string>(owner.PrivateDependencyModuleNames, StringComparer.OrdinalIgnoreCase);
+        foreach (var rule in ActiveRules(owner.Target, graph.Nodes.GetObjectField(id)))
+        {
+            if (rule.TryGetStringArrayField("publicDependencyModuleNames", out var exposed))
+            {
+                // A child runtime's public library may already be a private import.
+                foreach (var module in exposed)
+                    if (privateNames.Remove(module))
+                        owner.PrivateDependencyModuleNames.RemoveAll(n => String.Equals(n, module, StringComparison.OrdinalIgnoreCase));
+                owner.PublicDependencyModuleNames.AddRange(exposed);
+            }
+            if (rule.TryGetStringArrayField("privateDependencyModuleNames", out var linked))
+                foreach (var module in linked)
+                    if (privateNames.Add(module)) owner.PrivateDependencyModuleNames.Add(module);
+            if (rule.TryGetStringArrayField("dynamicallyLoadedModuleNames", out var dynamicNames))
+                owner.DynamicallyLoadedModuleNames.AddRange(dynamicNames);
+            if (rule.TryGetStringArrayField("privateDefinitions", out var definitions))
+                owner.PrivateDefinitions.AddRange(definitions);
+        }
+        var selected = new Selection();
+        selected.From(graph.Nodes.GetObjectField(id));
+        selected.ReadDependencies(owner);
+        foreach (var child in dependencies)
+        {
+            selected.From(graph.Nodes.GetObjectField(child));
+            ImportPublic(owner, selected, graph.Nodes.GetObjectField(child));
+        }
+    }
+
+    public static void AddShards(ModuleRules owner, Func<DirectoryReference, bool> addDirectory, params string[] names)
+    {
+        if (names.Length == 0)
+            throw new BuildException($"Uapkg.AddShards in {owner.Name}.Build.cs requires at least one direct shard name.");
+        foreach (var name in names) AddShard(owner, name, addDirectory);
+    }
+
     public static void AddShard(ModuleRules owner, string name, Func<DirectoryReference, bool> addDirectory)
     {
-        var project = owner.Target.ProjectFile?.Directory
-            ?? throw new BuildException("uapkg shards require an Unreal project.");
+        var graph = LoadGraph(owner);
+        var project = graph.Project;
         var consumer = owner.IsPlugin ? new DirectoryReference(owner.PluginDirectory) : project;
-        var map = FileReference.Combine(project, ".uapkg", "${typeof plan === 'string' ? 'bindings' : 'state'}", "shards", "bindings.json");
-        if (!owner.ExternalDependencies.Contains(map.FullName))
-            owner.ExternalDependencies.Add(map.FullName);
-        var consumers = Bindings.GetValue(owner.Target, _ =>
-        {
-            var entries = new Dictionary<DirectoryReference, JsonObject>();
-            foreach (var entry in JsonObject.Read(map).GetObjectArrayField("consumers"))
-                entries.Add(DirectoryReference.Combine(project, entry.GetStringField("directory")), entry.GetObjectField("shards"));
-            return entries;
-        });
-        if (!consumers.TryGetValue(consumer, out var shards) || !shards.TryGetStringArrayField(name, out var ids))
-            throw new BuildException($"No uapkg shard '{name}' is bound to {consumer}. Check uapkg.json and run uapkg install.");
+        if (!graph.Consumers.TryGetValue(consumer, out var entry) || !entry.GetObjectField("shards").TryGetStringField(name, out var direct))
+            throw new BuildException($"No uapkg shard '{name}' is bound to {consumer} for {owner.Name}.Build.cs. Declare it under shards in {Path.Combine(consumer.FullName, "uapkg.json")} and run 'uapkg install'. Use the package name, not a C++ alias or transitive dependency.");
+
+        // Visit each selected edge once per module, even when several AddShard calls form a diamond.
+        var selected = Selected.GetOrCreateValue(owner);
+        selected.ReadDependencies(owner, manual: true);
+        var first = selected.Shards.Add(direct);
+        var ids = new List<string> { direct };
+        if (first)
+            for (int i = 0; i < ids.Count; ++i)
+                foreach (var child in graph.Nodes.GetObjectField(ids[i]).GetStringArrayField("dependencies"))
+                    if (selected.Shards.Add(child)) ids.Add(child);
 
         // A consumer can include only its direct dependency's public facade.
-        var include = Path.Combine(map.Directory.FullName, ids[0], "include");${plan ? '\n        var browsing = owner.Target.bGenerateProjectFiles && TryIndex(owner, project, ids, ref include);' : ''}
+        var facade = entry.TryGetObjectField("facades", out var facades) && facades.TryGetStringField(name, out var folder)
+            ? folder : "include";
+        var include = Path.Combine(graph.Map.Directory.FullName, direct, facade);${plan ? '\n        var browsing = owner.Target.bGenerateProjectFiles && TryIndex(owner, project, ids, ref include);' : ''}
         if (!owner.PrivateIncludePaths.Contains(include))
             owner.PrivateIncludePaths.Add(include);
+        if (!first) return; // Already compiled through another root. Its facade is now available directly.
 
         foreach (var id in ids)
         {
-            var definition = $"UAPKG_SHARD_NS_{id}=uapkg_shard_{owner.Name}_{id}";
-            if (owner.PrivateDefinitions.Contains(definition))
-                continue; // Diamond dependencies share one instance in this module.
-            owner.PrivateDefinitions.Add(definition);${plan ? '\n            if (browsing) continue;' : ''}
-            var src = DirectoryReference.Combine(map.Directory, id, "src");
+            graph.CheckSources(owner, id);
+            owner.PrivateDefinitions.Add($"UAPKG_SHARD_NS_{id}=uapkg_shard_{owner.Name}_{id}");
+            var node = graph.Nodes.GetObjectField(id);
+            selected.From(node);
+            if (node.TryGetObjectField("consumer", out var settings))
+            {
+                selected.ApplyConsumer(owner, settings);
+                foreach (var rule in ActiveRules(owner.Target, settings))
+                    selected.ApplyConsumer(owner, rule);
+            }
+            if (node.TryGetStringArrayField("modules", out var modules))
+            {
+                selected.Link(owner, modules);
+                ImportPublic(owner, selected, node);
+            }${plan ? '\n            if (browsing) continue;' : ''}
+            var src = DirectoryReference.Combine(graph.Map.Directory, id, "src");
             if (!DirectoryReference.Exists(src))
-                continue; // Header-only shard.
+            {
+                if (Array.Exists(node.GetStringArrayField("sources"), path => path.StartsWith("src/", StringComparison.Ordinal)))
+                    throw new BuildException($"Missing generated sources for {node.GetStringField("name")}@{node.GetStringField("version")} in module '{owner.Name}' at {src}. Run 'uapkg install'.");
+                continue;
+            }
             // Keep original sources separate in unity builds. CXX has its own bit, CC also clears Cpp on UE 5.7.
             owner.UnityFileTypes &= ~ModuleRules.UnityFileType.CXX;
             if (!addDirectory(src))
-                throw new BuildException($"Cannot add uapkg shard sources at {src}.");
+                throw new BuildException($"Cannot add uapkg shard sources at {src} for {node.GetStringField("name")}@{node.GetStringField("version")} in '{owner.Name}'. Run 'uapkg sync' and check the directory.");
         }
     }
 }

@@ -33,7 +33,7 @@ import {
   type LockedPatch,
   type ProjectManifest,
 } from '@uapkg/package-manifest-schema';
-import { refreshShardBindings } from '#cli/commands/PatchUpdateSummary.ts';
+import { affectsShardBindings, refreshShardBindings } from '#cli/commands/PatchUpdateSummary.ts';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 
 const pathKey = (path: string) => path.normalize('NFC').toLowerCase();
@@ -225,10 +225,7 @@ export async function removeSavedPatch(
       target?.kind === 'shard' &&
       saved.files.some(
         ({ path, before, after }) =>
-          (!scope || scope.selected.has(path)) &&
-          (!before || !after) &&
-          path.startsWith('src/') &&
-          path.endsWith('.cpp'),
+          (!scope || scope.selected.has(path)) && (!before || !after) && affectsShardBindings(path),
       )
     )
       sourceListChanged = true;

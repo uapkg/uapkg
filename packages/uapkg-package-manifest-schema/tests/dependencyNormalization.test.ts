@@ -12,6 +12,24 @@ import {
   toDependencyDeclaration,
 } from '../src/index.ts';
 
+describe('package names in manifests', () => {
+  const metadata = { name: 'my-package', version: '1.0.0' };
+  it.each(['plugin', 'shard'])('requires single interior hyphens on %s names and shard keys', (kind) => {
+    for (const name of ['-pkg', 'pkg-', 'my--pkg', '@my--org/tool', '@my-org/tool-', '@team/my--tool']) {
+      for (const schema of [ManifestSchema, PublishedManifestSchema]) {
+        expect(schema.safeParse({ ...metadata, kind, name }).success).toBe(false);
+        expect(schema.safeParse({ ...metadata, kind, shards: { [name]: '*' } }).success).toBe(false);
+      }
+    }
+    expect(ManifestSchema.safeParse({ ...metadata, kind, shards: { '@my-org/my-tool': '^1' } }).success).toBe(true);
+  });
+  it.each(['project', 'plugin'])('checks all plugin dependency keys on a %s', (kind) => {
+    for (const field of ['dependencies', 'devDependencies', 'peerDependencies']) {
+      expect(ManifestSchema.safeParse({ ...metadata, kind, [field]: { 'my--pkg': '*' } }).success).toBe(false);
+    }
+  });
+});
+
 describe('dependency overrides', () => {
   const metadata = { name: 'mesh', version: '1.0.0' };
 
@@ -94,6 +112,62 @@ describe('dependency overrides', () => {
 
 describe('local sources and shards', () => {
   const base = { name: 'inventory', version: '1.0.0' };
+  it('round-trips aliases on shard edges without broadening other dependency fields', () => {
+    const project = { ...base, kind: 'project' };
+    for (const source of [
+      { version: '^2' },
+      { version: '^1.4.0', registry: 'team' },
+      { git: 'https://example.com/common.git', branch: 'next', subdirectory: 'Utils' },
+      { local: '../Shared' },
+      { version: 'workspace:^' },
+      { version: 'catalog:' },
+    ]) {
+      const entry = { ...source, alias: 'My_common2' };
+      const edges = { common: entry };
+      const parsed = ManifestSchema.parse({ ...project, shards: edges });
+      expect(toDependencyDeclaration(parsed.shards!.common!)).toEqual(entry);
+      for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'overrides', 'catalog']) {
+        expect(ManifestSchema.safeParse({ ...project, [field]: edges }).success).toBe(false);
+      }
+    }
+  });
+  it('requires a single safe C++ namespace and enforces the original source boundaries', () => {
+    const manifest = (entry: unknown) => ({ ...base, kind: 'shard', shards: { common: entry } });
+    for (const alias of [
+      '',
+      '1st',
+      '_ab',
+      'a__b',
+      'A::B',
+      'a/b',
+      'class',
+      'pkg',
+      'org',
+      'and',
+      'co_return',
+      'a-b',
+      'foo\n',
+      'UAPKG_SHARED',
+      'UAPKG_future',
+      true,
+    ]) {
+      const value = manifest({ version: '^1', alias });
+      expect(ManifestSchema.safeParse(value).success).toBe(false);
+      expect(PublishedManifestSchema.safeParse(value).success).toBe(false);
+    }
+    for (const bad of [
+      { version: 'catalog:', registry: 'team' },
+      { version: '^2', local: '../Other' },
+      { version: '^1', path: 'Shards' },
+      { git: 'file:///tmp/repo' },
+      { git: 'https://example.com/repo', branch: 'main', commit: 'a'.repeat(40) },
+      { local: '../Other', link: '../Else' },
+    ])
+      expect(ManifestSchema.safeParse(manifest({ ...bad, alias: 'ok' })).success).toBe(false);
+    for (const source of [{ version: 'catalog:' }, { version: 'workspace:*' }, { local: '../Common' }]) {
+      expect(PublishedManifestSchema.safeParse(manifest({ ...source, alias: 'ok' })).success).toBe(false);
+    }
+  });
   it('round-trips developer-owned sources inside and outside the project', () => {
     for (const path of ['./Plugins/Inventory', '../My Plugins/Inventory']) {
       for (const input of [`local:${path}`, { local: path }]) {

@@ -53,7 +53,12 @@ export const LockDependencySchema = z.object({
       'The Git commit must match the explicitly requested revision.',
     )
     .optional(),
-  dependencies: z.record(z.string(), z.string()).optional(),
+  dependencies: z
+    .record(
+      PackageNameSchema.transform((name): string => name),
+      z.string(),
+    )
+    .optional(),
 });
 
 export const LockShardSchema = LockDependencySchema.omit({ dependencies: true })

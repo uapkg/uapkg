@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { BaseManifestSchema } from '#package-manifest-schema/manifest/BaseManifestSchema.ts';
+import { BaseManifestSchema, dependencyName } from '#package-manifest-schema/manifest/BaseManifestSchema.ts';
 import { DependencySchema } from '#package-manifest-schema/manifest/DependencySchema.ts';
 
 /** Project-wide dependency overrides cannot be supplied by a plugin artifact. */
@@ -14,7 +14,7 @@ export const PluginOverridesSchema = z.object({
 
 const pluginDependencies = z
   .record(
-    z.string(),
+    dependencyName,
     DependencySchema.refine(
       (source) => !source.local || !source.path,
       'Only the root project can set an install path for a local dependency.',
@@ -30,6 +30,8 @@ const pluginDependencies = z
 export const PluginManifestSchema = BaseManifestSchema.extend({
   ...PluginOverridesSchema.shape,
   kind: z.literal('plugin'),
+  shared: z.never({ error: 'Set shared only on a shard with a shared runtime.' }).optional(),
+  consumer: z.never({ error: 'Set consumer only on a shard with private code.' }).optional(),
   vendor: z.never({ error: 'Set vendor only in the root project manifest.' }).optional(),
   workspaces: z.never({ error: 'Declare workspaces only in the root project manifest.' }).optional(),
   catalog: z.never({ error: 'Define the default catalog only in the root project manifest.' }).optional(),

@@ -48,7 +48,7 @@ beforeEach(() => {
   const shard = join(project, 'Shards', 'Math');
   put(join(shard, 'uapkg.json'), { kind: 'shard', name: '@team/math', version: '1.0.0' });
   mkdirSync(join(shard, 'include'));
-  writeFileSync(join(shard, 'include', 'shard.h'), '#pragma once\nnamespace UAPKG_SHARD_NAMESPACE {}\n');
+  writeFileSync(join(shard, 'include', 'shard.h'), '#pragma once\nnamespace UAPKG_PRIVATE {}\n');
   mkdirSync(join(crafting, 'Source'));
 });
 afterEach(() => {

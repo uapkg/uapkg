@@ -8,6 +8,7 @@ import {
   GitBranchSchema,
   GitCommitSchema,
   GitSubdirectorySchema,
+  ShardAliasSchema,
   VersionRangeSchema,
 } from '@uapkg/common-schema';
 import { z } from 'zod';
@@ -39,6 +40,7 @@ export function defaultPluginInstallPath(name: string): InstallPath {
 
 /** Never install packages or store patches in generated trees or their navigation link. */
 export const SHARD_INDEX_PATH = 'Source/UapkgIndex';
+export const SHARD_RUNTIME_PATH = 'Source/UapkgShardRuntime';
 export const SHARD_MANAGED_PATHS = Object.freeze([
   'Plugins/uapkg/.shards',
   'Plugins/uapkg/UapkgShardRules',
@@ -46,6 +48,7 @@ export const SHARD_MANAGED_PATHS = Object.freeze([
   '.uapkg/vendor.json',
   '.uapkg/preserved',
   SHARD_INDEX_PATH,
+  SHARD_RUNTIME_PATH,
 ]);
 
 /**
@@ -61,7 +64,7 @@ export const SHARD_MANAGED_PATHS = Object.freeze([
  *                a warning (`SAFETY_PATH_NOT_PROJECT_MANIFEST`) is emitted by
  *                the installer and the default path (`Plugins/uapkg/<name>`) is used.
  */
-export const DependencyLongSchema = z
+const registryDeclaration = z
   .looseObject({
     version: VersionRangeSchema,
     registry: RegistryNameSchema.optional(),
@@ -72,6 +75,10 @@ export const DependencyLongSchema = z
     workspace: z.never({ error: 'Use the "workspace:" protocol as a string.' }).optional(),
   })
   .refine((value) => !Object.hasOwn(value, 'git'), 'Git declarations cannot be combined with registry version fields.');
+
+export const DependencyLongSchema = registryDeclaration.safeExtend({
+  alias: z.never({ error: 'Use a C++ alias only in a shards entry.' }).optional(),
+});
 
 export const DependencyShortSchema = VersionRangeSchema;
 
@@ -129,14 +136,14 @@ function isSource(input: unknown, key: string): boolean {
 export const PinnedSourceSchema = z.union(portable);
 
 /** Archives and remote Git checkouts cannot name files on the consumer's machine. */
-export const PublishedDependencyDeclarationSchema = z
+const publishedSource = z
   .unknown()
   .refine((input) => !isSource(input, 'local') && !isSource(input, 'link'), LOCAL_CHECKOUT_SCOPE_ERROR)
   .refine(
     (input) => !isSource(input, 'catalog') && !isSource(input, 'workspace'),
     'Distributed packages cannot reference a workspace or catalog. Run "uapkg pack" in the source workspace.',
-  )
-  .pipe(PinnedSourceSchema);
+  );
+export const PublishedDependencyDeclarationSchema = publishedSource.pipe(PinnedSourceSchema);
 
 export const DependencyDeclarationSchema = z.union(
   [...portable, LocalDependencySchema, WorkspaceDependencySchema, CatalogDependencySchema],
@@ -154,10 +161,23 @@ export const DependencyDeclarationSchema = z.union(
   },
 );
 
-export type DependencyDeclaration = z.infer<typeof DependencyDeclarationSchema>;
+// An alias belongs to the consuming edge, never a catalog, override or plugin dependency.
+const aliasedPortable = [
+  registryDeclaration.safeExtend({ alias: ShardAliasSchema }),
+  GitDependencySchema.safeExtend({ alias: ShardAliasSchema }),
+] as const;
+const shardDeclaration = z.union([
+  DependencyDeclarationSchema,
+  ...aliasedPortable,
+  z.strictObject({ local: CheckoutPathSchema, alias: ShardAliasSchema }),
+  z.strictObject({ version: z.union([WorkspaceDependencySchema, CatalogDependencySchema]), alias: ShardAliasSchema }),
+]);
+export type DependencyDeclaration = z.infer<typeof shardDeclaration>;
 
 export interface Dependency {
   readonly version: z.infer<typeof VersionRangeSchema>;
+  /** An explicit C++ namespace alias for a shard in this consumer. */
+  readonly alias?: string;
   /** Absent means inherited/default; only explicit non-default aliases persist. */
   readonly registry?: RegistryName;
   readonly path?: z.infer<typeof InstallPathSchema>;
@@ -173,6 +193,13 @@ export interface Dependency {
 }
 
 export const DependencySchema = DependencyDeclarationSchema.transform((input) => normalizeDependencyDeclaration(input));
+export const ShardDependencySchema = shardDeclaration
+  .transform(normalizeDependencyDeclaration)
+  .refine((source) => !source.path, 'Shards have no install path override.');
+export const PublishedShardDependencySchema = publishedSource
+  .pipe(z.union([...portable, ...aliasedPortable]))
+  .transform(normalizeDependencyDeclaration)
+  .refine((source) => !source.path, 'Shards have no install path override.');
 
 /**
  * Convert either dependency declaration style into canonical full form.
@@ -197,8 +224,14 @@ export function normalizeDependencyDeclaration(input: DependencyDeclaration | De
   )
     return input as Dependency;
 
+  const alias = 'alias' in input && input.alias !== undefined ? { alias: input.alias } : {};
   if ('local' in input && typeof input.local === 'string') {
-    return { version: VersionRangeSchema.parse('*'), local: input.local, ...(input.path ? { path: input.path } : {}) };
+    return {
+      version: VersionRangeSchema.parse('*'),
+      local: input.local,
+      ...alias,
+      ...('path' in input && input.path ? { path: input.path } : {}),
+    };
   }
 
   if ('git' in input && input.git !== undefined) {
@@ -206,6 +239,7 @@ export function normalizeDependencyDeclaration(input: DependencyDeclaration | De
     return {
       version: VersionRangeSchema.parse('*'),
       git: source.git,
+      ...alias,
       ...(source.branch !== undefined ? { branch: source.branch } : {}),
       ...(source.commit !== undefined ? { commit: source.commit } : {}),
       ...(source.subdirectory !== undefined ? { subdirectory: source.subdirectory } : {}),
@@ -213,10 +247,17 @@ export function normalizeDependencyDeclaration(input: DependencyDeclaration | De
     };
   }
 
+  if (
+    'version' in input &&
+    typeof input.version === 'string' &&
+    (input.version.startsWith('workspace:') || input.version.startsWith('catalog:'))
+  )
+    return { ...normalizeDependencyDeclaration(input.version), ...alias };
   const registryInput = input as Dependency;
   const registry = registryInput.registry === DEFAULT_REGISTRY_ALIAS ? undefined : registryInput.registry;
   return {
     version: registryInput.version,
+    ...alias,
     ...(registry !== undefined ? { registry } : {}),
     ...(registryInput.path !== undefined ? { path: registryInput.path } : {}),
   };
@@ -228,16 +269,25 @@ export function normalizeDependencyDeclaration(input: DependencyDeclaration | De
  */
 export function toDependencyDeclaration(input: Dependency): DependencyDeclaration {
   const normalized = normalizeDependencyDeclaration(input);
+  const { alias } = normalized;
 
-  if (normalized.catalog !== undefined) return `catalog:${normalized.catalog}`;
-  if (normalized.workspace !== undefined) return `workspace:${normalized.workspace}`;
+  if (normalized.catalog !== undefined || normalized.workspace !== undefined) {
+    const version =
+      normalized.catalog !== undefined
+        ? (`catalog:${normalized.catalog}` as const)
+        : (`workspace:${normalized.workspace}` as const);
+    return alias ? { version, alias } : version;
+  }
 
-  if (normalized.local !== undefined)
+  if (normalized.local !== undefined) {
+    if (alias) return { local: normalized.local, alias };
     return normalized.path ? { local: normalized.local, path: normalized.path } : `local:${normalized.local}`;
+  }
 
   if (normalized.git !== undefined) {
     return {
       git: normalized.git,
+      ...(alias ? { alias } : {}),
       ...(normalized.branch !== undefined ? { branch: normalized.branch } : {}),
       ...(normalized.commit !== undefined ? { commit: normalized.commit } : {}),
       ...(normalized.subdirectory !== undefined ? { subdirectory: normalized.subdirectory } : {}),
@@ -245,6 +295,8 @@ export function toDependencyDeclaration(input: Dependency): DependencyDeclaratio
     };
   }
 
+  if (alias)
+    return { version: normalized.version, alias, ...(normalized.registry && { registry: normalized.registry }) };
   if (normalized.registry === undefined && normalized.path === undefined) {
     return normalized.version;
   }

@@ -1,5 +1,5 @@
 import { PackageNameSchema, PackageVersionSchema } from '@uapkg/common-schema';
-import { PackageRegistryManifestSchema } from '@uapkg/registry-schema';
+import { PackageRegistryManifestSchema, toRegistryDependencyRecordDeclaration } from '@uapkg/registry-schema';
 import { describe, expect, it } from 'vite-plus/test';
 import { claimsFromRegistryVersion, compareClaims, normalizePackageClaims, type PackageClaims } from '../src/index.ts';
 
@@ -41,6 +41,51 @@ function registryEntry(overrides: Partial<Record<string, unknown>> = {}) {
 }
 
 describe('compareClaims', () => {
+  it('verifies registry and Git shard aliases as part of the mandatory graph', () => {
+    const shards = {
+      common: { version: '^2', alias: 'Common' },
+      math: { git: 'https://example.com/math.git', branch: 'main', alias: 'VectorMath' },
+    };
+    const packaged = packagedClaims({ shards });
+    const registry = registryEntry({ shards });
+    expect(toRegistryDependencyRecordDeclaration(registry.shards)).toEqual(shards);
+    expect(packaged.shards?.math?.alias).toBe('VectorMath');
+    expect(compareClaims(packaged, claimsFromRegistryVersion(NAME, VERSION, registry)).equal).toBe(true);
+    for (const common of ['^2', { version: '^2', alias: 'Other' }]) {
+      const changed = registryEntry({ shards: { ...shards, common } });
+      expect(compareClaims(packaged, claimsFromRegistryVersion(NAME, VERSION, changed)).differences).toMatchObject([
+        { key: 'shards' },
+      ]);
+    }
+    expect(() => registryEntry({ dependencies: shards })).toThrow();
+    expect(() => registryEntry({ shards: { common: { version: '*', alias: 'using' } } })).toThrow();
+  });
+  it('validates runtime configuration in the archive and compares its dependency graph with regular shard claims', () => {
+    const declaration = { kind: 'shard', dependencies: undefined, shards: { runtime: '^2' } };
+    const shared = { publicDependencyModuleNames: ['Json'], privateDependencyModuleNames: ['Projects'] };
+    const packaged = packagedClaims({ ...declaration, shared });
+    const registry = claimsFromRegistryVersion(NAME, VERSION, registryEntry(declaration), 'shard');
+    expect(compareClaims(packaged, registry).equal).toBe(true);
+    expect(packaged).not.toHaveProperty('shared');
+    expect(
+      normalizePackageClaims({
+        name: NAME,
+        version: VERSION,
+        ...declaration,
+        shared: { publicDependencyModuleNames: ['../Invalid'] },
+      }).ok,
+    ).toBe(false);
+    expect(
+      normalizePackageClaims({
+        name: NAME,
+        version: VERSION,
+        ...declaration,
+        shared,
+        shards: { runtime: 'local:./Other' },
+      }).ok,
+    ).toBe(false);
+  });
+
   it('compares shard edges in both directions and rejects package-kind substitution', () => {
     const shards = { counter: '^2', shared: { git: 'https://example.test/shared.git', branch: 'stable' } };
     const packaged = packagedClaims({ shards });

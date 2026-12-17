@@ -6,7 +6,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
-import { acquireGitSource, gitSnapshotIntegrity } from '../src/git/GitSource.ts';
+import { acquireGitSource, gitSnapshotIntegrity, inspectShardSource } from '../src/git/GitSource.ts';
 
 let root: string;
 let repo: string;
@@ -82,10 +82,12 @@ describe('Git source snapshots', () => {
       counter: '^1',
       invalid: 'local:../Common',
       external: 'catalog:legacy',
+      runtime: '^1',
+      incomplete: '^1',
     })) {
       const shard = join(repo, 'shards', name);
       await mkdir(join(shard, 'include'), { recursive: true });
-      await writeFile(join(shard, 'include', 'shard.h'), 'namespace UAPKG_SHARD_NAMESPACE {}');
+      if (name !== 'runtime') await writeFile(join(shard, 'include', 'shard.h'), 'namespace UAPKG_PRIVATE {}');
       await writeFile(
         join(shard, 'uapkg.json'),
         JSON.stringify({
@@ -93,9 +95,15 @@ describe('Git source snapshots', () => {
           kind: 'shard',
           version: '2.0.0',
           shards: { common },
+          ...((name === 'runtime' || name === 'incomplete') && { shared: { publicDependencyModuleNames: ['Json'] } }),
         }),
       );
     }
+    const runtime = join(repo, 'shards/runtime/shared');
+    await mkdir(join(runtime, 'include'), { recursive: true });
+    await mkdir(join(runtime, 'src'));
+    await writeFile(join(runtime, 'include/shard.h'), '// shared header');
+    await writeFile(join(runtime, 'src/State.cpp'), '// shared source');
     await writeFile(join(repo, '.gitattributes'), '*.txt text\n');
     await writeFile(join(repo, 'outside.txt'), 'not a plugin file');
     git(repo, 'add', '.');
@@ -169,6 +177,26 @@ describe('Git source snapshots', () => {
     await expect(
       acquireGitSource({ ...source, subdirectory: 'plugins/Widget' }, { cacheRoot, kind: 'shard' }),
     ).rejects.toThrow('include/shard.h');
+  }, 30000);
+
+  it('pins a shared-only Git runtime with module declarations and rejects incomplete runtime checkouts', async () => {
+    const source = { url, commit, subdirectory: 'shards/runtime' };
+    const snapshot = await acquireGitSource(source, { cacheRoot, kind: 'shard' });
+    expect(snapshot.manifest).toMatchObject({
+      name: 'runtime',
+      shared: { publicDependencyModuleNames: ['Json'] },
+      shards: { common: { version: '^1' } },
+    });
+    expect(await inspectShardSource(snapshot.snapshotDir, { shared: snapshot.manifest.shared })).toEqual({
+      sharedSources: ['shared/src/State.cpp'],
+      sharedOnly: true,
+    });
+    expect(await acquireGitSource(source, { cacheRoot, kind: 'shard', expectedIntegrity: snapshot.integrity })).toEqual(
+      snapshot,
+    );
+    await expect(
+      acquireGitSource({ ...source, subdirectory: 'shards/incomplete' }, { cacheRoot, kind: 'shard' }),
+    ).rejects.toThrow('shared configuration');
   }, 30000);
 
   it('rejects Git sources that try to resolve against consumer workspaces or catalogs', async () => {

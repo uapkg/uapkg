@@ -34,6 +34,7 @@ import {
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 import { refreshPatchVendor } from '#cli/commands/VendorCommand.ts';
 import {
+  affectsShardBindings,
   describePatchUpdate,
   formatPatchBytes,
   previewBinaryPatchSizes,
@@ -362,8 +363,7 @@ export class PatchCommand {
         !manifest.vendor &&
         saving &&
         captured.changes.some(
-          ({ path, selected, change }) =>
-            selected && change !== 'modified' && path.startsWith('src/') && path.endsWith('.cpp'),
+          ({ path, selected, change }) => selected && change !== 'modified' && affectsShardBindings(path),
         )
       )
         message += refreshShardBindings;
