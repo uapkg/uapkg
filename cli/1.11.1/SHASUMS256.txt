@@ -1,0 +1,7 @@
+aae56eae65d4f590c60e83d85f2122d28b9646a14485f763468c7bcc0c63df61  uapkg-cli-1.11.1-darwin-arm64.tar.gz
+8068379d9c9fe208c3cd7dfb9a5c7b1e45fb50f49bfc80a0992cf4bda4ec372e  uapkg-cli-1.11.1-darwin-x64.tar.gz
+24c2a821b0227aecf30f6fa85c3e9e55e24b8d93d9cb903b8d3f3daf9784134f  uapkg-cli-1.11.1-linux-arm64.tar.gz
+6bada2b92b46820317b87a504a959722077d5a729a10f2bb25dca5f0d0be9aff  uapkg-cli-1.11.1-linux-x64-musl.tar.gz
+1da10db46b50c3b5904e3cc0d12688ebe254bbdbe0b6b83dd5a0c6964e0d8ea2  uapkg-cli-1.11.1-linux-x64.tar.gz
+1d99ecc598ab18bbc1518b489a6daf7ba3ec6a2c8e83a752453090e1b41482e9  uapkg-cli-1.11.1-win-arm64.tar.gz
+43f6ee4a5463b45abbf8324a86ccb527c601e78511e4b96461c4d672c16f6e37  uapkg-cli-1.11.1-win-x64.tar.gz
