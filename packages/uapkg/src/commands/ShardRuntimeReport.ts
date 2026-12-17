@@ -97,8 +97,8 @@ function view(
           ...(query.command === 'why' &&
             row.runtime && {
               modulePath: posix.join(SHARD_RUNTIME_PATH, row.runtime),
-              sharedHeader: posix.join(row.path, 'shared/include/shard.h'),
-              sharedSources: posix.join(row.path, 'shared/src'),
+              header: posix.join(row.path, 'include/shard.h'),
+              sources: posix.join(row.path, 'src'),
             }),
         },
       ];
@@ -139,7 +139,7 @@ function print(result: ReturnType<typeof view>, query: Query) {
       process.stdout.write('    Path  ' + row.path + '\n');
       if (row.modulePath) {
         process.stdout.write(
-          `    Shared header  ${row.sharedHeader}\n    Shared sources  ${row.sharedSources}\n    Generated module  ${row.modulePath}\n`,
+          `    Header  ${row.header}\n    Sources  ${row.sources}\n    Generated module  ${row.modulePath}\n`,
         );
       }
       if (row.patch)

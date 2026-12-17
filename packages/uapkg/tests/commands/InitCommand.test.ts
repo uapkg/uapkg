@@ -27,7 +27,7 @@ it.each(['plugin', 'shard'] as const)('explains invalid hyphens before writing a
   directories.push(cwd);
   const command = new InitCommand(
     new CompositionRoot({ cwd }),
-    { explicitKind: kind, explicitName: '@my-group/bad--name' },
+    { explicitKind: kind, ...(kind === 'shard' && { shardType: 'embedded' }), explicitName: '@my-group/bad--name' },
     new ProjectContextDetector(),
     prompts,
   );

@@ -2,77 +2,74 @@ import { expect, it } from 'vite-plus/test';
 import { ManifestSchema, PublishedShardManifestSchema, validateShardFiles } from '../src/index.ts';
 
 const entry = 'include/shard.h';
-const header = 'shared/include/shard.h';
-const unit = 'shared/src/State.cpp';
-
+const embedded = { shardType: 'embedded' } as const;
+const runtime = { shardType: 'runtime' } as const;
+const unit = 'src/State.cpp';
 it.each([
-  'shared/src/part\\State.cpp',
-  'shared\\include\\nested.h',
-  'shared/include/a"b.h',
-  'shared/src/part\nState.cpp',
+  'include\\nested.h',
   'src/part\\State.cpp',
+  'src/part\nState.cpp',
   'include/detail/a"b.inl',
   'src/part\rState.cpp',
   'include/detail/a\u0000b.h',
-  'shared/include/detail/a\u007fb.ipp',
-])('rejects nonportable source or header paths before generating includes for %j', (file) => {
-  expect(() => validateShardFiles([entry, header, unit, file])).toThrow('Unsafe shard include path');
+  'include/detail/a\u007fb.ipp',
+])('rejects unsafe paths %j', (file) => {
+  expect(() => validateShardFiles([entry, unit, file], runtime)).toThrow('Unsafe shard include path');
 });
 
-it('accepts spaces and non-ASCII characters in regular source paths', () => {
-  const nested = 'shared/src/Détails/Some State.cpp';
-  expect(validateShardFiles([entry, header, nested, 'include/Über/me too.h'])).toEqual([nested]);
+it('requires an explicit compilation owner for local and published manifests', () => {
+  const base = { kind: 'shard', name: 'counter', version: '1.0.0' };
+  for (const schema of [ManifestSchema, PublishedShardManifestSchema]) {
+    for (const shardType of [undefined, 'private', 'shared', 'mixed', ''])
+      expect(schema.safeParse({ ...base, shardType }).success).toBe(false);
+    for (const type of [embedded, runtime]) {
+      expect(schema.safeParse({ ...base, ...type }).success).toBe(true);
+      for (const field of ['shared', 'consumer'])
+        expect(schema.safeParse({ ...base, ...type, [field]: {} }).success).toBe(false);
+    }
+  }
+  for (const kind of ['plugin', 'project']) {
+    expect(ManifestSchema.safeParse({ ...base, kind, ...runtime }).success).toBe(false);
+    expect(ManifestSchema.safeParse({ ...base, kind, build: {} }).success).toBe(false);
+  }
 });
 
-it('allows a complete runtime to omit the regular header when it has no private sources', () => {
-  expect(validateShardFiles([header, unit])).toEqual([unit]);
-  expect(validateShardFiles([header, unit], { shared: {} })).toEqual([unit]);
-  expect(() => validateShardFiles(['shared/README.md'])).toThrow('provide include/shard.h');
-  expect(validateShardFiles([entry, 'shared/README.md', 'shared/src-docs/example.md'])).toBeUndefined();
-  expect(validateShardFiles([entry, 'src/Private.cpp', header, unit])).toEqual([unit]);
-  expect(() => validateShardFiles([entry], { shared: {} })).toThrow('shared configuration');
+it('requires a common entry point and allows only embedded shards to be header-only', () => {
+  const nested = 'src/Détails/Some State.cpp';
+  expect(validateShardFiles([entry, 'include/Über/me too.h'], embedded)).toEqual([]);
+  expect(() => validateShardFiles([entry], runtime)).toThrow('at least one .cpp');
+  for (const type of [embedded, runtime]) {
+    expect(validateShardFiles([entry, unit, nested], type)).toEqual([nested, unit]);
+    expect(() => validateShardFiles([unit], type)).toThrow('include/shard.h');
+    for (const file of ['shared/include/shard.h', 'shared/src/Old.cpp', 'Shared/Src/foo.h'])
+      expect(() => validateShardFiles([entry, unit, file], type)).toThrow('Split mixed');
+  }
 });
-
-it.each(['src/Private.cpp', 'src/nested/Other.cpp', 'src/Private.h'])(
-  'requires the regular entry header for private source %s alongside a shared runtime',
-  (file) => {
-    expect(() => validateShardFiles([header, unit, file])).toThrow('provide include/shard.h');
-  },
-);
-
-it.each([header, unit, 'shared/include/Other.h', 'shared/src/detail/Header.inl'])(
-  'requires the complete shared header and source pair when %s is present',
-  (file) => {
-    expect(() => validateShardFiles([entry, file])).toThrow(/requires shared\/include\/shard.h.*shared\/src/);
-  },
-);
 
 it.each([
-  'Shared/src/Other.cpp',
-  'shared/Src/Other.cpp',
-  'shared/src/Other.cxx',
-  'shared/include/Other.cpp',
-  'shared/src/Unexpected.Build.cs',
-  'shared/include/Foo.generated.h',
-  'shared/src/Thing.uasset',
-  'shared/Plugin.uplugin',
+  'src/Other.cxx',
+  'include/Other.cpp',
+  'src/Unexpected.Build.cs',
+  'include/Foo.generated.h',
+  'src/Thing.uasset',
+  'Plugin.uplugin',
 ])('rejects invalid source layout or Unreal files at %s', (file) => {
-  expect(() => validateShardFiles([entry, header, unit, file])).toThrow(file);
+  expect(() => validateShardFiles([entry, unit, file], runtime)).toThrow(file);
 });
 
-const shard = { kind: 'shard', name: 'counter', version: '1.0.0' };
-const shared = { publicDependencyModuleNames: ['Core', 'Json'], privateDependencyModuleNames: ['Projects'] };
+const shard = { kind: 'shard', shardType: 'runtime', name: 'counter', version: '1.0.0' };
+const build = { publicDependencyModuleNames: ['Core', 'Json'], privateDependencyModuleNames: ['Projects'] };
 
 it('accepts engine dependencies on local and published shards while retaining source restrictions', () => {
-  expect(ManifestSchema.parse({ ...shard, shared })).toEqual({ ...shard, shared });
-  expect(ManifestSchema.parse({ ...shard, shared: { privateDependencyModuleNames: ['HTTP_2'] } }).shared).toEqual({
+  expect(ManifestSchema.parse({ ...shard, build })).toEqual({ ...shard, build });
+  expect(ManifestSchema.parse({ ...shard, build: { privateDependencyModuleNames: ['HTTP_2'] } }).build).toEqual({
     privateDependencyModuleNames: ['HTTP_2'],
   });
   for (const kind of ['plugin', 'project'])
-    expect(ManifestSchema.safeParse({ ...shard, kind, shared }).success).toBe(false);
-  expect(PublishedShardManifestSchema.parse({ ...shard, shared })).toEqual({ ...shard, shared });
+    expect(ManifestSchema.safeParse({ ...shard, kind, build }).success).toBe(false);
+  expect(PublishedShardManifestSchema.parse({ ...shard, build })).toEqual({ ...shard, build });
   for (const child of ['local:./Other', 'link:./Other', 'workspace:*', 'catalog:'])
-    expect(PublishedShardManifestSchema.safeParse({ ...shard, shared, shards: { other: child } }).success).toBe(false);
+    expect(PublishedShardManifestSchema.safeParse({ ...shard, build, shards: { other: child } }).success).toBe(false);
   expect(PublishedShardManifestSchema.safeParse(shard).success).toBe(true);
 });
 
@@ -90,9 +87,9 @@ it.each([
   'uapkgshardruntime',
   'UapkgShardRules',
 ])('rejects unsafe or reserved runtime module %j', (name) => {
-  expect(ManifestSchema.safeParse({ ...shard, shared: { publicDependencyModuleNames: [name] } }).success).toBe(false);
+  expect(ManifestSchema.safeParse({ ...shard, build: { publicDependencyModuleNames: [name] } }).success).toBe(false);
   expect(
-    PublishedShardManifestSchema.safeParse({ ...shard, shared: { publicDependencyModuleNames: [name] } }).success,
+    PublishedShardManifestSchema.safeParse({ ...shard, build: { publicDependencyModuleNames: [name] } }).success,
   ).toBe(false);
 });
 
@@ -103,6 +100,6 @@ it.each([
   { privateDependencyModuleNames: 'Engine' },
   { publicDependencyModuleNames: [false] },
   { privateDependencies: ['Json'] },
-])('rejects duplicated or malformed shared module lists %j', (config) => {
-  expect(ManifestSchema.safeParse({ ...shard, shared: config }).success).toBe(false);
+])('rejects duplicated or malformed build module lists %j', (config) => {
+  expect(ManifestSchema.safeParse({ ...shard, build: config }).success).toBe(false);
 });

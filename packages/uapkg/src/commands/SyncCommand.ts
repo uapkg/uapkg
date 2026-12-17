@@ -16,7 +16,7 @@ export async function syncCommand(root: CompositionRoot, outputFormat: UAPKGOutp
       root.diagnostics.reportAll(diagnostics.all());
       const count = (n: number, label: string) => n + ' ' + label + (n === 1 ? '' : 's');
       process.stdout.write(
-        `Refreshed ${count(summary.shards, 'shard')} and ${count(summary.runtimes, 'shared runtime')} for ${count(summary.consumers, 'consumer')}.\n`,
+        `Refreshed ${count(summary.shards, 'shard')} and ${count(summary.runtimes, 'runtime shard')} for ${count(summary.consumers, 'consumer')}.\n`,
       );
     }
     return 0;

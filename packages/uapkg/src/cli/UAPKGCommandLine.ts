@@ -68,6 +68,7 @@ interface BaseCommandLine {
 export interface InitCommandLine extends BaseCommandLine {
   command: 'init';
   type?: 'project' | 'plugin' | 'shard';
+  shardType?: 'embedded' | 'runtime';
   name?: string;
 }
 
@@ -437,12 +438,17 @@ export class UAPKGCommandLineFactory {
   constructor(private readonly cwdProvider: () => string = () => process.cwd()) {}
 
   createInit(
-    options: { type?: 'project' | 'plugin' | 'shard'; name?: string } & CommonCommandLineOptions = {},
+    options: {
+      type?: 'project' | 'plugin' | 'shard';
+      shardType?: 'embedded' | 'runtime';
+      name?: string;
+    } & CommonCommandLineOptions = {},
   ): InitCommandLine {
     return {
       command: 'init',
       cwd: this.resolveCwd(options.cwd),
       type: options.type,
+      ...(options.shardType && { shardType: options.shardType }),
       name: options.name,
     };
   }

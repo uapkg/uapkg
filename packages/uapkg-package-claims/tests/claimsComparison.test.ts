@@ -61,18 +61,18 @@ describe('compareClaims', () => {
     expect(() => registryEntry({ shards: { common: { version: '*', alias: 'using' } } })).toThrow();
   });
   it('validates runtime configuration in the archive and compares its dependency graph with regular shard claims', () => {
-    const declaration = { kind: 'shard', dependencies: undefined, shards: { runtime: '^2' } };
-    const shared = { publicDependencyModuleNames: ['Json'], privateDependencyModuleNames: ['Projects'] };
-    const packaged = packagedClaims({ ...declaration, shared });
+    const declaration = { kind: 'shard', shardType: 'runtime', dependencies: undefined, shards: { runtime: '^2' } };
+    const build = { publicDependencyModuleNames: ['Json'], privateDependencyModuleNames: ['Projects'] };
+    const packaged = packagedClaims({ ...declaration, build });
     const registry = claimsFromRegistryVersion(NAME, VERSION, registryEntry(declaration), 'shard');
     expect(compareClaims(packaged, registry).equal).toBe(true);
-    expect(packaged).not.toHaveProperty('shared');
+    expect(packaged).not.toHaveProperty('build');
     expect(
       normalizePackageClaims({
         name: NAME,
         version: VERSION,
         ...declaration,
-        shared: { publicDependencyModuleNames: ['../Invalid'] },
+        build: { publicDependencyModuleNames: ['../Invalid'] },
       }).ok,
     ).toBe(false);
     expect(
@@ -80,7 +80,7 @@ describe('compareClaims', () => {
         name: NAME,
         version: VERSION,
         ...declaration,
-        shared,
+        build,
         shards: { runtime: 'local:./Other' },
       }).ok,
     ).toBe(false);
@@ -93,7 +93,7 @@ describe('compareClaims', () => {
     expect(compareClaims(packaged, projected).equal).toBe(true);
     expect(compareClaims(packagedClaims(), projected).differences.map((d) => d.key)).toEqual(['shards']);
     expect(compareClaims(packaged, claimsFromRegistryVersion(NAME, VERSION, registryEntry())).equal).toBe(false);
-    const shard = packagedClaims({ kind: 'shard', dependencies: undefined, shards });
+    const shard = packagedClaims({ kind: 'shard', shardType: 'embedded', dependencies: undefined, shards });
     const entry = registryEntry({ dependencies: undefined, shards });
     const plugin = claimsFromRegistryVersion(NAME, VERSION, entry);
     expect(compareClaims(shard, plugin).differences.map((d) => d.key)).toEqual(['kind']);
@@ -105,7 +105,7 @@ describe('compareClaims', () => {
     for (const overrides of [
       { kind: 'unknown' },
       { kind: 'project' },
-      { kind: 'shard', dependencies: { other: '*' } },
+      { kind: 'shard', shardType: 'embedded', dependencies: { other: '*' } },
       { shards: { common: 'local:../Common' } },
       { shards: { common: { local: '../Common' } } },
       { dependencies: { mesh: 'link:../Mesh' } },

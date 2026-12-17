@@ -25,16 +25,16 @@ const definition = z
     'Choose a shard-specific private definition instead of a reserved build macro.',
   );
 
-const consumerSettings = {
+const embeddedSettings = {
   privateDependencyModuleNames: z.array(moduleName).optional(),
   dynamicallyLoadedModuleNames: z.array(moduleName).optional(),
 };
 const settings = {
-  ...consumerSettings,
+  ...embeddedSettings,
   publicDependencyModuleNames: z.array(moduleName).optional(),
   privateDefinitions: z.array(definition).optional(),
   publicDefinitions: z
-    .never({ error: 'Shared runtimes cannot export preprocessor definitions. Use privateDefinitions.' })
+    .never({ error: 'Runtime shards cannot export preprocessor definitions. Use privateDefinitions.' })
     .optional(),
 };
 const predicates = {
@@ -61,7 +61,7 @@ function overlaps(a: Condition, b: Condition) {
   return true;
 }
 
-function checkSettings(scope: 'shared' | 'consumer') {
+function checkSettings(scope: 'runtime' | 'embedded') {
   return (config: Condition & { conditions?: Condition[] }, ctx: z.RefinementCtx) => {
     const seen = new Map<string, Condition[]>();
     const check = (rule: Condition, path: (string | number)[]) => {
@@ -70,11 +70,11 @@ function checkSettings(scope: 'shared' | 'consumer') {
           const macro = field === 'privateDefinitions';
           const key = macro ? 'macro:' + value.split('=')[0] : value.toLowerCase();
           const previous = seen.get(key) ?? [];
-          if (key === 'core' && ((scope === 'shared' && path.length) || field === 'dynamicallyLoadedModuleNames')) {
+          if (key === 'core' && ((scope === 'runtime' && path.length) || field === 'dynamicallyLoadedModuleNames')) {
             ctx.addIssue({
               code: 'custom',
               path: [...path, field, index],
-              message: 'Core cannot be dynamically loaded or conditionally linked by a shared runtime.',
+              message: 'Core cannot be dynamically loaded or conditionally linked by a runtime shard.',
             });
           } else if (previous.some((other) => overlaps(other, rule))) {
             const name = macro ? 'private definition ' + value.split('=')[0] : 'Unreal module ' + value;
@@ -98,22 +98,22 @@ function checkSettings(scope: 'shared' | 'consumer') {
         ctx.addIssue({ code: 'custom', path, message: 'Each condition must add a dependency or definition.' });
       check(rule, path);
     });
-    if (scope === 'consumer' && !seen.size)
-      ctx.addIssue({ code: 'custom', message: 'The consumer section must add an Unreal module dependency.' });
+    if (scope === 'embedded' && !seen.size)
+      ctx.addIssue({ code: 'custom', message: 'The embedded build section must add an Unreal module dependency.' });
   };
 }
 
-export const SharedShardSchema = z
+export const RuntimeBuildSchema = z
   .strictObject({
     ...settings,
     conditions: z.array(condition).optional(),
   })
-  .superRefine(checkSettings('shared'));
+  .superRefine(checkSettings('runtime'));
 
-// Private code is compiled in the host module. Never export dependencies or inject definitions into it.
-export const ConsumerShardSchema = z
+// Embedded code is compiled in the host module. Never export dependencies or inject definitions into it.
+export const EmbeddedBuildSchema = z
   .strictObject({
-    ...consumerSettings,
-    conditions: z.array(z.strictObject({ ...predicates, ...consumerSettings })).optional(),
+    ...embeddedSettings,
+    conditions: z.array(z.strictObject({ ...predicates, ...embeddedSettings })).optional(),
   })
-  .superRefine(checkSettings('consumer'));
+  .superRefine(checkSettings('embedded'));

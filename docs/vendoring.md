@@ -40,7 +40,7 @@ of any third-party sources you intend to share.
 | Project and member manifests, `uapkg.lock`, patches and project-owned sources   | Dependency declarations and local code                                                      |
 | Managed plugins and `Plugins/uapkg/.shards/`, including any custom destinations | Resolved package sources                                                                    |
 | `Plugins/uapkg/UapkgShardRules/` and `.uapkg/bindings/shards/`                  | Native Unreal integration for projects using shards, including the hidden ownership markers |
-| `Source/UapkgShardRuntime/` when present                                        | Generated modules for shared runtimes, including the hidden ownership marker                |
+| `Source/UapkgShardRuntime/` when present                                        | Generated modules for runtime shards, including the hidden ownership marker                 |
 | `.uapkg/vendor.json`                                                            | Versioned dependency and file integrity inventory                                           |
 | `.uapkg/integration-ownership.json` and associated host edits, when present     | Shared ownership of project integration changes                                             |
 

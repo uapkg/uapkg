@@ -16,7 +16,7 @@ export function runtimeKey(bindingKey: string, node: Pick<ShardBindingNode, 'nam
 
 export const runtimeName = (id: string) => 'UapkgRt_' + id;
 export const runtimeNamespace = (id: string) => 'uapkg_runtime_' + id;
-export const sharedNamespace = (id: string) => 'uapkg_shared_' + id;
+export const nativeNamespace = (id: string) => 'UAPKG_SHARD_NS_' + id;
 
 export function namespaceAlias(name: string, target: string, aliases?: Record<string, string>) {
   const path = shardNamespace(name, aliases);
@@ -82,40 +82,26 @@ ${directive}#else
 }
 
 /** The runtime module exports one definition per resolved instance. Consumers import its API. */
-export function sharedInclude(id: string, file: string, node: Identity) {
-  const namespace = sharedNamespace(id);
-  const api = runtimeName(id).toUpperCase() + '_API';
+export function runtimeInclude(id: string, file: string, node: Identity, entry = false) {
+  const namespace = runtimeNamespace(id);
   return authorInclude(
     node,
     file,
     {
-      UAPKG_SHARED: namespace,
-      UAPKG_EXPORT: api,
+      UAPKG_RUNTIME: namespace,
+      UAPKG_EXPORT: runtimeName(id).toUpperCase() + '_API',
     },
-    namespace,
+    entry ? namespace : undefined,
   );
 }
 
-/** The runtime's public view never includes module-private code, even for mixed shards.
- * Keep the exported C++ namespace separate so a package alias cannot expose bare calls. */
-export function sharedHeader(id: string, file: string, node: Identity) {
-  const target = sharedNamespace(id);
-  return `#pragma once
-${sharedInclude(id, file, node)}namespace ${runtimeNamespace(id)} {
-    namespace shared = ::${target};
-    namespace package = ::${target}::package;
-    namespace version = ::${target}::version;
-}
-`;
-}
-
-function privateInclude(namespace: string, file: string, node: Identity, entry: boolean) {
-  return authorInclude(node, file, { UAPKG_PRIVATE: namespace }, entry ? namespace : undefined);
+function embeddedInclude(namespace: string, file: string, node: Identity, entry: boolean) {
+  return authorInclude(node, file, { UAPKG_EMBEDDED: namespace }, entry ? namespace : undefined);
 }
 
 export function shardSource(namespace: string, binding: string, source: string, node: Identity, path: string) {
-  // The private binding has already provided the metadata for this translation unit.
-  return origin(node, 'private ' + path) + include(binding) + privateInclude(namespace, source, node, false);
+  // The embedded binding has already provided the metadata for this translation unit.
+  return origin(node, 'embedded ' + path) + include(binding) + embeddedInclude(namespace, source, node, false);
 }
 
 /** A consumer can rename a public facade without duplicating the underlying binding or runtime. */
@@ -137,27 +123,24 @@ export function shardHeaders(
   header: string,
   namespace: (token: string) => string,
   directory: (token: string) => string,
-  sharedPath = 'shared.h',
+  runtimePath = 'runtime.h',
   aliases?: Record<string, string>,
 ): Record<string, string> {
-  const deps = node.sharedOnly ? [] : Object.entries(node.shards).sort(([a], [b]) => a.localeCompare(b, 'en'));
-  let binding =
-    '#pragma once\n' + origin(node, node.sharedOnly ? 'shared API' : node.sharedSources ? 'mixed API' : 'private API');
+  const deps =
+    node.shardType === 'runtime' ? [] : Object.entries(node.shards).sort(([a], [b]) => a.localeCompare(b, 'en'));
+  let binding = '#pragma once\n' + origin(node, node.shardType + ' API');
   for (const [, child] of deps) binding += include(`../${directory(token(child))}/binding.h`);
   if (deps.length) {
     binding += `namespace ${namespace(id)}::deps {\n`;
     for (const [name, child] of deps) binding += namespaceAlias(name, namespace(token(child)), node.cppAliases) + '\n';
     binding += '}\n';
   }
-  if (node.sharedSources) {
-    const runtime = runtimeKey(id, node);
-    binding += include(sharedPath);
-    binding += node.sharedOnly
-      ? `namespace ${namespace(id)} = ::${runtimeNamespace(runtime)};\n`
-      : `namespace ${namespace(id)} { namespace shared = ::${sharedNamespace(runtime)}; }\n`;
-  }
+  if (node.shardType === 'runtime') {
+    binding += include(runtimePath);
+    binding += `namespace ${namespace(id)} = ::${runtimeNamespace(runtimeKey(id, node))};\n`;
+  } else binding += embeddedInclude(namespace(id), header, node, true);
   return {
-    'binding.h': node.sharedOnly ? binding : binding + privateInclude(namespace(id), header, node, true),
+    'binding.h': binding,
     ...shardFacade(node.name, namespace(id), aliases),
   };
 }

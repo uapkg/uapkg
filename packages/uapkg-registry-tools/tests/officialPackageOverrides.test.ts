@@ -19,7 +19,7 @@ it('rejects overrides in an extracted submission independently of the declared m
       ok: false,
       diagnostics: [{ data: { rule: 'kind-mismatch' } }],
     });
-    await writeFile(file, JSON.stringify({ name, version, kind: 'shard' }));
+    await writeFile(file, JSON.stringify({ name, version, kind: 'shard', shardType: 'embedded' }));
     expect((await tools.validateOfficialRegistryPolicy({ ...request, expectedKind: 'shard' })).ok).toBe(true);
     expect(await tools.validateOfficialRegistryPolicy(request)).toMatchObject({
       ok: false,
@@ -27,7 +27,16 @@ it('rejects overrides in an extracted submission independently of the declared m
     });
 
     for (const kind of ['plugin', 'shard']) {
-      await writeFile(file, JSON.stringify({ name, version, kind, overrides: { shared: '2.0.0' } }));
+      await writeFile(
+        file,
+        JSON.stringify({
+          name,
+          version,
+          kind,
+          ...(kind === 'shard' && { shardType: 'embedded' }),
+          overrides: { shared: '2.0.0' },
+        }),
+      );
       const result = await tools.validateOfficialRegistryPolicy(request);
       expect(result.ok).toBe(false);
       expect(result.diagnostics).toMatchObject([
@@ -41,7 +50,7 @@ it('rejects overrides in an extracted submission independently of the declared m
       { kind: 'project' },
       { kind: 'plugin', dependencies: { tool: 'local:../Tool' } },
       { kind: 'plugin', shards: { tool: { version: '*', registry: 'other' } } },
-      { kind: 'shard', shards: { tool: { git: 'https://example.test/tool.git' } } },
+      { kind: 'shard', shardType: 'embedded', shards: { tool: { git: 'https://example.test/tool.git' } } },
     ]) {
       await writeFile(file, JSON.stringify({ name, version, ...fields }));
       expect(

@@ -67,8 +67,8 @@ it('generates module-private sources, scopes nested aliases, and shares a diamon
   for (const file of sources) {
     expect(file).toMatch(/\.cxx$/);
     const wrapper = await readFile(join(state, v2, 'src', file), 'utf8');
-    expect(wrapper).toContain('#define UAPKG_PRIVATE UAPKG_SHARD_NS_' + v2);
-    expect(wrapper).toContain('#pragma pop_macro("UAPKG_PRIVATE")');
+    expect(wrapper).toContain('#define UAPKG_EMBEDDED UAPKG_SHARD_NS_' + v2);
+    expect(wrapper).toContain('#pragma pop_macro("UAPKG_EMBEDDED")');
   }
   const timestamp = (await lstat(map)).mtimeMs;
   await install();
@@ -167,9 +167,9 @@ it('renders identical vendor output in different checkouts independent of index 
   const clone = await fixture();
   for (const project of [original, clone]) {
     const counter = project.nodes.v2;
-    counter.sharedSources = ['shared/src/Counter.cpp'];
-    await put(join(counter.directory, 'shared/include/shard.h'), '// shared header');
-    await put(join(counter.directory, 'shared/src/Counter.cpp'), '// shared source');
+    counter.shardType = 'runtime';
+    await put(join(counter.directory, 'include/shard.h'), '// shared header');
+    await put(join(counter.directory, 'src/Counter.cpp'), '// shared source');
   }
   const files = await renderVendorShardBindings(workspace, consumers, nodes);
   expect(await renderVendorShardBindings(clone.workspace, clone.consumers.reverse(), clone.nodes)).toEqual(files);
@@ -203,7 +203,7 @@ it('renders identical vendor output in different checkouts independent of index 
 
 it('refuses to verify or refresh runtime modules through a redirected Source directory', async () => {
   const { root, workspace, nodes, consumers } = await fixture();
-  nodes.v1.sharedSources = ['shared/src/Counter.cpp'];
+  nodes.v1.shardType = 'runtime';
   const files = await renderVendorShardBindings(workspace, consumers, nodes);
   const outside = join(root, 'outside');
   for (const [name, contents] of Object.entries(files))

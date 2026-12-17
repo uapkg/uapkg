@@ -52,32 +52,34 @@ describe('Git install and local project state', () => {
       join(shard, 'uapkg.json'),
       JSON.stringify({
         kind: 'shard',
+        shardType: 'embedded',
         name: 'common',
         version: '2.0.0',
-        consumer: { privateDependencyModuleNames: ['Json'] },
+        build: { privateDependencyModuleNames: ['Json'] },
       }),
     );
-    await writeFile(join(shard, 'include', 'shard.h'), '#pragma once\nnamespace UAPKG_PRIVATE {}\n');
+    await writeFile(join(shard, 'include', 'shard.h'), '#pragma once\nnamespace UAPKG_EMBEDDED {}\n');
     const scoped = join(repo, 'Legacy');
     await cp(shard, scoped, { recursive: true });
     await writeFile(
       join(scoped, 'uapkg.json'),
-      JSON.stringify({ kind: 'shard', name: '@scope/legacy', version: '1.0.0' }),
+      JSON.stringify({ kind: 'shard', shardType: 'embedded', name: '@scope/legacy', version: '1.0.0' }),
     );
     const runtime = join(repo, 'Runtime');
-    await mkdir(join(runtime, 'shared/include'), { recursive: true });
-    await mkdir(join(runtime, 'shared/src'));
+    await mkdir(join(runtime, 'include'), { recursive: true });
+    await mkdir(join(runtime, 'src'));
     await writeFile(
       join(runtime, 'uapkg.json'),
       JSON.stringify({
         kind: 'shard',
+        shardType: 'runtime',
         name: 'runtime',
         version: '1.0.0',
-        shared: { publicDependencyModuleNames: ['Json'], privateDependencyModuleNames: ['Projects'] },
+        build: { publicDependencyModuleNames: ['Json'], privateDependencyModuleNames: ['Projects'] },
       }),
     );
-    await writeFile(join(runtime, 'shared/include/shard.h'), '#pragma once\nnamespace UAPKG_SHARED {}\n');
-    await writeFile(join(runtime, 'shared/src/Run.cpp'), '#include "../include/shard.h"\n');
+    await writeFile(join(runtime, 'include/shard.h'), '#pragma once\nnamespace UAPKG_RUNTIME {}\n');
+    await writeFile(join(runtime, 'src/Run.cpp'), '#include "../include/shard.h"\n');
     git(repo, 'add', '.');
     git(repo, 'commit', '-m', 'first');
     const port = await new Promise<number>((resolve, reject) => {
@@ -193,10 +195,10 @@ describe('Git install and local project state', () => {
     const lock = JSON.parse(await readFile(join(game, 'uapkg.lock'), 'utf8'));
     expect(lock.shards[lock.rootShards.common].git.commit).toBe(git(repo, 'rev-parse', 'HEAD'));
     expect(lock.packages).toEqual({});
-    expect(await readFile(join(game, 'ThirdParty/Shared/include/shard.h'), 'utf8')).toContain('UAPKG_PRIVATE');
+    expect(await readFile(join(game, 'ThirdParty/Shared/include/shard.h'), 'utf8')).toContain('UAPKG_EMBEDDED');
     await fixtureCli(game, ['install', '--frozen']);
   }, 60000);
-  it('uses a Git runtime override for a local shared-only parent, including patch replay and state recovery', async () => {
+  it('uses a Git runtime override for a local runtime parent, including patch replay and state recovery', async () => {
     const game = join(root, 'git-runtime');
     const local = join(game, 'Suite');
     const target = 'ThirdParty/Runtime';
@@ -205,6 +207,7 @@ describe('Git install and local project state', () => {
       join(local, 'uapkg.json'),
       JSON.stringify({
         kind: 'shard',
+        shardType: 'runtime',
         name: 'suite',
         version: '1.0.0',
         shards: { runtime: '^1' },
@@ -235,12 +238,14 @@ describe('Git install and local project state', () => {
       return text(`Source/UapkgShardRuntime/${name}/${name}.Build.cs`);
     };
     expect(data.nodes[ids.suite].modules[0]).not.toBe('UapkgRt_' + ids.suite);
-    expect(await rules(ids.suite)).toContain(`Uapkg.ConfigureRuntime(this, "${ids.suite}")`);
-    expect(await rules(ids.suite)).toContain(`"${module}", "Json"`);
+    expect(await rules(ids.suite)).toContain(
+      `Uapkg.ConfigureRuntime(this, "${ids.suite}", ConditionalAddModuleDirectory)`,
+    );
+    expect(data.nodes[ids.suite].dependencies).toEqual([ids.runtime]);
     expect(await rules(ids.suite)).not.toContain('Projects');
     expect(await rules(ids.runtime)).toContain('Projects');
     expect(data.nodes[ids.runtime].modules).toEqual([module, 'Core', 'Json']);
-    const added = target + '/shared/src/More.cpp';
+    const added = target + '/src/More.cpp';
     await writeFile(join(game, added), '// new runtime translation unit\n');
     expect(await fixtureCli(game, ['patch', 'update', 'runtime'])).toContain('regenerate shard bindings');
     await rm(join(game, target), { recursive: true });
@@ -283,7 +288,7 @@ describe('Git install and local project state', () => {
     expect(Object.keys(shared.shards)).toHaveLength(1);
     await fixtureCli(game, ['install', '--frozen']);
     const bindings = JSON.parse(await readFile(join(game, '.uapkg/state/shards/bindings.json'), 'utf8'));
-    expect(bindings.nodes[bindings.consumers[0].shards.common].consumer).toEqual({
+    expect(bindings.nodes[bindings.consumers[0].shards.common].build).toEqual({
       privateDependencyModuleNames: ['Json'],
     });
     await fixtureCli(game, ['remove', 'inventory']);

@@ -10,12 +10,7 @@ import {
   type Result,
 } from '@uapkg/diagnostics';
 import Log, { createLogger } from '@uapkg/log';
-import {
-  validateShardFiles,
-  isSharedShardPath,
-  isShardSourceFile,
-  validateShardCpp,
-} from '@uapkg/package-manifest-schema';
+import { validateShardFiles, isShardSourceFile, validateShardCpp } from '@uapkg/package-manifest-schema';
 import semver from 'semver';
 import type { PackOptions, PackResult } from '#pack/contracts/PackTypes.ts';
 import { FileCrawler } from '#pack/core/FileCrawler.ts';
@@ -170,14 +165,7 @@ export class PackService {
     }
     if (manifest.kind === 'shard') {
       try {
-        const sharedSources = validateShardFiles(included, manifest);
-        // An ignored entry header can silently change the API of a mixed shard.
-        if (!sharedSources && allFiles.some((file) => isSharedShardPath(file.relativePath)))
-          throw new Error(
-            'The archive excludes the shared runtime. Check ignore rules for shared/include/ and shared/src/.',
-          );
-        if (!included.includes('include/shard.h') && allFiles.some((file) => file.relativePath === 'include/shard.h'))
-          throw new Error('The archive excludes the private entry header. Check ignore rules for include/shard.h.');
+        validateShardFiles(included, manifest);
         for (const file of included) {
           if (isShardSourceFile(file))
             validateShardCpp(file, fs.readFileSync(path.join(roots.pluginRoot, file), 'utf8'));

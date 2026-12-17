@@ -7,18 +7,18 @@ import { runtimeSources } from '../src/shards/ShardRuntime.ts';
 import { shardRules } from '../src/shards/ShardRules.ts';
 
 const root = join(process.cwd(), 'Game');
-const runtime = (name: string, shared: ShardBindingNode['shared'], shards = {}): ShardBindingNode => ({
+const runtime = (name: string, build: ShardBindingNode['build'], shards = {}): ShardBindingNode => ({
   name,
   directory: join(root, 'Shards', name),
   version: '1.0.0',
-  sharedOnly: true,
-  sharedSources: ['shared/src/State.cpp'],
-  shared,
+  shardType: 'runtime',
+
+  build,
   shards,
 });
 function build(id: string, nodes: Record<string, ShardBindingNode>) {
   const name = runtimeName(token(id));
-  const sources = runtimeSources(root, join(root, '.uapkg/state/shards'), token(id), nodes[id], nodes);
+  const sources = runtimeSources(root, join(root, '.uapkg/state/shards'), token(id), nodes[id], ['src/State.cpp']);
   return sources[`${name}/${name}.Build.cs`];
 }
 
@@ -47,21 +47,23 @@ it('applies target filters at build time and propagates only direct public impor
   };
   const { bindings } = shardGraph([{ directory: root, shards: { root: 'root', common: 'core' } }], nodes);
   expect(bindings[token('core')].modules).toEqual([runtimeName(token('core')), 'Core']);
-  expect(bindings[token('core')].conditions).toEqual(conditions);
-  expect(bindings[token('parent')].conditions).toBeUndefined();
+  expect(bindings[token('core')].build?.conditions).toEqual(conditions);
+  expect(bindings[token('parent')].build?.conditions).toBeUndefined();
   const own = build('core', nodes);
   expect(own).toContain('PrivateDefinitions.AddRange(new[] { "WITH_COMMON=1" })');
   expect(own).toContain('DynamicallyLoadedModuleNames.AddRange(new[] { "ImageWrapper" })');
-  expect(own).toContain(`Uapkg.ConfigureRuntime(this, "${token('core')}")`);
+  expect(own).toContain(`Uapkg.ConfigureRuntime(this, "${token('core')}", ConditionalAddModuleDirectory)`);
   expect(own).not.toMatch(/Json|UnrealEd|AssetTools|PublicDefinitions/);
   const parent = build('parent', nodes);
-  expect(parent).toContain(`Uapkg.ConfigureRuntime(this, "${token('parent')}", "${token('core')}")`);
+  expect(parent).toContain(`Uapkg.ConfigureRuntime(this, "${token('parent')}", ConditionalAddModuleDirectory)`);
   expect(parent).not.toMatch(/Json|UnrealEd|AssetTools|ImageWrapper|WITH_COMMON|Projects/);
   // Unconditional runtimes still need stale-source checks, including transitive dependencies.
-  expect(build('root', nodes)).toContain(`Uapkg.ConfigureRuntime(this, "${token('root')}")`);
+  expect(build('root', nodes)).toContain(
+    `Uapkg.ConfigureRuntime(this, "${token('root')}", ConditionalAddModuleDirectory)`,
+  );
   const helper = shardRules()['Source/UapkgShardRules.Build.cs'];
-  expect(helper).toContain('ImportPublic(owner, selected, graph.Nodes.GetObjectField(child))');
-  expect(helper).toContain('ImportPublic(owner, selected, node)');
+  expect(helper).toContain('Expand(graph, selected, ids)');
+  expect(helper).toContain('ImportPublic(owner, selected, build)');
   expect(helper).not.toContain('PublicDefinitions.Add');
 });
 
@@ -72,7 +74,7 @@ it('uses UBT development test flags even when performance automation has its own
   ];
   const nodes = { c: runtime('common', { conditions }) };
   const { bindings } = shardGraph([{ directory: root, shards: { common: 'c' } }], nodes);
-  expect(bindings[token('c')].conditions).toEqual(conditions);
+  expect(bindings[token('c')].build?.conditions).toEqual(conditions);
   const helper = shardRules()['Source/UapkgShardRules.Build.cs'];
   expect(helper).toContain(
     '!target.bForceDisableAutomationTests && (target.bForceCompileDevelopmentAutomationTests ||',
@@ -89,5 +91,7 @@ it('fails before generation when a runtime attempts to load a linked child libra
     child: runtime('child', { publicDependencyModuleNames: ['Json'] }),
     parent: runtime('parent', { dynamicallyLoadedModuleNames: ['JSON'] }, { child: 'child' }),
   };
-  expect(() => build('parent', nodes)).toThrow(/parent.*dynamically load.*JSON/);
+  expect(() => shardGraph([{ directory: root, shards: { parent: 'parent' } }], nodes)).toThrow(
+    /parent.*dynamically load.*JSON/,
+  );
 });

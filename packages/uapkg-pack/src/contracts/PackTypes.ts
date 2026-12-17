@@ -19,8 +19,7 @@ export interface PackResult {
   dryRun: boolean;
 }
 
-export interface PackManifest {
-  kind?: 'plugin' | 'shard';
+export type PackManifest = ({ kind?: 'plugin' } | Pick<ShardManifest, 'kind' | 'shardType'>) & {
   name: string;
   version: string;
   integration?: { entry?: string };
@@ -29,9 +28,7 @@ export interface PackManifest {
   devDependencies?: Record<string, unknown>;
   peerDependencies?: Record<string, unknown>;
   shards?: Record<string, unknown>;
-  shared?: ShardManifest['shared'];
-  consumer?: ShardManifest['consumer'];
-}
+};
 
 export interface CollectedFile {
   absolutePath: string;

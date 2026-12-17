@@ -49,6 +49,7 @@ The shard at `Shards/Pricing/uapkg.json` can opt into the same version of Counte
 ```json
 {
   "kind": "shard",
+  "shardType": "embedded",
   "name": "pricing",
   "version": "1.2.3",
   "shards": { "counter": "catalog:" }

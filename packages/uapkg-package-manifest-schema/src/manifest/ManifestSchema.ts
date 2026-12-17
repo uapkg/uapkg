@@ -7,7 +7,7 @@ import {
 } from '#package-manifest-schema/manifest/DependencySchema.ts';
 import { PluginManifestSchema } from '#package-manifest-schema/manifest/PluginManifestSchema.ts';
 import { ProjectManifestSchema } from '#package-manifest-schema/manifest/ProjectManifestSchema.ts';
-import { ShardManifestSchema } from '#package-manifest-schema/manifest/ShardManifestSchema.ts';
+import { ShardManifestSchema, shardManifestWith } from '#package-manifest-schema/manifest/ShardManifestSchema.ts';
 
 export const ManifestSchema = z.discriminatedUnion('kind', [
   ProjectManifestSchema,
@@ -28,9 +28,7 @@ export const PublishedPluginManifestSchema = PluginManifestSchema.extend({
   peerDependencies: publishedDependencies,
   shards: publishedShards,
 });
-export const PublishedShardManifestSchema = ShardManifestSchema.extend({
-  shards: publishedShards,
-});
+export const PublishedShardManifestSchema = shardManifestWith(publishedShards);
 
 /** Before package kinds were introduced, all archives were plugins. */
 export const PublishedManifestSchema = z.preprocess(

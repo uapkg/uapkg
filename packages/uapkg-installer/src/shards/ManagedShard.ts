@@ -4,20 +4,15 @@ import { inspectShardSource, shardAliases, ManifestReader } from '@uapkg/package
 import { PublishedShardManifestSchema, type LockShard, type Manifest } from '@uapkg/package-manifest-schema';
 import type { ShardBindingNode } from '#installer/shards/ShardBindings.ts';
 
-export type Runtime = Pick<
-  ShardBindingNode,
-  'local' | 'shared' | 'sharedOnly' | 'sharedSources' | 'cppAliases' | 'consumer'
->;
+export type ShardSettings = Pick<ShardBindingNode, 'local' | 'shardType' | 'cppAliases' | 'build'>;
 
-export function runtimeOf(source: Runtime & { manifest: Pick<Manifest, 'shared' | 'shards' | 'consumer'> }): Runtime {
-  const settings = { cppAliases: shardAliases(source.manifest.shards), consumer: source.manifest.consumer };
-  if (!source.sharedSources) return settings;
+export function shardSettings({ manifest, local }: { manifest: Manifest; local?: string }): ShardSettings {
+  if (manifest.kind !== 'shard') throw new Error('Expected a shard manifest.');
   return {
-    ...settings,
-    local: source.local,
-    sharedSources: source.sharedSources,
-    sharedOnly: source.sharedOnly,
-    shared: source.manifest.shared,
+    local,
+    shardType: manifest.shardType,
+    build: manifest.build,
+    cppAliases: shardAliases(manifest.shards),
   };
 }
 
@@ -39,6 +34,6 @@ export async function readManagedShard(directory: string, entry: LockShard) {
   const manifest = PublishedShardManifestSchema.parse(raw);
   if (manifest.name !== entry.name || manifest.version !== entry.version)
     throw new Error('Invalid shard package identity for ' + entry.name + '.');
-  const { shared, consumer } = manifest;
-  return { raw, manifest, shared, ...(await inspectShardSource(directory, { shared, consumer })) };
+  await inspectShardSource(directory, { shardType: manifest.shardType });
+  return { raw, manifest };
 }

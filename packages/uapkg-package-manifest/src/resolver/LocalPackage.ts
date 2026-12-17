@@ -47,7 +47,12 @@ export async function readLocalPackage(
     manifest = member.manifest;
   } else {
     const result = await new ManifestReader().read(folder);
-    if (!result.ok) throw new Error(result.diagnostics.map((d) => d.message).join('\n'));
+    if (!result.ok)
+      throw new Error(
+        result.diagnostics
+          .flatMap((d) => (d.code === 'MANIFEST_INVALID' ? [d.message, ...d.data.issues] : [d.message]))
+          .join('\n'),
+      );
     manifest = result.value;
     for (const bucket of [manifest.dependencies, manifest.peerDependencies, manifest.shards]) {
       if (Object.values(bucket ?? {}).some((dep) => dep.catalog !== undefined || dep.workspace !== undefined))
@@ -62,20 +67,15 @@ export async function readLocalPackage(
     );
   let descriptor: string | undefined;
   let descriptorContent: string | undefined;
-  let sharedSources: string[] | undefined;
-  let sharedOnly = false;
-  if (kind === 'plugin') {
+  let sources: string[] = [];
+  if (manifest.kind === 'plugin') {
     const files = (await readdir(folder, { withFileTypes: true })).filter((entry) => /\.uplugin$/i.test(entry.name));
     if (files.length !== 1 || !files[0]?.isFile())
       throw new Error('Expected one regular .uplugin descriptor in ' + local);
     descriptor = files[0].name;
     descriptorContent = (await readFile(resolve(folder, descriptor), 'utf8')).replaceAll('\r\n', '\n');
   } else {
-    ({ sharedSources, sharedOnly } = await inspectShardSource(folder, {
-      local: true,
-      shared: manifest.shared,
-      consumer: manifest.consumer,
-    }));
+    sources = await inspectShardSource(folder, { local: true, shardType: manifest.shardType });
   }
   const metadata = stableStringify({
     name,
@@ -85,11 +85,7 @@ export async function readLocalPackage(
     ...(member ? { devDependencies: manifest.devDependencies } : {}),
     peerDependencies: manifest.peerDependencies,
     shards: manifest.shards,
-    // The shared-only facade and module declarations affect the API. Adding a
-    // translation unit to a normal checkout without changing its API does not.
-    ...(sharedOnly && { sharedOnly }),
-    ...(manifest.shared && { shared: manifest.shared }),
-    ...(manifest.consumer && { consumer: manifest.consumer }),
+    ...(manifest.kind === 'shard' && { shardType: manifest.shardType, build: manifest.build }),
     descriptor,
     descriptorContent,
   });
@@ -99,8 +95,7 @@ export async function readLocalPackage(
     manifest,
     integrity,
     descriptor,
-    ...(sharedSources && { sharedSources }),
-    ...(sharedOnly && { sharedOnly }),
+    sources,
     ...(member ? { member: true } : {}),
   };
 }

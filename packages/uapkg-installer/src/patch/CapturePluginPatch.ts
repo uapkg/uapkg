@@ -124,7 +124,7 @@ function decide(
   const explicit = selection.include?.has(path);
   if (selection.include && !explicit) return [false, 'outside selected paths'];
   if (!explicit && isNewGeneratedFile(path, upstream || saved)) return [false, 'generated or editor output'];
-  const normal = selection.shard ? /^(?:shared\/)?(?:include|src)\// : NORMAL;
+  const normal = selection.shard ? /^(?:include|src)\// : NORMAL;
   if (!explicit && !upstream && !saved && !normal.test(path))
     return [false, 'use --include to add this file to the patch', 'path'];
   if (binary && !selection.binary) return [false, 'use --include-binary-changes to save this change', 'binary'];

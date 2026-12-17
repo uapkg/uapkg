@@ -120,7 +120,7 @@ describe('package resolution command integration', () => {
   });
 
   it('infers a scoped registry shard inside a shard manifest and saves a caret for a bare add', async () => {
-    const f = fixture({ kind: 'shard' });
+    const f = fixture({ kind: 'shard', shardType: 'embedded' });
     const name = '@team/common';
     f.getPackageManifest.mockResolvedValue(ok({ name, kind: 'shard', versions: {} }));
     expect(await f.add({ spec: name, registry: 'studio' })).toBe(0);
@@ -161,7 +161,7 @@ describe('package resolution command integration', () => {
   });
 
   it('refuses a plugin in a shard manifest before staging any changes', async () => {
-    const f = fixture({ kind: 'shard' });
+    const f = fixture({ kind: 'shard', shardType: 'embedded' });
     expect(await f.add()).toBe(1);
     expect(f.packageManifest.installWithReport).not.toHaveBeenCalled();
     expect(f.json.emit).toHaveBeenCalledWith(

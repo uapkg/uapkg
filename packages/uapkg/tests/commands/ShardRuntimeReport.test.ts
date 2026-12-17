@@ -51,14 +51,14 @@ it.each([false, true])('reports locked consumers by version and selected workspa
     put('Shards/' + name + '/uapkg.json', {
       name: 'pricing',
       kind: 'shard',
+      shardType: 'embedded',
       version,
       shards: { common: 'local:../' + common },
     });
     put('Shards/' + name + '/include/shard.h', '#pragma once\n');
-    put('Shards/' + common + '/uapkg.json', { name: 'common', kind: 'shard', version });
-    put('Shards/' + common + '/shared/include/shard.h', '#pragma once\n');
-    put('Shards/' + common + '/shared/src/Run.cpp', '// shared unit\n');
-    if (name === 'B') put('Shards/' + common + '/include/shard.h', '#pragma once\n');
+    put('Shards/' + common + '/uapkg.json', { name: 'common', kind: 'shard', shardType: 'runtime', version });
+    put('Shards/' + common + '/include/shard.h', '#pragma once\n');
+    put('Shards/' + common + '/src/Run.cpp', '// shared unit\n');
   }
   await fixtureCli(game, ['install']);
   if (vendor) rmSync(join(game, '.uapkg/state'), { recursive: true, force: true });
@@ -66,10 +66,10 @@ it.each([false, true])('reports locked consumers by version and selected workspa
   expect(all).toMatchObject({
     runtimeCount: 2,
     shards: [
-      { name: 'common', version: '1.0.0', mode: 'shared', source: 'local' },
-      { name: 'common', version: '2.0.0', mode: 'mixed' },
-      { name: 'pricing', version: '1.0.0', mode: 'private' },
-      { name: 'pricing', version: '2.0.0', mode: 'private' },
+      { name: 'common', version: '1.0.0', mode: 'runtime', source: 'local' },
+      { name: 'common', version: '2.0.0', mode: 'runtime' },
+      { name: 'pricing', version: '1.0.0', mode: 'embedded' },
+      { name: 'pricing', version: '2.0.0', mode: 'embedded' },
     ],
   });
   expect(all.shards[0].runtime).not.toBe(all.shards[1].runtime);
@@ -92,8 +92,8 @@ it.each([false, true])('reports locked consumers by version and selected workspa
       {
         ...explanation.shards[0],
         modulePath: 'Source/UapkgShardRuntime/' + runtime,
-        sharedHeader: 'Shards/v1/shared/include/shard.h',
-        sharedSources: 'Shards/v1/shared/src',
+        header: 'Shards/v1/include/shard.h',
+        sources: 'Shards/v1/src',
       },
     ],
   });
@@ -101,7 +101,7 @@ it.each([false, true])('reports locked consumers by version and selected workspa
   expect((await report(['why', runtime, '--workspace', 'b'], 3)).data.shards).toEqual([]);
   const description = await fixtureCli(game, ['why', runtime]);
   expect(description).toContain('common@1.0.0');
-  expect(description).toContain('Shards/v1/shared/src');
+  expect(description).toContain('Shards/v1/src');
   expect(description).toContain('Source/UapkgShardRuntime/' + runtime);
   expect(description).toContain('plugin a@1.0.0');
   expect(description).not.toContain('common@2.0.0');
@@ -153,18 +153,18 @@ it('requires a lock without attempting resolution and handles unavailable build 
 
 it('finds a local runtime across binding key changes and retires it when the checkout version changes', async () => {
   put('uapkg.json', { ...project, shards: { common: 'local:Shards/Common' } });
-  const shard = { name: 'common', kind: 'shard', version: '1.0.0' };
+  const shard = { name: 'common', kind: 'shard', shardType: 'runtime', version: '1.0.0' };
   put('Shards/Common/uapkg.json', shard);
-  put('Shards/Common/shared/include/shard.h', '#pragma once\n');
-  put('Shards/Common/shared/src/Run.cpp', '// shared unit\n');
+  put('Shards/Common/include/shard.h', '#pragma once\n');
+  put('Shards/Common/src/Run.cpp', '// shared unit\n');
   await fixtureCli(game, ['install']);
   const { id, runtime } = (await report(['list', '--shards'])).data.shards[0];
-  expect((await report(['why', runtime])).data.shards).toMatchObject([{ id, mode: 'shared' }]);
-  put('Shards/Common/include/shard.h', '#pragma once\n');
+  expect((await report(['why', runtime])).data.shards).toMatchObject([{ id, mode: 'runtime' }]);
+  put('Shards/Common/uapkg.json', { ...shard, build: { publicDependencyModuleNames: ['Core'] } });
   await fixtureCli(game, ['install']);
-  const mixed = (await report(['why', runtime])).data.shards[0];
-  expect(mixed.id).not.toBe(id);
-  expect(mixed.mode).toBe('mixed');
+  const updated = (await report(['why', runtime])).data.shards[0];
+  expect(updated.id).not.toBe(id);
+  expect(updated.mode).toBe('runtime');
   put('Shards/Common/uapkg.json', { ...shard, version: '2.0.0' });
   await fixtureCli(game, ['install']);
   expect((await report(['why', runtime], 3)).data.shards).toEqual([]);
@@ -191,11 +191,12 @@ it('checks registry runtime identities offline and ignores mismatched bindings',
     version: entry.version,
     directory: entry.path,
     dependencies: [],
+    shardType: 'runtime',
     modules: [runtime],
   };
   put(bindings, { nodes: { [key]: node } });
   expect((await report(['why', runtime])).data.shards).toMatchObject([
-    { runtime, source: 'registry', sharedSources: 'Lib/Common/shared/src' },
+    { runtime, source: 'registry', sources: 'Lib/Common/src' },
   ]);
   for (const replacement of [
     { name: 'other' },
@@ -213,9 +214,9 @@ it('checks registry runtime identities offline and ignores mismatched bindings',
 it('retains both upstream pins only while their links resolve to the same generated runtime', async () => {
   // The same checkout keeps its module name when it substitutes multiple upstream pins.
   put('uapkg.json', { ...project, shards: { common: 'local:../Dev' } });
-  put('../Dev/uapkg.json', { name: 'common', kind: 'shard', version: '3.0.0' });
-  put('../Dev/shared/include/shard.h', '#pragma once\n');
-  put('../Dev/shared/src/Run.cpp', '// shared unit\n');
+  put('../Dev/uapkg.json', { name: 'common', kind: 'shard', shardType: 'runtime', version: '3.0.0' });
+  put('../Dev/include/shard.h', '#pragma once\n');
+  put('../Dev/src/Run.cpp', '// shared unit\n');
   await fixtureCli(game, ['install']);
   const runtime = (await report(['list', '--shards'])).data.shards[0].runtime;
   expect(runtime).toMatch(/^UapkgRt_[a-f0-9]{16}$/);
@@ -242,7 +243,7 @@ it('retains both upstream pins only while their links resolve to the same genera
     name: 'common',
     directory: '../Dev',
     version: '3.0.0',
-    sharedOnly: true,
+    shardType: 'runtime',
     modules: [runtime, 'Core'],
     dependencies: [],
     aliases: [sha256(b).slice(0, 16)],
@@ -258,8 +259,8 @@ it('retains both upstream pins only while their links resolve to the same genera
   const byModule = (await report(['why', runtime])).data;
   expect(byModule.runtimeCount).toBe(1);
   expect(byModule.shards).toMatchObject([
-    { version: '1.0.0', sharedSources: '../Dev/shared/src', consumers: [{ name: 'game' }] },
-    { version: '2.0.0', sharedSources: '../Dev/shared/src', consumers: [{ name: 'owner' }] },
+    { version: '1.0.0', sources: '../Dev/src', consumers: [{ name: 'game' }] },
+    { version: '2.0.0', sources: '../Dev/src', consumers: [{ name: 'owner' }] },
   ]);
   symlinkSync(join(root, 'Dev'), join(root, 'Alias'), process.platform === 'win32' ? 'junction' : 'dir');
   manifest.overrides['common@^2'] = 'link:../Alias';

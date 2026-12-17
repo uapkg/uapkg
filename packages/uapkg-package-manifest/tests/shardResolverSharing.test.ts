@@ -43,7 +43,7 @@ beforeEach(() => {
   acquire.mockReset().mockResolvedValue({
     commit,
     integrity,
-    manifest: ManifestSchema.parse({ name: 'runtime', kind: 'shard', version: '1.0.0' }),
+    manifest: ManifestSchema.parse({ name: 'runtime', kind: 'shard', shardType: 'embedded', version: '1.0.0' }),
   });
 });
 

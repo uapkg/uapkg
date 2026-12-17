@@ -92,8 +92,7 @@ function indexRules(plan?: ShardIndexPlan | string) {
         {
             if (${missingKey}
                 || !File.Exists(Path.Combine(root, key, "binding.h"))
-                || !(File.Exists(Path.Combine(root, key, "s", "include", "shard.h"))
-                    || File.Exists(Path.Combine(root, key, "s", "shared", "include", "shard.h"))))
+                || !File.Exists(Path.Combine(root, key, "s", "include", "shard.h")))
                 return false;
             if (id == ids[0]) dir = Path.Combine(root, key, "include");
         }
@@ -180,16 +179,11 @@ public static class Uapkg
             var expected = new SortedSet<string>(node.GetStringArrayField("sources"), StringComparer.Ordinal);
             var added = new SortedSet<string>(StringComparer.Ordinal);
             var context = $"uapkg shard {package} ({id}) used by module '{owner.Name}' at {root}";
-            bool hasPrivate = !node.TryGetBoolField("sharedOnly", out var single) || !single;
-            if (File.Exists(Path.Combine(root, "include", "shard.h")) != hasPrivate ||
-                File.Exists(Path.Combine(root, "shared", "include", "shard.h")) != node.TryGetStringArrayField("modules", out _))
-                throw new BuildException($"{context} changed its entry headers. Check include/shard.h and shared/include/shard.h, then run 'uapkg install'.");
+            if (!File.Exists(Path.Combine(root, "include", "shard.h")))
+                throw new BuildException($"{context} is missing include/shard.h. Restore the entry header and run 'uapkg install'.");
             var pending = new Stack<string>();
-            foreach (var folder in new[] { "src", "shared/src" })
-            {
-                var dir = Path.Combine(root, folder);
-                if (Directory.Exists(dir)) pending.Push(dir);
-            }
+            var sources = Path.Combine(root, "src");
+            if (Directory.Exists(sources)) pending.Push(sources);
             while (pending.Count > 0)
             {
                 var dir = pending.Pop();
@@ -230,7 +224,7 @@ public static class Uapkg
         bool Register(ModuleRules owner, string module, bool loadDynamically)
         {
             if ((loadDynamically ? Modules : Dynamic).Contains(module))
-                throw new BuildException($"Module '{owner.Name}' cannot both link and dynamically load '{module}' for this target{Origin}. Check its Build.cs and the selected shards' consumer and shared dependencies.");
+                throw new BuildException($"Module '{owner.Name}' cannot both link and dynamically load '{module}' for this target{Origin}. Check its Build.cs and the selected shards' build settings.");
             if (!(loadDynamically ? Dynamic : Modules).Add(module)) return false;
             if (Origin.Length != 0)
             {
@@ -261,7 +255,7 @@ public static class Uapkg
                 if (Register(owner, module, false)) owner.PrivateDependencyModuleNames.Add(module);
         }
 
-        public void ApplyConsumer(ModuleRules owner, JsonObject rule)
+        public void ApplyEmbedded(ModuleRules owner, JsonObject rule)
         {
             if (rule.TryGetStringArrayField("privateDependencyModuleNames", out var linked))
                 Link(owner, linked);
@@ -282,7 +276,7 @@ ${indexRules(plan)}
         return graph;
     }
 
-    // Use the same target test for shared libraries, their runtime dependencies and ordinary consumers.
+    // Use the same target test for runtime and embedded build settings.
     static IEnumerable<JsonObject> ActiveRules(ReadOnlyTargetRules target, JsonObject node)
     {
         if (!node.TryGetObjectArrayField("conditions", out var conditions)) yield break;
@@ -307,36 +301,44 @@ ${indexRules(plan)}
                 selected.Link(owner, modules);
     }
 
-    public static void ConfigureRuntime(ModuleRules owner, string id, params string[] dependencies)
+    public static void ConfigureRuntime(ModuleRules owner, string id, Func<DirectoryReference, bool> addDirectory)
     {
         var graph = LoadGraph(owner);
         graph.CheckSources(owner, id);
-        var privateNames = new HashSet<string>(owner.PrivateDependencyModuleNames, StringComparer.OrdinalIgnoreCase);
-        foreach (var rule in ActiveRules(owner.Target, graph.Nodes.GetObjectField(id)))
+        var runtime = graph.Nodes.GetObjectField(id);
+        if (runtime.TryGetObjectField("build", out var build))
         {
-            if (rule.TryGetStringArrayField("publicDependencyModuleNames", out var exposed))
+            foreach (var rule in ActiveRules(owner.Target, build))
             {
-                // A child runtime's public library may already be a private import.
-                foreach (var module in exposed)
-                    if (privateNames.Remove(module))
-                        owner.PrivateDependencyModuleNames.RemoveAll(n => String.Equals(n, module, StringComparison.OrdinalIgnoreCase));
-                owner.PublicDependencyModuleNames.AddRange(exposed);
+                if (rule.TryGetStringArrayField("publicDependencyModuleNames", out var exposed))
+                    owner.PublicDependencyModuleNames.AddRange(exposed);
+                if (rule.TryGetStringArrayField("privateDependencyModuleNames", out var linked))
+                    owner.PrivateDependencyModuleNames.AddRange(linked);
+                if (rule.TryGetStringArrayField("dynamicallyLoadedModuleNames", out var dynamicNames))
+                    owner.DynamicallyLoadedModuleNames.AddRange(dynamicNames);
+                if (rule.TryGetStringArrayField("privateDefinitions", out var definitions))
+                    owner.PrivateDefinitions.AddRange(definitions);
             }
-            if (rule.TryGetStringArrayField("privateDependencyModuleNames", out var linked))
-                foreach (var module in linked)
-                    if (privateNames.Add(module)) owner.PrivateDependencyModuleNames.Add(module);
-            if (rule.TryGetStringArrayField("dynamicallyLoadedModuleNames", out var dynamicNames))
-                owner.DynamicallyLoadedModuleNames.AddRange(dynamicNames);
-            if (rule.TryGetStringArrayField("privateDefinitions", out var definitions))
-                owner.PrivateDefinitions.AddRange(definitions);
         }
         var selected = new Selection();
-        selected.From(graph.Nodes.GetObjectField(id));
+        selected.From(runtime);
         selected.ReadDependencies(owner);
-        foreach (var child in dependencies)
+        var ids = new List<string>();
+        foreach (var child in runtime.GetStringArrayField("dependencies"))
+            if (selected.Shards.Add(child)) ids.Add(child);
+        Expand(graph, selected, ids);
+        Compile(owner, addDirectory, graph, selected, ids, false);
+    }
+
+    // Embedded dependencies belong to this module. Each runtime starts its own selection.
+    static void Expand(Graph graph, Selection selected, List<string> ids)
+    {
+        for (int i = 0; i < ids.Count; ++i)
         {
-            selected.From(graph.Nodes.GetObjectField(child));
-            ImportPublic(owner, selected, graph.Nodes.GetObjectField(child));
+            var node = graph.Nodes.GetObjectField(ids[i]);
+            if (node.GetStringField("shardType") == "runtime") continue;
+            foreach (var child in node.GetStringArrayField("dependencies"))
+                if (selected.Shards.Add(child)) ids.Add(child);
         }
     }
 
@@ -360,10 +362,7 @@ ${indexRules(plan)}
         selected.ReadDependencies(owner, manual: true);
         var first = selected.Shards.Add(direct);
         var ids = new List<string> { direct };
-        if (first)
-            for (int i = 0; i < ids.Count; ++i)
-                foreach (var child in graph.Nodes.GetObjectField(ids[i]).GetStringArrayField("dependencies"))
-                    if (selected.Shards.Add(child)) ids.Add(child);
+        if (first) Expand(graph, selected, ids);
 
         // A consumer can include only its direct dependency's public facade.
         var facade = entry.TryGetObjectField("facades", out var facades) && facades.TryGetStringField(name, out var folder)
@@ -371,25 +370,31 @@ ${indexRules(plan)}
         var include = Path.Combine(graph.Map.Directory.FullName, direct, facade);${plan ? '\n        var browsing = owner.Target.bGenerateProjectFiles && TryIndex(owner, project, ids, ref include);' : ''}
         if (!owner.PrivateIncludePaths.Contains(include))
             owner.PrivateIncludePaths.Add(include);
-        if (!first) return; // Already compiled through another root. Its facade is now available directly.
+        if (first) Compile(owner, addDirectory, graph, selected, ids, ${plan ? 'browsing' : 'false'});
+    }
 
+    static void Compile(ModuleRules owner, Func<DirectoryReference, bool> addDirectory, Graph graph,
+                        Selection selected, List<string> ids, bool browsing)
+    {
         foreach (var id in ids)
         {
             graph.CheckSources(owner, id);
             owner.PrivateDefinitions.Add($"UAPKG_SHARD_NS_{id}=uapkg_shard_{owner.Name}_{id}");
             var node = graph.Nodes.GetObjectField(id);
             selected.From(node);
-            if (node.TryGetObjectField("consumer", out var settings))
-            {
-                selected.ApplyConsumer(owner, settings);
-                foreach (var rule in ActiveRules(owner.Target, settings))
-                    selected.ApplyConsumer(owner, rule);
-            }
             if (node.TryGetStringArrayField("modules", out var modules))
             {
                 selected.Link(owner, modules);
-                ImportPublic(owner, selected, node);
-            }${plan ? '\n            if (browsing) continue;' : ''}
+                if (node.TryGetObjectField("build", out var build)) ImportPublic(owner, selected, build);
+                continue;
+            }
+            if (node.TryGetObjectField("build", out var settings))
+            {
+                selected.ApplyEmbedded(owner, settings);
+                foreach (var rule in ActiveRules(owner.Target, settings))
+                    selected.ApplyEmbedded(owner, rule);
+            }
+            if (browsing) continue;
             var src = DirectoryReference.Combine(graph.Map.Directory, id, "src");
             if (!DirectoryReference.Exists(src))
             {

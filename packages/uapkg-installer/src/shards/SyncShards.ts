@@ -7,7 +7,7 @@ import { DiskStateInspector } from '#installer/core/DiskStateInspector.ts';
 import { protectLocalSources } from '#installer/core/LocalSources.ts';
 import { VerifiedReleaseStore } from '#installer/core/VerifiedReleaseStore.ts';
 import { collectShardBindings, inspectShardDestinations } from '#installer/shards/InstallShards.ts';
-import { readManagedShard, runtimeOf } from '#installer/shards/ManagedShard.ts';
+import { readManagedShard, shardSettings } from '#installer/shards/ManagedShard.ts';
 import { writeShardBindings } from '#installer/shards/ShardBindings.ts';
 import { shardInputs } from '#installer/shards/ShardInputs.ts';
 import { ownedShard, shardDestination } from '#installer/shards/ShardStore.ts';
@@ -89,7 +89,7 @@ export async function syncShards(
       if (!saved || saved.id !== id || saved.integrity !== entry.integrity || saved.patch !== entry.patch?.digest)
         throw new Error(`Installed shard ${entry.name}@${entry.version} at ${path} differs from uapkg.lock.`);
       const directory = await shardDestination(root, location);
-      return { directory, runtime: runtimeOf(await readManagedShard(directory, entry)) };
+      return { directory, settings: shardSettings(await readManagedShard(directory, entry)) };
     });
     return { ...graph, inputs, project: manifest.kind === 'project' };
   };

@@ -87,19 +87,20 @@ describe('Git source snapshots', () => {
     })) {
       const shard = join(repo, 'shards', name);
       await mkdir(join(shard, 'include'), { recursive: true });
-      if (name !== 'runtime') await writeFile(join(shard, 'include', 'shard.h'), 'namespace UAPKG_PRIVATE {}');
+      if (name !== 'runtime') await writeFile(join(shard, 'include', 'shard.h'), 'namespace UAPKG_EMBEDDED {}');
       await writeFile(
         join(shard, 'uapkg.json'),
         JSON.stringify({
           name,
           kind: 'shard',
+          shardType: name === 'runtime' || name === 'incomplete' ? 'runtime' : 'embedded',
           version: '2.0.0',
           shards: { common },
-          ...((name === 'runtime' || name === 'incomplete') && { shared: { publicDependencyModuleNames: ['Json'] } }),
+          ...((name === 'runtime' || name === 'incomplete') && { build: { publicDependencyModuleNames: ['Json'] } }),
         }),
       );
     }
-    const runtime = join(repo, 'shards/runtime/shared');
+    const runtime = join(repo, 'shards/runtime');
     await mkdir(join(runtime, 'include'), { recursive: true });
     await mkdir(join(runtime, 'src'));
     await writeFile(join(runtime, 'include/shard.h'), '// shared header');
@@ -176,27 +177,24 @@ describe('Git source snapshots', () => {
     ).rejects.toThrow('local dependencies');
     await expect(
       acquireGitSource({ ...source, subdirectory: 'plugins/Widget' }, { cacheRoot, kind: 'shard' }),
-    ).rejects.toThrow('include/shard.h');
+    ).rejects.toThrow('Git shard requires a valid shard uapkg.json');
   }, 30000);
 
-  it('pins a shared-only Git runtime with module declarations and rejects incomplete runtime checkouts', async () => {
+  it('pins a runtime Git runtime with module declarations and rejects incomplete runtime checkouts', async () => {
     const source = { url, commit, subdirectory: 'shards/runtime' };
     const snapshot = await acquireGitSource(source, { cacheRoot, kind: 'shard' });
     expect(snapshot.manifest).toMatchObject({
       name: 'runtime',
-      shared: { publicDependencyModuleNames: ['Json'] },
+      build: { publicDependencyModuleNames: ['Json'] },
       shards: { common: { version: '^1' } },
     });
-    expect(await inspectShardSource(snapshot.snapshotDir, { shared: snapshot.manifest.shared })).toEqual({
-      sharedSources: ['shared/src/State.cpp'],
-      sharedOnly: true,
-    });
+    expect(await inspectShardSource(snapshot.snapshotDir, snapshot.manifest)).toEqual(['src/State.cpp']);
     expect(await acquireGitSource(source, { cacheRoot, kind: 'shard', expectedIntegrity: snapshot.integrity })).toEqual(
       snapshot,
     );
     await expect(
       acquireGitSource({ ...source, subdirectory: 'shards/incomplete' }, { cacheRoot, kind: 'shard' }),
-    ).rejects.toThrow('shared configuration');
+    ).rejects.toThrow('at least one .cpp');
   }, 30000);
 
   it('rejects Git sources that try to resolve against consumer workspaces or catalogs', async () => {

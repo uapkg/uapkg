@@ -1,7 +1,7 @@
 import { expect, it } from 'vite-plus/test';
 import { ManifestSchema, PublishedShardManifestSchema } from '../src/index.ts';
 
-const shard = { kind: 'shard', name: 'counter', version: '1.0.0' };
+const shard = { kind: 'shard', shardType: 'embedded', name: 'counter', version: '1.0.0' };
 const schemas = [ManifestSchema, PublishedShardManifestSchema];
 const feature = { privateDefinitions: ['COMMON_FEATURE=1'] };
 
@@ -23,11 +23,11 @@ it('supports private and dynamic imports for consumers independently of the gene
   };
   const shared = { ...feature, dynamicallyLoadedModuleNames: ['Json'] };
   for (const schema of schemas) {
-    expect(schema.parse({ ...shard, consumer }).consumer).toEqual(consumer);
-    expect(schema.parse({ ...shard, consumer, shared })).toMatchObject({ consumer, shared });
+    expect(schema.parse({ ...shard, build: consumer }).build).toEqual(consumer);
+    expect(schema.parse({ ...shard, shardType: 'runtime', build: shared })).toMatchObject({ build: shared });
   }
   for (const kind of ['plugin', 'project'])
-    expect(ManifestSchema.safeParse({ ...shard, kind, consumer }).success).toBe(false);
+    expect(ManifestSchema.safeParse({ ...shard, kind, build: consumer }).success).toBe(false);
 });
 
 it.each([
@@ -48,8 +48,8 @@ it.each([
     privateDependencyModuleNames: ['Projects'],
     conditions: [{ target: 'Game', dynamicallyLoadedModuleNames: ['projects'] }],
   },
-])('rejects unsupported consumer settings %j', (consumer) => {
-  for (const schema of schemas) expect(schema.safeParse({ ...shard, consumer }).success).toBe(false);
+])('rejects unsupported embedded settings %j', (consumer) => {
+  for (const schema of schemas) expect(schema.safeParse({ ...shard, build: consumer }).success).toBe(false);
 });
 
 it('allows additive Unreal settings for each matching target on local and distributed shards', () => {
@@ -74,7 +74,8 @@ it('allows additive Unreal settings for each matching target on local and distri
       { withDevAutomationTests: false, privateDependencyModuleNames: ['Json'] },
     ],
   };
-  for (const schema of schemas) expect(schema.parse({ ...shard, shared }).shared).toEqual(shared);
+  for (const schema of schemas)
+    expect(schema.parse({ ...shard, shardType: 'runtime', build: shared }).build).toEqual(shared);
 });
 
 it.each([
@@ -110,8 +111,9 @@ it.each([
       { withEditor: true, dynamicallyLoadedModuleNames: ['JSON'] },
     ],
   },
-])('rejects reserved, conflicting or unsafe shared settings %j', (shared) => {
-  for (const schema of schemas) expect(schema.safeParse({ ...shard, shared }).success).toBe(false);
+])('rejects reserved, conflicting or unsafe runtime settings %j', (shared) => {
+  for (const schema of schemas)
+    expect(schema.safeParse({ ...shard, shardType: 'runtime', build: shared }).success).toBe(false);
 });
 
 it.each([
@@ -127,5 +129,5 @@ it.each([
   { target: 'Game', privateDependencyModuleNames: ['Core'] },
 ])('rejects invalid condition %j', (rule) => {
   for (const schema of schemas)
-    expect(schema.safeParse({ ...shard, shared: { conditions: [rule] } }).success).toBe(false);
+    expect(schema.safeParse({ ...shard, shardType: 'runtime', build: { conditions: [rule] } }).success).toBe(false);
 });

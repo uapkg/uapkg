@@ -46,9 +46,9 @@ beforeEach(() => {
   inventory = plugin('Inventory', 'inventory', { test: 'node record.cjs' });
   crafting = plugin('Crafting', 'crafting', { test: 'node record.cjs' });
   const shard = join(project, 'Shards', 'Math');
-  put(join(shard, 'uapkg.json'), { kind: 'shard', name: '@team/math', version: '1.0.0' });
+  put(join(shard, 'uapkg.json'), { kind: 'shard', shardType: 'embedded', name: '@team/math', version: '1.0.0' });
   mkdirSync(join(shard, 'include'));
-  writeFileSync(join(shard, 'include', 'shard.h'), '#pragma once\nnamespace UAPKG_PRIVATE {}\n');
+  writeFileSync(join(shard, 'include', 'shard.h'), '#pragma once\nnamespace UAPKG_EMBEDDED {}\n');
   mkdirSync(join(crafting, 'Source'));
 });
 afterEach(() => {

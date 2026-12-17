@@ -29,12 +29,11 @@ export function shardGraph(consumers: readonly ShardConsumer[], nodes: Nodes) {
     string,
     {
       version: string;
-      sharedOnly?: true;
+      shardType: ShardBindingNode['shardType'];
       aliases?: string[];
       dependencies: string[];
       modules?: string[];
-      conditions?: NonNullable<ShardBindingNode['shared']>['conditions'];
-      consumer?: ShardBindingNode['consumer'];
+      build?: ShardBindingNode['build'];
     }
   > = {};
   const visiting = new Set<string>();
@@ -53,21 +52,39 @@ export function shardGraph(consumers: readonly ShardConsumer[], nodes: Nodes) {
     pending.push({ id, finish: true });
     const children = edges(node);
     for (const [, child] of children) pending.push({ id: child, finish: false });
-    const runtime = node.sharedSources && runtimeKey(key, node);
+    const runtime = node.shardType === 'runtime' && runtimeKey(key, node);
     if (runtime) {
       // Aliases of the same checkout were already collapsed by the installation plan.
       if (runtimes.has(runtime))
         throw new Error('Conflicting shard runtime identity for ' + node.name + ': ' + runtime);
       runtimes.add(runtime);
     }
-    // The runtime's own rules link its private children. Stop at its public API here.
+    // Diagnose unconditional conflicts before publishing build outputs. The
+    // module rules also check the full selection for the actual Unreal target.
+    const dynamic = node.build?.dynamicallyLoadedModuleNames;
+    if (dynamic?.length) {
+      const linked = new Set<string>();
+      for (const [, child] of children) {
+        const dep = nodes[child];
+        const modules =
+          dep.shardType === 'runtime'
+            ? runtimeImports(runtimeKey(keys.get(child)!, dep), dep)
+            : (dep.build?.privateDependencyModuleNames ?? []);
+        for (const module of modules) linked.add(module.toLowerCase());
+      }
+      for (const module of dynamic)
+        if (linked.has(module.toLowerCase()))
+          throw new Error(
+            `Shard "${node.name}" cannot dynamically load "${module}" because a direct dependency already links it.`,
+          );
+    }
+    // Keep every edge. UBT starts a fresh traversal in each generated runtime module.
     bindings[key] = {
       version: node.version,
-      ...(node.sharedOnly && { sharedOnly: true as const }),
-      dependencies: node.sharedOnly ? [] : children.map(([, child]) => keys.get(child)!),
+      shardType: node.shardType,
+      dependencies: children.map(([, child]) => keys.get(child)!),
       ...(runtime && { modules: runtimeImports(runtime, node) }),
-      ...(node.shared?.conditions?.length && { conditions: node.shared.conditions }),
-      ...(node.consumer && { consumer: node.consumer }),
+      ...(node.build && { build: node.build }),
     };
   }
   // Different upstream pins can use one physical checkout during development.

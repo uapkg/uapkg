@@ -30,8 +30,8 @@ const pluginDependencies = z
 export const PluginManifestSchema = BaseManifestSchema.extend({
   ...PluginOverridesSchema.shape,
   kind: z.literal('plugin'),
-  shared: z.never({ error: 'Set shared only on a shard with a shared runtime.' }).optional(),
-  consumer: z.never({ error: 'Set consumer only on a shard with private code.' }).optional(),
+  shardType: z.never({ error: 'Set shardType only on a shard.' }).optional(),
+  build: z.never({ error: 'Set build only on a shard.' }).optional(),
   vendor: z.never({ error: 'Set vendor only in the root project manifest.' }).optional(),
   workspaces: z.never({ error: 'Declare workspaces only in the root project manifest.' }).optional(),
   catalog: z.never({ error: 'Define the default catalog only in the root project manifest.' }).optional(),

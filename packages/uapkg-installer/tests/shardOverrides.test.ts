@@ -48,7 +48,7 @@ const id = '1'.repeat(64);
 const project = { kind: 'project', name: 'game', version: '1.0.0' };
 const destination = 'Vendor/Common';
 const header = 'include/shard.h';
-const original = '#pragma once\nnamespace UAPKG_PRIVATE {}\n';
+const original = '#pragma once\nnamespace UAPKG_EMBEDDED {}\n';
 const modified = original + '// edited\n';
 const rule = 'common@^1';
 let root: string, workspace: string, item: LockShard;
@@ -86,7 +86,10 @@ beforeEach(async () => {
   await mkdir(workspace);
   const upstream = join(root, 'upstream');
   await mkdir(join(upstream, 'include'), { recursive: true });
-  await writeFile(join(upstream, 'uapkg.json'), JSON.stringify({ kind: 'shard', name: 'common', version: '1.0.0' }));
+  await writeFile(
+    join(upstream, 'uapkg.json'),
+    JSON.stringify({ kind: 'shard', shardType: 'embedded', name: 'common', version: '1.0.0' }),
+  );
   await writeFile(join(upstream, header), original);
   snapshot.mockReset().mockResolvedValue({ snapshotDir: upstream });
   item = LockShardSchema.parse({
@@ -167,7 +170,7 @@ it('uses only the selected path, refreshes links in place, and relocates a manag
   await writeFile(path('../dev', header), modified);
   await writeFile(
     path('../dev/uapkg.json'),
-    JSON.stringify({ kind: 'shard', name: 'common', version: '2.3.4-dev.1+local' }),
+    JSON.stringify({ kind: 'shard', shardType: 'embedded', name: 'common', version: '2.3.4-dev.1+local' }),
   );
   const linked = { ...options(), manifest: manifest(destination, '../dev') };
   await installer.refreshShardBindings(graph, graph, linked);
@@ -202,6 +205,7 @@ it('gives colliding sources separate paths and reuses the short path when the ot
       name: 'pricing',
       version: '1.0.0',
       kind: 'shard',
+      shardType: 'embedded',
       shards: { common: '*' },
     }),
   );
@@ -301,15 +305,19 @@ it('compiles one copy when two version links and a local shard share a physical 
     await writeFile(path(name, header), original);
     await writeFile(
       path(name, 'uapkg.json'),
-      JSON.stringify({ kind: 'shard', name, version: '1.0.0', shards: { common: '*' } }),
+      JSON.stringify({ kind: 'shard', shardType: 'embedded', name, version: '1.0.0', shards: { common: '*' } }),
     );
     const { integrity, local } = await readLocalPackage(workspace, name, name, 'shard');
     return { name, version: '1.0.0', local, integrity, registry: 'default', shards: { common: child } };
   };
-  await mkdir(path('../upstream/shared/include'), { recursive: true });
-  await mkdir(path('../upstream/shared/src'));
-  await writeFile(path('../upstream/shared/include/shard.h'), '// shared API');
-  await writeFile(path('../upstream/shared/src/State.cpp'), '// shared state');
+  await writeFile(
+    path('../upstream/uapkg.json'),
+    JSON.stringify({ kind: 'shard', shardType: 'runtime', name: 'common', version: '1.0.0' }),
+  );
+  await mkdir(path('../upstream/include'), { recursive: true });
+  await mkdir(path('../upstream/src'));
+  const before = await read('../upstream', header);
+  await writeFile(path('../upstream/src/State.cpp'), '// shared state');
   const checkout = await readLocalPackage(workspace, '../upstream', 'common', 'shard');
   const graph = LockfileSchema.parse({
     lockfileVersion: 4,
@@ -357,7 +365,7 @@ it('compiles one copy when two version links and a local shard share a physical 
   expect(rebound.nodes[other].modules[0]).toBe(runtime);
   expect(await generated()).toEqual([runtime]);
   expect(snapshot).not.toHaveBeenCalled();
-  expect(await read('../upstream', header)).toBe(original);
+  expect(await read('../upstream', header)).toBe(before);
 });
 
 it('replaces a pristine custom path during a version change but preserves a dirty destination even with force', async () => {
@@ -473,17 +481,21 @@ it('binds a runtime from a development link and preserves unrecorded cache edits
   const location = shardLocations(graph.shards).get(id)!;
   await successful(graph);
   const folder = path(destination);
-  await mkdir(join(folder, 'shared/include'), { recursive: true });
-  await mkdir(join(folder, 'shared/src'));
-  await writeFile(join(folder, 'shared/include/shard.h'), '// shared header');
-  await writeFile(join(folder, 'shared/src/State.cpp'), '// state');
+  await writeFile(
+    join(folder, 'uapkg.json'),
+    JSON.stringify({ kind: 'shard', shardType: 'runtime', name: 'common', version: '1.0.0' }),
+  );
+  await mkdir(join(folder, 'include'), { recursive: true });
+  await mkdir(join(folder, 'src'));
+  await writeFile(join(folder, 'include/shard.h'), '// shared header');
+  await writeFile(join(folder, 'src/State.cpp'), '// state');
   const staged = join(root, 'staged');
   await cp(folder, staged, { recursive: true });
   const linked = { manifest: manifest(destination, '../staged') };
   await successful(graph, graph, { ...linked, dryRun: true });
-  expect(await binding()).not.toContain('shared.h');
+  expect(await binding()).not.toContain('runtime.h');
   await successful(graph, graph, linked);
-  expect(await binding()).toContain('shared.h');
+  expect(await binding()).toContain('runtime.h');
   const unit = async (name: string) => {
     const dir = path('Source/UapkgShardRuntime', name, 'Private');
     return readFile(
@@ -498,17 +510,17 @@ it('binds a runtime from a development link and preserves unrecorded cache edits
   const active = async () => JSON.parse(await read('.uapkg/state/shards/bindings.json')).nodes[key].modules[0];
   const linkedModule = await active();
   expect(linkedModule).not.toBe('UapkgRt_' + key);
-  expect(await unit(linkedModule)).toContain('staged/shared/src/State.cpp');
+  expect(await unit(linkedModule)).toContain('staged/src/State.cpp');
   const cached = await execute(graph, graph);
   expect(cached.ok).toBe(true);
   expect(JSON.stringify(cached.diagnostics)).toMatch(/Preserved modified shard/);
   expect(await active()).toBe('UapkgRt_' + key);
-  expect(await unit(await active())).toContain('Vendor/Common/shared/src/State.cpp');
+  expect(await unit(await active())).toContain('Vendor/Common/src/State.cpp');
   expect(existsSync(path('Source/UapkgShardRuntime', linkedModule))).toBe(false);
   await rm(path('.uapkg/state'), { recursive: true });
   const identity = (await entryIdentity(folder))!;
   await expect(recoverShard(workspace, location, join(root, 'upstream'), identity)).rejects.toThrow('Files differ');
-  await writeFile(join(staged, 'shared/src/State.cpp'), 'UCLASS() class UUnexpected {};');
+  await writeFile(join(staged, 'src/State.cpp'), 'UCLASS() class UUnexpected {};');
   await expect(recoverShard(workspace, location, staged, identity)).rejects.toThrow('reflection');
   expect(await entryIdentity(folder)).toBe(identity);
   expect(existsSync(path('.uapkg/state/shard-receipts'))).toBe(false);

@@ -17,6 +17,11 @@ export class InitCommandModule implements UAPKGCommandModule {
             choices: ['project', 'plugin', 'shard'] as const,
             describe: 'Manifest type',
           })
+          .option('shard-type', {
+            type: 'string',
+            choices: ['embedded', 'runtime'] as const,
+            describe: 'Required for --kind shard. Embed in each consuming module or generate a runtime module.',
+          })
           .option('name', {
             type: 'string',
             describe: 'Package name',
@@ -26,6 +31,7 @@ export class InitCommandModule implements UAPKGCommandModule {
           this.factory.createInit({
             cwd: process.cwd(),
             type: argv.type,
+            shardType: argv['shard-type'],
             name: typeof argv.name === 'string' ? argv.name : undefined,
           }),
         );

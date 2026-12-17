@@ -13,7 +13,7 @@ function dependencies(manifest: Manifest) {
     devDependencies,
     peerDependencies,
     shards,
-    ...(manifest.kind === 'shard' && { shared: manifest.shared, consumer: manifest.consumer }),
+    ...(manifest.kind === 'shard' && { shardType: manifest.shardType, build: manifest.build }),
     ...(manifest.kind === 'project' && {
       overrides: manifest.overrides,
       patchedDependencies: manifest.patchedDependencies,

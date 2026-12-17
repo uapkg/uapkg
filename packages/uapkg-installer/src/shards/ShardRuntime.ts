@@ -11,14 +11,18 @@ import {
   runtimeKey,
   runtimeName,
   runtimeNamespace,
-  sharedInclude,
-  sharedNamespace,
+  runtimeInclude,
+  nativeNamespace,
   token,
 } from '#installer/shards/ShardCpp.ts';
 
 function engineModules(node: ShardBindingNode) {
-  const exposed = [...(node.shared?.publicDependencyModuleNames ?? [])];
-  const internal = node.shared ? (node.shared.privateDependencyModuleNames ?? []) : ['CoreUObject', 'Engine'];
+  const exposed = [
+    ...(node.build && 'publicDependencyModuleNames' in node.build
+      ? (node.build.publicDependencyModuleNames ?? [])
+      : []),
+  ];
+  const internal = node.build ? (node.build.privateDependencyModuleNames ?? []) : ['CoreUObject', 'Engine'];
   if (![...exposed, ...internal].some((name) => name.toLowerCase() === 'core')) exposed.unshift('Core');
   return { exposed, internal };
 }
@@ -28,23 +32,19 @@ export function runtimeImports(id: string, node: ShardBindingNode) {
   return [runtimeName(id), ...engineModules(node).exposed];
 }
 
-function moduleRules(
-  name: string,
-  bindingKey: string,
-  node: ShardBindingNode,
-  exposed: string[],
-  internal: string[],
-  conditionalChildren: string[],
-) {
+function moduleRules(name: string, bindingKey: string, node: ShardBindingNode, exposed: string[], internal: string[]) {
   const list = (values: string[]) => values.map((value) => JSON.stringify(value)).join(', ');
   const add = (field: string, names?: string[]) =>
     names?.length ? `        ${field}.AddRange(new[] { ${list(names)} });\n` : '';
   let setup = add('PublicDependencyModuleNames', exposed) + add('PrivateDependencyModuleNames', internal);
-  setup += add('DynamicallyLoadedModuleNames', node.shared?.dynamicallyLoadedModuleNames);
-  setup += add('PrivateDefinitions', node.shared?.privateDefinitions);
+  setup += add('DynamicallyLoadedModuleNames', node.build?.dynamicallyLoadedModuleNames);
+  setup += add(
+    'PrivateDefinitions',
+    node.build && 'privateDefinitions' in node.build ? node.build.privateDefinitions : undefined,
+  );
   // Rule evaluation reads the current graph even when the DLL name is unchanged.
-  setup += `        Uapkg.ConfigureRuntime(this, ${list([bindingKey, ...conditionalChildren])});\n`;
-  return `${origin(node, 'shared runtime ' + name)}using UnrealBuildTool;
+  setup += `        Uapkg.ConfigureRuntime(this, "${bindingKey}", ConditionalAddModuleDirectory);\n`;
+  return `${origin(node, 'runtime ' + name)}using UnrealBuildTool;
 
 public class ${name} : ModuleRules
 {
@@ -84,62 +84,36 @@ export async function planRuntime(workspace: string, sources: Record<string, str
   return planGeneratedTree(join(workspace, SHARD_RUNTIME_PATH), sources);
 }
 
-/** Shared edges belong to the implementation. Never include a grandchild's DLL API in a consumer header. */
+/** Runtime dependencies belong to the implementation. Never include a grandchild's DLL API in a consumer header. */
 export function runtimeSources(
   workspace: string,
   bindings: string,
   bindingKey: string,
   node: ShardBindingNode,
-  nodes: Readonly<Record<string, ShardBindingNode>>,
+  paths: readonly string[],
 ) {
   const id = runtimeKey(bindingKey, node);
   const name = runtimeName(id);
   const root = join(workspace, SHARD_RUNTIME_PATH, name, 'Private');
   const { exposed, internal } = engineModules(node);
-  const seen = new Set(exposed.map((n) => n.toLowerCase()));
-  const dependencies: string[] = [];
-  const conditionalChildren: string[] = [];
-  function link(modules: string[]) {
-    for (const module of modules) {
-      const key = module.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      dependencies.push(module);
-    }
-  }
-  link(internal);
-  let prelude = '#include "CoreMinimal.h"\n';
+  // Only implementations receive dependency aliases. Each binding uses this
+  // generated module's own namespace for embedded code, including diamonds.
+  let prelude = '#include "CoreMinimal.h"\n' + include(relative(root, join(bindings, bindingKey, 'runtime.h')));
   for (const child of Object.keys(node.shards).sort()) {
-    const identity = node.shards[child];
-    const dependency = nodes[identity];
-    if (!dependency.sharedSources) {
-      if (node.sharedOnly)
-        throw new Error(`Shared-only shard "${node.name}" requires "${child}" to provide a shared runtime.`);
-      continue;
-    }
-    const key = token(identity);
-    const childRuntime = runtimeKey(key, dependency);
-    link(runtimeImports(childRuntime, dependency));
-    if (dependency.shared?.conditions?.some((rule) => rule.publicDependencyModuleNames?.length))
-      conditionalChildren.push(key);
-    prelude += include(relative(root, join(bindings, key, 'shared.h')));
-    prelude += `namespace ${sharedNamespace(id)}::deps { ${namespaceAlias(child, runtimeNamespace(childRuntime), node.cppAliases)} }\n`;
+    const key = token(node.shards[child]);
+    prelude += include(relative(root, join(bindings, key, 'binding.h')));
+    prelude += `namespace ${runtimeNamespace(id)}::deps { ${namespaceAlias(child, nativeNamespace(key), node.cppAliases)} }\n`;
   }
-  for (const module of node.shared?.dynamicallyLoadedModuleNames ?? [])
-    if (seen.has(module.toLowerCase()))
-      throw new Error(
-        `Shard "${node.name}" cannot dynamically load "${module}" because a direct dependency already links it.`,
-      );
   const files: Record<string, string> = {
-    [`${name}/${name}.Build.cs`]: moduleRules(name, bindingKey, node, exposed, dependencies, conditionalChildren),
+    [`${name}/${name}.Build.cs`]: moduleRules(name, bindingKey, node, exposed, internal),
     [`${name}/Private/${name}.cpp`]:
-      origin(node, 'shared runtime ' + name) +
+      origin(node, 'runtime ' + name) +
       `#include "Modules/ModuleManager.h"\n\nIMPLEMENT_MODULE(FDefaultModuleImpl, ${name})\n`,
   };
-  for (const path of node.sharedSources!) {
-    const unit = `${name}/Private/uapkg_shared_${id}_${token(path)}.cxx`;
+  for (const path of paths) {
+    const unit = `${name}/Private/uapkg_runtime_${id}_${token(path)}.cxx`;
     files[unit] =
-      origin(node, 'shared ' + path) + prelude + sharedInclude(id, relative(root, join(node.directory, path)), node);
+      origin(node, 'runtime ' + path) + prelude + runtimeInclude(id, relative(root, join(node.directory, path)), node);
   }
   return files;
 }

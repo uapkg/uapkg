@@ -10,6 +10,7 @@ import type { Command } from '#cli/commands/Command.ts';
 
 export interface InitCommandOptions {
   readonly explicitKind?: ManifestKind;
+  readonly shardType?: 'embedded' | 'runtime';
   readonly explicitName?: string;
 }
 
@@ -51,6 +52,16 @@ export class InitCommand implements Command {
         detected.suggestedKind,
       )) as ManifestKind);
 
+    if (kind === 'shard' && !this.options.shardType) {
+      process.stderr.write(
+        '[uapkg] --kind shard requires --shard-type. Use --shard-type embedded for a copy per consuming module or --shard-type runtime for one module per resolved instance.\n',
+      );
+      return 1;
+    }
+    if (kind !== 'shard' && this.options.shardType) {
+      process.stderr.write('[uapkg] --shard-type is only valid with --kind shard.\n');
+      return 1;
+    }
     const rawName = this.options.explicitName ?? (await this.prompts.text('Package name', detected.suggestedName));
 
     const nameResult = PackageNameSchema.safeParse(rawName.trim());
@@ -77,7 +88,7 @@ export class InitCommand implements Command {
   }
 
   private buildManifest(kind: ManifestKind, name: PackageName, version: PackageVersion): Manifest {
-    if (kind === 'shard') return { name, version, kind };
+    if (kind === 'shard') return { name, version, kind, shardType: this.options.shardType! };
     if (kind === 'plugin') {
       return { name, version, kind: 'plugin' };
     }

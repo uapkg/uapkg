@@ -1,10 +1,18 @@
 import { lstat, readdir } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { projectStateDirectory, sha256, stableStringify, stateDirectoryExists, toForwardSlash } from '@uapkg/common';
-import { SHARD_RUNTIME_PATH, type ShardManifest } from '@uapkg/package-manifest-schema';
+import { validateShardFiles, SHARD_RUNTIME_PATH, type ShardManifest } from '@uapkg/package-manifest-schema';
 import { containsPath } from '#installer/core/WorkspaceInstallPath.ts';
 import { generatedTreeFiles, planGeneratedTree, verifyGeneratedTree } from '#installer/shards/GeneratedShardFiles.ts';
-import { runtimeKey, shardFacade, shardHeaders, shardSource, sharedHeader, token } from '#installer/shards/ShardCpp.ts';
+import {
+  runtimeKey,
+  shardFacade,
+  shardHeaders,
+  shardSource,
+  runtimeInclude,
+  nativeNamespace,
+  token,
+} from '#installer/shards/ShardCpp.ts';
 import { shardGraph } from '#installer/shards/ShardGraph.ts';
 import { hasGeneratedRuntime, planRuntime, runtimeSources } from '#installer/shards/ShardRuntime.ts';
 import { shardRules } from '#installer/shards/ShardRules.ts';
@@ -26,32 +34,13 @@ export interface ShardBindingNode extends ShardConsumer {
   local?: string;
   /** Resolved ID of the checkout when multiple linked pins share one binding. */
   canonical?: string;
-  /** Validated translation units, relative to the installed or local shard. */
-  sharedSources?: readonly string[];
-  sharedOnly?: boolean;
-  shared?: ShardManifest['shared'];
-  consumer?: ShardManifest['consumer'];
+  shardType: ShardManifest['shardType'];
+  build?: ShardManifest['build'];
 }
-
-async function sources(root: string): Promise<string[]> {
-  const result: string[] = [];
-  async function visit(dir: string) {
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) await visit(path);
-      else if (!entry.isFile()) throw new Error('Unexpected link or special file in shard: ' + path);
-      else if (entry.name.endsWith('.cpp')) result.push(path);
-    }
-  }
-  if (await stateDirectoryExists(join(root, 'src'), false)) await visit(join(root, 'src'));
-  return result.sort();
-}
-
-const nativeNamespace = (id: string) => 'UAPKG_SHARD_NS_' + id;
 
 /** Generate wrappers once per node. UBT supplies the consuming module's namespace at compile time. */
 async function wrappers(root: string, id: string, node: ShardBindingNode, files: Record<string, string>) {
-  const header = join(node.directory, node.sharedOnly ? 'shared/include/shard.h' : 'include/shard.h');
+  const header = join(node.directory, 'include/shard.h');
   if (
     !(await stateDirectoryExists(node.directory, false)) ||
     !(await stateDirectoryExists(dirname(header), false)) ||
@@ -59,20 +48,28 @@ async function wrappers(root: string, id: string, node: ShardBindingNode, files:
   )
     throw new Error(`Shard "${node.name}" requires a regular include/shard.h file at ${header}.`);
 
+  // Recheck the final source directory after staging, patching or linking. Never
+  // generate a compiler include through a redirected directory.
+  const filesInShard = ['include/shard.h'];
+  async function visit(path: string) {
+    for (const entry of await readdir(join(node.directory, path), { withFileTypes: true })) {
+      const file = path + '/' + entry.name;
+      if (entry.isDirectory()) await visit(file);
+      else if (entry.isFile()) filesInShard.push(file);
+      else throw new Error('Unexpected link or special file in shard: ' + join(node.directory, file));
+    }
+  }
+  if (await stateDirectoryExists(join(node.directory, 'src'), false)) await visit('src');
+  const paths = validateShardFiles(filesInShard, node);
   const prefix = join(root, id);
-  if (node.sharedSources)
-    files[id + '/shared.h'] = sharedHeader(
-      runtimeKey(id, node),
-      relative(prefix, join(node.directory, 'shared/include/shard.h')),
-      node,
-    );
+  if (node.shardType === 'runtime')
+    files[id + '/runtime.h'] =
+      '#pragma once\n' + runtimeInclude(runtimeKey(id, node), relative(prefix, header), node, true);
   const headers = shardHeaders(id, node, relative(prefix, header), nativeNamespace, (key) => key);
   for (const [file, content] of Object.entries(headers)) files[id + '/' + file] = content;
-  if (node.sharedOnly) return [];
-  const paths: string[] = [];
-  for (const source of await sources(node.directory)) {
-    const path = toForwardSlash(relative(node.directory, source));
-    paths.push(path);
+  if (node.shardType === 'runtime') return paths;
+  for (const path of paths) {
+    const source = join(node.directory, path);
     const file = token(path);
     files[`${id}/src/uapkg_${id}_${file}.cxx`] = shardSource(
       nativeNamespace(id),
@@ -129,17 +126,17 @@ async function renderBindings(workspace: string, consumers: readonly ShardConsum
     const details: Record<string, unknown> = {};
     for (const [id, key] of keys) {
       const node = nodes[id];
-      if (node.sharedSources) {
-        Object.assign(runtime, runtimeSources(workspace, root, key, node, nodes));
+      const paths = await wrappers(root, key, node, files);
+      if (node.shardType === 'runtime') {
+        Object.assign(runtime, runtimeSources(workspace, root, key, node, paths));
         runtimes++;
       }
-      const paths = await wrappers(root, key, node, files);
-      sourcePaths.set(id, paths);
+      sourcePaths.set(id, node.shardType === 'runtime' ? [] : paths);
       details[key] = {
         ...bindings[key],
         name: node.name,
         directory: toForwardSlash(relative(workspace, node.directory)) || '.',
-        sources: [...paths, ...(node.sharedSources ?? [])].sort(),
+        sources: paths,
       };
     }
     files['bindings.json'] = stableStringify({ consumers: entries, nodes: details }, 2) + '\n';

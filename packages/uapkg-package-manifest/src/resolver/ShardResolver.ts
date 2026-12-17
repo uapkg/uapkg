@@ -437,17 +437,6 @@ export async function resolveShards(
     );
     memberIds[name] = edges![name]!;
   }
-  // A shared-only shard needs a runtime on every edge. Only local layouts
-  // are known here. Check downloaded, patched and linked sources at binding time.
-  const locals = new Map([...checkouts.values()].map((pkg) => [pkg.local, pkg]));
-  for (const entry of Object.values(shards)) {
-    if (!entry.local || !locals.get(entry.local)?.sharedOnly) continue;
-    for (const [name, id] of Object.entries(entry.shards ?? {})) {
-      const child = shards[id]?.local;
-      if (child && !locals.get(child)?.sharedSources)
-        throw new Error(`Shared-only shard "${entry.name}" requires "${name}" to provide a shared runtime.`);
-    }
-  }
   // Several selectors can resolve to the same commit. Sort their union once per identity.
   for (const [id, selectors] of gitSelectors) shards[id]!.gitSelectors = [...selectors].sort();
   return Object.keys(shards).length

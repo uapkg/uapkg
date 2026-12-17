@@ -70,7 +70,6 @@ export {
   type ShardManifest,
   ShardManifestSchema,
   validateShardFiles,
-  isSharedShardPath,
   isShardSourceFile,
   validateShardCpp,
 } from '#package-manifest-schema/manifest/ShardManifestSchema.ts';

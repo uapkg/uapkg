@@ -1,22 +1,23 @@
 import { expect, it } from 'vite-plus/test';
-import { shardHeaders, shardSource, sharedHeader, sharedInclude, token } from '../src/shards/ShardCpp.ts';
+import { shardHeaders, shardSource, runtimeInclude, token } from '../src/shards/ShardCpp.ts';
 
 const node = {
   name: '@scope/price-tools',
   directory: 'Price',
   version: '12.34.56-beta.2+win64',
   shards: { common: 'dependency' },
-  sharedSources: ['shared/src/State.cpp'],
+  shardType: 'embedded' as const,
+  sources: ['src/State.cpp'],
 };
 const id = token('instance');
 const ns = (key: string) => 'uapkg_shard_Inventory_' + key;
 const headers = shardHeaders(id, node, 'include/shard.h', ns, (key) => key);
 
 it('scopes author macros around each include and restores preexisting definitions in reverse order', () => {
-  const header = sharedHeader(id, 'shared/include/shard.h', node);
-  const sharedSource = sharedInclude(id, 'shared/src/State.cpp', node);
+  const header = runtimeInclude(id, 'include/shard.h', node, true);
+  const sharedSource = runtimeInclude(id, 'src/State.cpp', node);
   const privateSource = shardSource(ns(id), '../binding.h', 'src/Counter.cpp', node, 'src/Counter.cpp');
-  expect(privateSource).toContain('@scope/price-tools@12.34.56-beta.2+win64 (private src/Counter.cpp)');
+  expect(privateSource).toContain('@scope/price-tools@12.34.56-beta.2+win64 (embedded src/Counter.cpp)');
   for (const source of [privateSource, sharedSource]) {
     expect(source).toContain('#if __has_include(');
     expect(source).toContain('#error "uapkg');
@@ -28,8 +29,8 @@ it('scopes author macros around each include and restores preexisting definition
     const popped = Array.from(source.matchAll(/#pragma pop_macro\("(\w+)"\)/g), ([, macro]) => macro);
     expect(pushed).toEqual([
       ...(source === headers['binding.h'] || source === privateSource
-        ? ['UAPKG_PRIVATE']
-        : ['UAPKG_SHARED', 'UAPKG_EXPORT']),
+        ? ['UAPKG_EMBEDDED']
+        : ['UAPKG_RUNTIME', 'UAPKG_EXPORT']),
       'UAPKG_SHARD_NAME',
       'UAPKG_SHARD_VERSION',
       'UAPKG_SHARD_VERSION_MAJOR',
@@ -45,34 +46,29 @@ it('scopes author macros around each include and restores preexisting definition
     expect(source.indexOf('#pragma pop_macro')).toBeGreaterThan(source.lastIndexOf('#include'));
   }
   for (const source of [headers['binding.h'], privateSource]) {
-    expect(source).toContain('#define UAPKG_PRIVATE ' + ns(id));
+    expect(source).toContain('#define UAPKG_EMBEDDED ' + ns(id));
     expect(source).not.toContain('#define UAPKG_EXPORT');
-    expect(source).not.toContain('#define UAPKG_SHARED');
+    expect(source).not.toContain('#define UAPKG_RUNTIME');
   }
   for (const source of [header, sharedSource]) {
-    expect(source).toContain('#define UAPKG_SHARED uapkg_shared_' + id);
+    expect(source).toContain('#define UAPKG_RUNTIME uapkg_runtime_' + id);
     expect(source).toContain('#define UAPKG_EXPORT UAPKGRT_' + id.toUpperCase() + '_API');
-    expect(source).not.toContain('#define UAPKG_PRIVATE');
-    expect(source).toContain('namespace uapkg_shared_' + id + ' {');
-    expect(source).toContain('namespace version {');
+    expect(source).not.toContain('#define UAPKG_EMBEDDED');
+    expect(source.includes('namespace version {')).toBe(source === header);
   }
   expect(headers['binding.h']).toContain('namespace pkg { namespace common = ::' + ns(token('dependency')));
   expect(headers['binding.h']).toContain('namespace package {');
   expect(privateSource).not.toContain('namespace package {');
 });
 
-it('exposes the runtime through shared and keeps metadata at the package level without exporting private code', () => {
-  const api = sharedHeader(id, 'shared/include/shard.h', node);
-  expect(api).toMatch(/^#pragma once\n/);
+it('exports runtime calls and metadata directly and hides implementation dependencies', () => {
+  const api = runtimeInclude(id, 'include/shard.h', node, true);
   expect(api).toContain(`namespace uapkg_runtime_${id} {`);
-  expect(api).toContain(`namespace shared = ::uapkg_shared_${id};`);
-  expect(api).toContain(`namespace package = ::uapkg_shared_${id}::package;`);
-  expect(api).toContain(`namespace version = ::uapkg_shared_${id}::version;`);
-  expect(api).not.toMatch(/using namespace|UAPKG_PRIVATE|::deps/);
-  const only = shardHeaders(id, { ...node, sharedOnly: true }, 'shared/include/shard.h', ns, (key) => key);
+  expect(api).toContain('namespace package {');
+  expect(api).not.toMatch(/using namespace|UAPKG_EMBEDDED|::deps/);
+  const only = shardHeaders(id, { ...node, shardType: 'runtime' }, 'include/shard.h', ns, (key) => key);
   expect(only['binding.h']).toContain(`namespace ${ns(id)} = ::uapkg_runtime_${id};`);
-  expect(only['binding.h']).not.toContain(`namespace ${ns(id)} = ::uapkg_shared_${id};`);
-  expect(headers['binding.h']).toContain(`namespace ${ns(id)} { namespace shared = ::uapkg_shared_${id}; }`);
+  expect(only['binding.h']).not.toMatch(/::deps|namespace (shared|runtime) =/);
   const facade = 'include/uapkg/@scope/price-tools.h';
   expect(only[facade]).toEqual(headers[facade]);
 });
@@ -95,5 +91,5 @@ it('preserves package scopes and emits explicit aliases only for the declaring p
 
 it('prevents invalid package metadata from entering generated preprocessor directives', () => {
   for (const invalid of [{ version: '1.0.0\n#error' }, { name: 'price"\n#error' }])
-    expect(() => sharedInclude(id, 'a.cpp', { ...node, ...invalid })).toThrow();
+    expect(() => runtimeInclude(id, 'a.cpp', { ...node, ...invalid })).toThrow();
 });

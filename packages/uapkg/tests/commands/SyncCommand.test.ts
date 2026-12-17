@@ -36,10 +36,10 @@ it('syncs new and removed translation units from a workspace subfolder using the
     shards: { common: 'local:../../Shards/Common' },
   });
   put('Plugins/A/Source/A/A.Build.cs', '// Module rules\n');
-  put('Shards/Common/uapkg.json', { kind: 'shard', name: 'common', version: '1.0.0' });
-  put('Shards/Common/include/shard.h', 'namespace UAPKG_PRIVATE {}\n');
-  put('Shards/Common/shared/include/shard.h', 'namespace UAPKG_SHARED {}\n');
-  put('Shards/Common/shared/src/Entry.cpp', '// entry\n');
+  put('Shards/Common/uapkg.json', { kind: 'shard', shardType: 'runtime', name: 'common', version: '1.0.0' });
+  put('Shards/Common/include/shard.h', 'namespace UAPKG_EMBEDDED {}\n');
+  put('Shards/Common/include/shard.h', 'namespace UAPKG_RUNTIME {}\n');
+  put('Shards/Common/src/Entry.cpp', '// entry\n');
   await fixtureCli(game, ['install']);
   const lock = read('uapkg.lock');
   const manifest = read('uapkg.json');
@@ -48,7 +48,7 @@ it('syncs new and removed translation units from a workspace subfolder using the
     readdirSync(join(game, 'Source/UapkgShardRuntime', runtime, 'Private')).filter((file) => file.endsWith('.cxx'));
   expect(wrappers()).toHaveLength(1);
   put('.uapkg/config.json', { install: { shardIndexing: false } });
-  const source = 'Shards/Common/shared/src/Other.cpp';
+  const source = 'Shards/Common/src/Other.cpp';
   put(source, '// new unit\n');
   const member = join(game, 'Plugins/A/Source/A');
   const summary = JSON.parse(await fixtureCli(member, ['sync', '--json']));
@@ -60,7 +60,7 @@ it('syncs new and removed translation units from a workspace subfolder using the
   expect(existsSync(join(game, 'Source/UapkgIndex'))).toBe(false);
   expect(existsSync(join(member, '.uapkg'))).toBe(false);
   rmSync(join(game, source));
-  expect(await fixtureCli(game, ['sync'])).toContain('1 shard and 1 shared runtime');
+  expect(await fixtureCli(game, ['sync'])).toContain('1 shard and 1 runtime shard');
   expect(wrappers()).toHaveLength(1);
   expect(read('uapkg.lock')).toBe(lock);
   expect(read('uapkg.json')).toBe(manifest);
@@ -84,8 +84,8 @@ it('reports a missing project or missing lockfile in JSON without resolving pack
 
 it('preserves an occupied navigation directory and refuses to resolve a changed manifest', async () => {
   put('uapkg.json', { ...project, shards: { common: 'local:Shards/Common' } });
-  put('Shards/Common/uapkg.json', { kind: 'shard', name: 'common', version: '1.0.0' });
-  put('Shards/Common/include/shard.h', 'namespace UAPKG_PRIVATE {}\n');
+  put('Shards/Common/uapkg.json', { kind: 'shard', shardType: 'embedded', name: 'common', version: '1.0.0' });
+  put('Shards/Common/include/shard.h', 'namespace UAPKG_EMBEDDED {}\n');
   put('.uapkg/config.json', { install: { shardIndexing: false } });
   await fixtureCli(game, ['install']);
   const lock = read('uapkg.lock');

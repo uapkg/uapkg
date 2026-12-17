@@ -35,7 +35,10 @@ const context = {
       path: 'Plugins/Game/Tools',
       original: ManifestSchema.parse({ ...base, name: '@my/tools', kind: 'plugin', version: '2.4.8' }),
     },
-    { path: 'Shards/Common', original: ManifestSchema.parse({ ...base, name: 'common', kind: 'shard' }) },
+    {
+      path: 'Shards/Common',
+      original: ManifestSchema.parse({ ...base, name: 'common', kind: 'shard', shardType: 'embedded' }),
+    },
   ],
 };
 

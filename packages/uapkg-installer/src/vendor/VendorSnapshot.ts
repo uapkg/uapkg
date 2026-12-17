@@ -29,7 +29,7 @@ import {
   type ShardBindingNode,
   type ShardConsumer,
 } from '#installer/shards/ShardBindings.ts';
-import { readManagedShard, runtimeOf, pluginShardConsumer } from '#installer/shards/ManagedShard.ts';
+import { readManagedShard, shardSettings, pluginShardConsumer } from '#installer/shards/ManagedShard.ts';
 import { shardLocations } from '#installer/shards/ShardLocation.ts';
 import { ownedShard, shardDestination } from '#installer/shards/ShardStore.ts';
 import { assertVendorMounts, assertVendorSources } from '#installer/vendor/VendorSources.ts';
@@ -184,18 +184,15 @@ export async function vendorSnapshot(root: string, options: VendorOptions) {
   for (const location of shardLocations(lock.shards).values()) {
     const { id, entry, path } = location;
     const directory = entry.local ? resolve(root, path) : await shardDestination(root, location);
-    const node: ShardBindingNode = { directory, name: entry.name, version: entry.version, shards: entry.shards ?? {} };
+    const node = { directory, name: entry.name, version: entry.version, shards: entry.shards ?? {} };
     if (entry.local) {
       const local = await readLocalPackage(root, path, entry.name, 'shard', context);
       if (local.local !== path || local.integrity !== entry.integrity)
         throw new Error('Local shard differs from uapkg.lock at ' + path);
-      nodes[id] = { ...node, ...runtimeOf(local) };
+      nodes[id] = { ...node, ...shardSettings(local) };
       required.add(path + '/uapkg.json');
-      if (!local.sharedOnly) required.add(path + '/include/shard.h');
-      if (local.sharedSources) {
-        required.add(path + '/shared/include/shard.h');
-        for (const source of local.sharedSources) required.add(path + '/' + source);
-      }
+      required.add(path + '/include/shard.h');
+      for (const source of local.sources) required.add(path + '/' + source);
       continue;
     }
     await patch(entry);
@@ -215,7 +212,7 @@ export async function vendorSnapshot(root: string, options: VendorOptions) {
     }
     // Derive the module rules from the actual patched files. Verification must
     // work without a registry, a Git cache or installation receipts.
-    nodes[id] = { ...node, ...runtimeOf(await readManagedShard(directory, entry)) };
+    nodes[id] = { ...node, ...shardSettings(await readManagedShard(directory, entry)) };
   }
 
   const data = {

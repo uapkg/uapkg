@@ -259,7 +259,10 @@ async function gitFixture(name: string, kind: 'plugin' | 'shard', files: Record<
   const directory = join(resolveActiveUapkgProfileRoot(), 'cache/git', kind === 'shard' ? 'shards' : '', key);
   const source = join(directory, 'snapshot');
   const version = '1.0.0';
-  for (const [file, text] of Object.entries({ ...files, 'uapkg.json': JSON.stringify({ name, version, kind }) })) {
+  for (const [file, text] of Object.entries({
+    ...files,
+    'uapkg.json': JSON.stringify({ name, version, kind, ...(kind === 'shard' && { shardType: 'runtime' }) }),
+  })) {
     await mkdir(dirname(join(source, file)), { recursive: true });
     await writeFile(join(source, file), text);
   }
@@ -275,8 +278,8 @@ it(
     const root = await makeTempDir('uapkg-vendor-');
     const clone = await makeTempDir('uapkg-clone-');
     const version = '1.0.0';
-    const header = 'shared/include/shard.h';
-    const original = '#pragma once\nnamespace UAPKG_SHARED {}\n';
+    const header = 'include/shard.h';
+    const original = '#pragma once\nnamespace UAPKG_RUNTIME {}\n';
     const mesh = await makeArtifact(
       'mesh',
       version,
@@ -291,8 +294,14 @@ it(
     const pricing = await makeArtifact(
       'pricing',
       version,
-      { kind: 'shard', name: 'pricing', version, shared: { publicDependencyModuleNames: ['Json'] } },
-      { [header]: original, 'shared/src/State.cpp': '// pricing' },
+      {
+        kind: 'shard',
+        shardType: 'runtime',
+        name: 'pricing',
+        version,
+        build: { publicDependencyModuleNames: ['Json'] },
+      },
+      { [header]: original, 'src/State.cpp': '// pricing' },
     );
     const fixtures = new Map<string, RegistryFixtureVersion>([
       [fixtureKey('mesh', version), { artifact: mesh, recordShards: { pricing: version } }],
@@ -303,10 +312,9 @@ it(
       'Source/Mechanics.cpp': '// mechanics',
     });
     const counter = await gitFixture('counter', 'shard', {
-      'include/shard.h': '#pragma once\nnamespace UAPKG_PRIVATE {}\n',
-      'src/counter.cpp': '// counter',
       [header]: original,
-      'shared/src/State.cpp': '// counter runtime',
+      'src/counter.cpp': '// counter',
+      'src/State.cpp': '// counter runtime',
     });
     const manifest = {
       kind: 'project',
@@ -366,11 +374,11 @@ it(
     const snapshot = await vendorSnapshot(root, { mode: 'publish' });
     expect(snapshot).toMatchObject({ plugins: 2, shards: 2 });
     const gitSource = shardLocations(lock.shards).get(counterId)!.path + '/src/counter.cpp';
-    const gitRuntime = shardLocations(lock.shards).get(counterId)!.path + '/shared/src/State.cpp';
+    const gitRuntime = shardLocations(lock.shards).get(counterId)!.path + '/src/State.cpp';
     const registrySource = 'Vendor/Pricing/' + header;
     const generated = snapshot.files.filter((file) => file.startsWith('Source/UapkgShardRuntime/'));
     expect(generated.filter((file) => file.endsWith('.Build.cs'))).toHaveLength(2);
-    expect(generated.filter((file) => file.endsWith('.cxx'))).toHaveLength(2);
+    expect(generated.filter((file) => file.endsWith('.cxx'))).toHaveLength(3);
     expect(snapshot.byteExact).toEqual(expect.arrayContaining([...generated, gitRuntime, registrySource]));
     expect(snapshot.files).toEqual(
       expect.arrayContaining([
@@ -578,9 +586,9 @@ describe('verification-gated partial installation', () => {
     const artifact = await makeArtifact(
       name,
       version,
-      { kind: 'shard', name, version },
+      { kind: 'shard', shardType: 'embedded', name, version },
       {
-        'include/shard.h': '#pragma once\nnamespace UAPKG_PRIVATE {}\n',
+        'include/shard.h': '#pragma once\nnamespace UAPKG_EMBEDDED {}\n',
       },
     );
     const installer = new Installer({
@@ -638,7 +646,7 @@ describe('verification-gated partial installation', () => {
   it('rejects a shard archive when the registry package omitted its kind', async () => {
     const name = PackageNameSchema.parse('counter');
     const version = '1.0.0';
-    const artifact = await makeArtifact(name, version, { name, version, kind: 'shard' });
+    const artifact = await makeArtifact(name, version, { name, version, kind: 'shard', shardType: 'embedded' });
     const { result } = await runInstall(
       new Map([[fixtureKey(name, version), { artifact }]]),
       buildLockfile({ [name]: { version, sha256: artifact.sha256 } }),

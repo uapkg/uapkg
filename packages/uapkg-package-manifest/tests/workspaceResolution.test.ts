@@ -44,7 +44,10 @@ async function member(name: string, directory: string, fields: object, kind = 'p
     await mkdir(join(path, 'include'), { recursive: true });
     await writeFile(join(path, 'include', 'shard.h'), '#pragma once\n');
   }
-  await writeFile(join(path, 'uapkg.json'), JSON.stringify(pkg(name, { ...fields, kind })));
+  await writeFile(
+    join(path, 'uapkg.json'),
+    JSON.stringify(pkg(name, { ...fields, kind, ...(kind === 'shard' && { shardType: 'embedded' }) })),
+  );
 }
 
 beforeEach(async () => {

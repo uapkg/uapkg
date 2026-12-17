@@ -57,7 +57,6 @@ export { Resolver } from '#package-manifest/resolver/Resolver.ts';
 export {
   acquireGitSource,
   inspectShardSource,
-  validateShardSource,
   gitSnapshotIntegrity,
   type GitSourceSnapshot,
 } from '#package-manifest/git/GitSource.ts';

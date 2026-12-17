@@ -46,11 +46,12 @@ function fixture() {
   write('Plugins/Inventory/Source/Inventory.cpp', '// Inventory');
   write('Shards/Common/uapkg.json', {
     kind: 'shard',
+    shardType: 'embedded',
     name: 'common',
     version: '3.1.0',
     shards: { counter: 'catalog:legacy' },
   });
-  write('Shards/Common/include/shard.h', 'namespace UAPKG_PRIVATE {}');
+  write('Shards/Common/include/shard.h', 'namespace UAPKG_EMBEDDED {}');
   const cwd = join(root, 'Plugins/Inventory');
   const outFile = join(root, 'package.tgz');
   const unpack = async () => {
@@ -105,16 +106,17 @@ it('preserves shared module declarations when publishing a workspace runtime wit
   const { root, outFile, unpack, write } = fixture();
   const source = {
     kind: 'shard',
+    shardType: 'runtime',
     name: 'suite',
     version: '1.0.0',
-    shared: { publicDependencyModuleNames: ['Json'], privateDependencyModuleNames: ['Projects'] },
+    build: { publicDependencyModuleNames: ['Json'], privateDependencyModuleNames: ['Projects'] },
     shards: { common: 'workspace:^', counter: 'catalog:legacy' },
   };
-  write('Shards/Common/shared/include/shard.h', 'namespace UAPKG_SHARED {}');
-  write('Shards/Common/shared/src/State.cpp', '// mixed runtime');
+  write('Shards/Common/include/shard.h', 'namespace UAPKG_RUNTIME {}');
+  write('Shards/Common/src/State.cpp', '// embedded implementation');
   write('Shards/Suite/uapkg.json', source);
-  write('Shards/Suite/shared/include/shard.h', 'namespace UAPKG_SHARED {}');
-  write('Shards/Suite/shared/src/Suite.cpp', '// shared-only runtime');
+  write('Shards/Suite/include/shard.h', 'namespace UAPKG_RUNTIME {}');
+  write('Shards/Suite/src/Suite.cpp', '// runtime');
   const cwd = join(root, 'Shards/Suite');
   const result = await pack({ cwd, outFile });
   expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
@@ -147,7 +149,13 @@ it.each(['plugin', 'shard'])('identifies invalid and conflicting C++ aliases bef
   const name = kind === 'plugin' ? 'inventory' : 'common';
   const check = async (alias: string) => {
     const shards = { '@org/math': { version: '^1', alias: 'math' }, utils: { version: '^2', alias } };
-    write(location + '/uapkg.json', { ...defaults, kind, name, shards });
+    write(location + '/uapkg.json', {
+      ...defaults,
+      kind,
+      name,
+      shards,
+      ...(kind === 'shard' && { shardType: 'embedded' }),
+    });
     return pack({ cwd, outFile });
   };
   const invalid = await check('class');
@@ -165,8 +173,13 @@ it('keeps nested workspace packages out of the parent archive', async () => {
   const { root, cwd, outFile, write, unpack } = fixture();
   write('uapkg.json', { kind: 'project', name: 'game', version: '1.0.0', workspaces: ['Plugins/**'] });
   write('Plugins/Inventory/uapkg.json', { ...defaults, shards: { common: 'workspace:~' } });
-  write('Plugins/Inventory/Common/uapkg.json', { kind: 'shard', name: 'common', version: '1.2.3' });
-  write('Plugins/Inventory/Common/include/shard.h', 'namespace UAPKG_PRIVATE {}');
+  write('Plugins/Inventory/Common/uapkg.json', {
+    kind: 'shard',
+    shardType: 'embedded',
+    name: 'common',
+    version: '1.2.3',
+  });
+  write('Plugins/Inventory/Common/include/shard.h', 'namespace UAPKG_EMBEDDED {}');
   const result = await pack({ cwd, outFile });
   expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
   expect((await unpack()).shards).toEqual({ common: '~1.2.3' });

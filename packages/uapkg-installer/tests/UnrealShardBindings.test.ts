@@ -16,12 +16,44 @@ const engine = process.env.UAPKG_UNREAL_ENGINE_ROOT;
 async function makeProject(root: string) {
   const { consumers, nodes } = await shardProbe(root, join(root, 'Vendor'));
   // Inventory gets v1 through the legacy facade and v2 through two paths.
-  nodes.v1!.consumer = {
+  nodes.v1!.build = {
     privateDependencyModuleNames: ['Json'],
     conditions: [{ target: 'Editor', privateDependencyModuleNames: ['Projects'] }],
   };
-  nodes.v2!.consumer = { privateDependencyModuleNames: ['Core'], dynamicallyLoadedModuleNames: ['ImageWrapper'] };
-  nodes['via-modern']!.consumer = { dynamicallyLoadedModuleNames: ['ImageWrapper'] };
+  nodes.v2!.build = { privateDependencyModuleNames: ['Core'], dynamicallyLoadedModuleNames: ['ImageWrapper'] };
+  nodes['via-modern']!.build = { dynamicallyLoadedModuleNames: ['ImageWrapper'] };
+  // The runtime embeds two versions and reaches v2 twice. Inventory and the game
+  // must agree on its storage without sharing their own embedded copies.
+  const registry = join(root, 'Vendor/registry');
+  nodes.registry = {
+    name: 'registry',
+    version: '1.0.0',
+    directory: registry,
+    shardType: 'runtime',
+    shards: { counter: 'v2', '@scope/legacy': '@scope/legacy', 'via-modern': 'via-modern' },
+    build: { publicDependencyModuleNames: ['Core'] },
+  };
+  consumers[0]!.shards.registry = 'registry';
+  await put(
+    join(registry, 'include/shard.h'),
+    `#pragma once
+namespace UAPKG_RUNTIME { UAPKG_EXPORT int* Current(); UAPKG_EXPORT int* Previous(); }
+`,
+  );
+  await put(
+    join(registry, 'src/Common.cpp'),
+    `#include "../include/shard.h"
+namespace UAPKG_RUNTIME {
+    int* Current() {
+        return deps::pkg::counter::Version() == 2 && deps::pkg::counter::Counter() == deps::pkg::via_modern::Counter()
+            ? deps::pkg::counter::Counter() : nullptr;
+    }
+    int* Previous() {
+        return deps::org::scope::legacy::Version() == 1 ? deps::org::scope::legacy::Counter() : nullptr;
+    }
+}
+`,
+  );
   const declaration = (owner: string, folder: string) => 'local:' + relative(owner, folder).split(sep).join('/');
   const requirements = (owner: string, edges: Record<string, string>) =>
     Object.fromEntries(
@@ -31,21 +63,22 @@ async function makeProject(root: string) {
           ? id === 'v2'
             ? 'catalog:'
             : '^1'
-          : name === 'via-modern'
+          : name === 'via-modern' || name === 'registry'
             ? 'workspace:^'
             : declaration(owner, nodes[id]!.directory),
       ]),
     );
   const dependencies: Record<string, string> = {};
-  for (const [id, node] of Object.entries(nodes)) {
+  for (const node of Object.values(nodes)) {
     await put(
       join(node.directory, 'uapkg.json'),
       JSON.stringify({
         name: node.name,
         kind: 'shard',
-        version: id === 'v2' ? '2.0.0' : '1.0.0',
+        shardType: node.shardType,
+        version: node.version,
         shards: requirements(node.directory, node.shards),
-        consumer: node.consumer,
+        build: node.build,
       }),
     );
   }
@@ -114,7 +147,7 @@ int* Second${name}() { return uapkg::pkg::counter::Counter(); }
       join(src, 'Public', module + '.h'),
       `#pragma once
 ${module.toUpperCase()}_API int* Probe${name}();
-${name === 'Inventory' ? 'INVENTORYCOUNTER_API int* ProbeLegacy();' : ''}
+${name === 'Inventory' ? 'INVENTORYCOUNTER_API int* ProbeLegacy(); INVENTORYCOUNTER_API int* ProbeRegistry();' : ''}
 `,
     );
     await put(
@@ -128,6 +161,8 @@ ${
     ? `
 #include "uapkg/@scope/legacy.h"
 #include "uapkg/via-modern.h"
+#include "uapkg/registry.h"
+int* ProbeRegistry() { return uapkg::pkg::registry::Current(); }
 int* ProbeLegacy() { return uapkg::org::scope::legacy::Counter(); }
 static bool Nested() {
     return uapkg::org::scope::legacy::Version() == 1 && uapkg::pkg::via_modern::Version() == 2
@@ -169,7 +204,7 @@ public class ShardProbe : ModuleRules {
     public ShardProbe(ReadOnlyTargetRules Target) : base(Target) {
         PrivateDependencyModuleNames.AddRange(new [] { "Core", "CoreUObject", "Engine",
             "InventoryCounter", "CraftingCounter", "SerializationCounter" });
-        Uapkg.AddShard(this, "counter", ConditionalAddModuleDirectory);
+        Uapkg.AddShards(this, ConditionalAddModuleDirectory, "counter", "registry");
         PrivateDefinitions.Add("PROBE_OWNER=Game");
     }
 }
@@ -196,6 +231,7 @@ public:
 #include "CraftingCounter.h"
 #include "SerializationCounter.h"
 #include "uapkg/counter.h"
+#include "uapkg/registry.h"
 #include <cstdlib>
 IMPLEMENT_PRIMARY_GAME_MODULE(FDefaultGameModuleImpl, ShardProbe, "ShardProbe");
 static int CheckCounters() {
@@ -205,6 +241,10 @@ static int CheckCounters() {
     if (!L || L == I || L == C || L == S) return 4;
     int* G = uapkg::pkg::counter::Counter();
     if (uapkg::pkg::counter::Version() != 1 || !G || G == I || G == C || G == S || G == L || ++*G != 1) return 5;
+    int* R = uapkg::pkg::registry::Current();
+    int* P = uapkg::pkg::registry::Previous();
+    if (!R || !P || R == P || R != ProbeRegistry() || R == I || R == C || P == G || P == L || P == S) return 6;
+    if (++*R != 1 || ++*ProbeRegistry() != 2 || ++*P != 1) return 7;
     if (++*I != 1 || ++*C != 1 || ++*S != 1 || ++*L != 1) return 2;
     return ++*ProbeInventory() == 2 && ++*ProbeCrafting() == 2 && ++*ProbeSerialization() == 2 && ++*ProbeLegacy() == 2 ? 0 : 3;
 }
@@ -224,10 +264,10 @@ static FGameCheck GameCheck;
       kind: 'project',
       version: '1.0.0',
       dependencies,
-      workspaces: ['Plugins/*', 'Vendor/via-modern'],
+      workspaces: ['Plugins/*', 'Vendor/via-modern', 'Vendor/registry'],
       catalog: { counter: '^2' },
       catalogs: { legacy: { counter: '^1' } },
-      shards: { counter: 'catalog:legacy' },
+      shards: { counter: 'catalog:legacy', registry: 'workspace:*' },
       overrides: { 'counter@1.0.0': 'link:./Vendor/counter-v1', 'counter@^2': 'link:./Vendor/counter-v2' },
     }),
   );
@@ -255,6 +295,7 @@ static FGameCheck GameCheck;
   expect(Object.keys(resolved.value.lockfile.workspaces!.members).sort()).toEqual([
     'crafting',
     'inventory',
+    'registry',
     'via-modern',
   ]);
   const installer = new Installer({
@@ -270,7 +311,7 @@ static FGameCheck GameCheck;
   expect(result.diagnostics.map((d) => d.code)).not.toContain('SHARD_INDEX_UNAVAILABLE');
   // Exercise the portable renderer separately. The fixture's temporary version
   // overrides are intentionally unsuitable for a full vendor install.
-  consumers.push({ directory: root, shards: { counter: 'v1' } });
+  consumers.push({ directory: root, shards: { counter: 'v1', registry: 'registry' } });
   const vendor = () => writeShardBindings(root, consumers, nodes, true, undefined, 'vendor');
   return { project, vendor };
 }
@@ -295,10 +336,10 @@ async function riderModules(root: string) {
 async function inspectRiderExport(root: string) {
   const modules = await riderModules(root);
   const owners = {
-    ShardProbe: ['counter-v1'],
+    ShardProbe: ['counter-v1', 'registry'],
     SerializationCounter: ['counter-v1'],
     CraftingCounter: ['counter-v2'],
-    InventoryCounter: ['counter-v2', '@scope/legacy', 'via-modern'],
+    InventoryCounter: ['counter-v2', '@scope/legacy', 'via-modern', 'registry'],
   };
   const isView = (name: string) => name.startsWith('UapkgIndex_');
   const views = new Set<string>();
@@ -340,7 +381,7 @@ async function inspectRiderExport(root: string) {
     for (const unit of await readdir(view.Directory)) {
       if (!unit.endsWith('.cpp')) continue;
       const text = await readFile(join(view.Directory, unit), 'utf8');
-      expect(text).toContain('#define UAPKG_PRIVATE uapkg_shard_' + name + '_');
+      expect(text).toContain('#define UAPKG_EMBEDDED uapkg_shard_' + name + '_');
       const source = text.match(/#include "([^"]+\/s\/src\/[^"]+\.cpp)"/)?.[1];
       if (!source) throw new Error('Missing linked shard source in ' + unit);
       sources.push(
@@ -350,7 +391,8 @@ async function inspectRiderExport(root: string) {
       );
     }
     // Inventory uses v2 directly and through via-modern, and v1 only through @scope/legacy.
-    const versions = name === 'InventoryCounter' ? ['counter-v1', 'counter-v2'] : direct;
+    const versions =
+      name === 'InventoryCounter' ? ['counter-v1', 'counter-v2'] : direct.filter((v) => v !== 'registry');
     expect(sources.sort()).toEqual(versions.flatMap((v) => [v + '/src/Common.cpp', v + '/src/nested/Common.cpp']));
   }
   expect(views.size).toBe(Object.keys(owners).length);

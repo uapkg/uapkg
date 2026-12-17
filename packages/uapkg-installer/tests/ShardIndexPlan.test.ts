@@ -82,8 +82,8 @@ it('isolates the same source across modules and versions and shares a diamond wi
   for (const file of sources) {
     expect(file).toMatch(/^u_[a-f0-9]{12}\.cpp$/);
     expect(wrapper[file]).toMatch(/^#ifdef UAPKG_SHARD_NS_[a-f0-9]+\n/);
-    expect(wrapper[file]).toContain('#define UAPKG_PRIVATE uapkg_shard_Inventory_');
-    expect(wrapper[file]).toContain('#pragma pop_macro("UAPKG_PRIVATE")\n#endif');
+    expect(wrapper[file]).toContain('#define UAPKG_EMBEDDED uapkg_shard_Inventory_');
+    expect(wrapper[file]).toContain('#pragma pop_macro("UAPKG_EMBEDDED")\n#endif');
   }
   for (const key of [v1, v2]) {
     const version = key === v1 ? '1.0.0' : '2.0.0';
@@ -146,12 +146,19 @@ it('keeps repeated diamonds flat and exposes header-only shards without compilin
       nodes[branch] = {
         name: branch,
         version: '1.0.0',
+        shardType: 'embedded',
         directory: nodes.v1.directory,
         shards: { [nodes[child].name]: child },
       };
       sources.set(branch, []);
     }
-    nodes[name] = { name, version: '1.0.0', directory: nodes.v1.directory, shards: { [left]: left, [right]: right } };
+    nodes[name] = {
+      name,
+      version: '1.0.0',
+      shardType: 'embedded',
+      directory: nodes.v1.directory,
+      shards: { [left]: left, [right]: right },
+    };
     sources.set(name, []);
     child = name;
   }

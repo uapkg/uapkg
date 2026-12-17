@@ -8,7 +8,7 @@ import { runtimeKey, runtimeName, token } from '#installer/shards/ShardCpp.ts';
 import { shardLocations, type ShardLocation } from '#installer/shards/ShardLocation.ts';
 
 export interface ShardRuntimeInfo {
-  mode: 'private' | 'shared' | 'mixed';
+  mode: 'embedded' | 'runtime';
   version: string;
   runtime?: string;
 }
@@ -66,11 +66,16 @@ export async function readShardRuntimeMap(
       if (!version.success || !('dependencies' in node) || !Array.isArray(node.dependencies)) continue;
       const identity = await bindingIdentity(workspace, manifest, location, version.data, node.directory);
       if (!identity) continue;
-      const shared = 'modules' in node;
-      const runtime = shared ? runtimeName(runtimeKey(key, identity)) : undefined;
-      if (shared && (!Array.isArray(node.modules) || node.modules[0] !== runtime)) continue;
+      if (!('shardType' in node) || (node.shardType !== 'runtime' && node.shardType !== 'embedded')) continue;
+      const runtime = node.shardType === 'runtime' ? runtimeName(runtimeKey(key, identity)) : undefined;
+      if (
+        runtime
+          ? !('modules' in node) || !Array.isArray(node.modules) || node.modules[0] !== runtime
+          : 'modules' in node
+      )
+        continue;
       const info: ShardRuntimeInfo = {
-        mode: !shared ? 'private' : 'sharedOnly' in node && node.sharedOnly === true ? 'shared' : 'mixed',
+        mode: node.shardType,
         version: version.data,
         ...(runtime && manifest.kind === 'project' && { runtime }),
       };
@@ -84,7 +89,7 @@ export async function readShardRuntimeMap(
       }
     }
   } catch {
-    // A clean checkout may have just the lockfile. Never infer private
+    // A clean checkout may have just the lockfile. Never infer embedded
     // isolation from missing, stale or unreadable build metadata.
     result.clear();
   }

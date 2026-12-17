@@ -28,7 +28,12 @@ import { PackageDownloader } from '#installer/core/PackageDownloader.ts';
 import { writeShardBindings, type ShardConsumer, type ShardBindingNode } from '#installer/shards/ShardBindings.ts';
 import { shardInputs } from '#installer/shards/ShardInputs.ts';
 import { hasGeneratedRuntime } from '#installer/shards/ShardRuntime.ts';
-import { readManagedShard, runtimeOf, pluginShardConsumer, type Runtime } from '#installer/shards/ManagedShard.ts';
+import {
+  readManagedShard,
+  shardSettings,
+  pluginShardConsumer,
+  type ShardSettings,
+} from '#installer/shards/ManagedShard.ts';
 
 type Network = { retries: number; timeoutMs: number };
 function value<T>(result: Result<T>) {
@@ -118,7 +123,7 @@ interface LinkedShard {
   local: string;
   version: string;
   shards: Record<string, string>;
-  runtime: Runtime;
+  settings: ShardSettings;
 }
 
 function reachableShards(lock: Lockfile, linked?: ReadonlyMap<string, LinkedShard>) {
@@ -215,7 +220,7 @@ export async function inspectShardDestinations(
             local: checkout.local,
             version: checkout.manifest.version,
             shards,
-            runtime: runtimeOf(checkout),
+            settings: shardSettings(checkout),
           });
         }
       }
@@ -314,7 +319,7 @@ async function materialize(
         `Recovered the installation receipt for ${entry.name}@${entry.version} at "${location.path}".`,
         { packageName: entry.name, path: location.path },
       );
-      return { directory, runtime: runtimeOf(source) };
+      return { directory, settings: shardSettings(source) };
     } catch (error) {
       throw recoveryError(directory, error);
     }
@@ -334,16 +339,16 @@ async function materialize(
       warnings.push(message);
     }
     if (reusable) {
-      return { directory, runtime: runtimeOf(await verifyCachedShard(core, entry, directory)) };
+      return { directory, settings: shardSettings(await verifyCachedShard(core, entry, directory)) };
     }
   }
-  let runtime: Runtime | undefined;
+  let settings: ShardSettings | undefined;
   const publish = async (stage: string, selected: LockShard) => {
     const source = await publishShard(workspace, { ...location, entry: selected }, saved?.digest, {
       directory: stage,
       trackedDigest: await gitSnapshotIntegrity(stage),
     });
-    runtime = runtimeOf(source!);
+    settings = shardSettings(source!);
   };
   await withShardUpstream(
     core,
@@ -381,8 +386,8 @@ async function materialize(
     },
     network,
   );
-  if (!runtime) throw new Error('Missing installed shard metadata for ' + entry.name);
-  return { directory, runtime };
+  if (!settings) throw new Error('Missing installed shard metadata for ' + entry.name);
+  return { directory, settings };
 }
 
 /** Verified graph edges control the order in which children may be fetched. */
@@ -419,10 +424,10 @@ export async function installShards(
   // A standalone plugin or shard can install dependencies for development.
   // Only the host project owns shared modules across all of its consumers.
   const standalone = options.manifest && options.manifest.kind !== 'project';
-  if (standalone && Object.values(nodes).some((node) => node.sharedSources))
+  if (standalone && Object.values(nodes).some((node) => node.shardType === 'runtime'))
     indexing.diagnostics?.addInfo(
       'SHARD_RUNTIME_HOST',
-      'Shared runtimes installed. Run "uapkg install" from the host project to generate Unreal modules.',
+      'Runtime shards installed. Run "uapkg install" from the host project to generate Unreal modules.',
       { workspace },
     );
   await writeShardBindings(
@@ -466,7 +471,7 @@ export async function collectShardBindings(
   options: InstallerOptions,
   installed: readonly { packageName: string; installedPath: string }[],
   bindings: Awaited<ReturnType<typeof inspectShardDestinations>>,
-  load: (location: ShardLocation) => Promise<{ directory: string; runtime: Runtime }>,
+  load: (location: ShardLocation) => Promise<{ directory: string; settings: ShardSettings }>,
 ) {
   const workspace = options.manifestRoot;
   const nodes: Record<string, ShardBindingNode> = Object.create(null);
@@ -492,7 +497,7 @@ export async function collectShardBindings(
       const checked = await readLocalPackage(workspace, entry.local, entry.name, 'shard', options.workspaces);
       if (checked.integrity !== entry.integrity || checked.local !== entry.local)
         throw new Error('Local shard metadata differs from the lockfile: ' + entry.name);
-      source = { directory: resolve(workspace, checked.local), runtime: runtimeOf(checked) };
+      source = { directory: resolve(workspace, checked.local), settings: shardSettings(checked) };
     } else {
       // A development link changes bindings only. Keep the installed upstream and suspend patch application.
       source = bindings.linked.get(id) ?? (await load(location));
@@ -503,7 +508,7 @@ export async function collectShardBindings(
       canonical: bindings.aliases.get(id),
       directory: source.directory,
       shards: bindings.remap(bindings.edges(id)),
-      ...source.runtime,
+      ...source.settings,
     };
   }
   return { nodes, consumers: consumers.map((consumer) => ({ ...consumer, shards: bindings.remap(consumer.shards) })) };

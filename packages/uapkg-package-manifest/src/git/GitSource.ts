@@ -171,35 +171,27 @@ export async function gitSnapshotIntegrity(root: string): Promise<string> {
 interface ShardSourceOptions {
   /** Only developer checkouts may contain Git metadata or generated files. */
   readonly local?: boolean;
-  readonly shared?: ShardManifest['shared'];
-  readonly consumer?: ShardManifest['consumer'];
+  readonly shardType: ShardManifest['shardType'];
 }
 
-/** Determine the runtime shape from the same validated tree as its translation units. */
-export async function inspectShardSource(directory: string, options: ShardSourceOptions = {}) {
+export async function inspectShardSource(directory: string, options: ShardSourceOptions) {
   const skip = options.local
     ? new Set([...shardPackageExclusions(directory), '.uapkg/state', 'node_modules'])
     : undefined;
   const paths = await files(directory, options.local, skip);
-  const sharedSources = await checkShardFiles(directory, paths, options);
-  return { sharedSources, sharedOnly: !paths.includes('include/shard.h') };
-}
-
-/** Check a shard's file layout without ever following links into another tree. */
-export async function validateShardSource(directory: string, options: ShardSourceOptions = {}) {
-  return (await inspectShardSource(directory, options)).sharedSources;
+  return checkShardFiles(directory, paths, options);
 }
 
 async function checkShardFiles(
   directory: string,
   paths: readonly string[],
-  settings?: Pick<ShardManifest, 'shared' | 'consumer'>,
+  settings: Pick<ShardManifest, 'shardType'>,
 ) {
-  const sharedSources = validateShardFiles(paths, settings);
+  const sources = validateShardFiles(paths, settings);
   for (const file of paths) {
     if (isShardSourceFile(file)) validateShardCpp(file, await readFile(join(directory, file), 'utf8'));
   }
-  return sharedSources;
+  return sources;
 }
 
 async function inspect(
@@ -234,8 +226,8 @@ async function inspect(
     throw new Error('Git package snapshot failed integrity verification.');
   if (kind === 'shard') {
     const manifest = PublishedShardManifestSchema.safeParse(raw);
-    await checkShardFiles(snapshotDir, paths, manifest.data);
     if (!manifest.success) throw new Error(`Git shard requires a valid shard uapkg.json: ${manifest.error.message}`);
+    await checkShardFiles(snapshotDir, paths, manifest.data);
     return { commit, snapshotDir, integrity, manifest: manifest.data };
   }
   const manifest = PublishedPluginManifestSchema.optional().safeParse(raw);

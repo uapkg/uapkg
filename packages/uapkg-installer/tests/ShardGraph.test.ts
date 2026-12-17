@@ -7,7 +7,12 @@ it('separates organizations from packages, including packages named pkg and org,
   const bind = (names: string[], cppAliases?: Record<string, string>) =>
     shardGraph(
       [{ directory: 'Inventory', shards: Object.fromEntries(names.map((name) => [name, name])), cppAliases }],
-      Object.fromEntries(names.map((name) => [name, { name, version: '1.0.0', directory: name, shards: {} }])),
+      Object.fromEntries(
+        names.map((name) => [
+          name,
+          { name, shardType: 'embedded' as const, version: '1.0.0', directory: name, shards: {} },
+        ]),
+      ),
     );
   const names = ['acme', '@acme/common', '@acme/other', 'acme-common', 'pkg', 'org', '@pkg/pkg', '@org/org'];
   expect(bind(names).keys.size).toBe(names.length);
@@ -34,7 +39,7 @@ it('refuses to publish two independent nodes with the same runtime name', () => 
     local: 'Library/Common',
     version: '1.0.0',
     shards: {},
-    sharedSources: ['shared/src/State.cpp'],
+    shardType: 'runtime' as const,
   };
   const roots = ['one', 'two'].map((id) => ({ directory: id, shards: { common: id } }));
   expect(() => shardGraph(roots, { one: checkout, two: checkout })).toThrow(/conflicting shard runtime identity/i);
@@ -49,7 +54,7 @@ it('stores each edge once even when every node in a deep chain is also a direct 
     const shards: Record<string, string> = {};
     if (i) shards['node' + (i - 1)] = String(i - 1);
     if (i > 1) shards.node0 = '0';
-    nodes[i] = { name, version: '1.0.0', shards, directory: name };
+    nodes[i] = { name, shardType: 'embedded' as const, version: '1.0.0', shards, directory: name };
     roots[name] = String(i);
   }
   const graph = shardGraph([{ directory: '.', shards: roots }], nodes);
@@ -64,18 +69,18 @@ it('stores each edge once even when every node in a deep chain is also a direct 
   expect(() => shardGraph([{ directory: '.', shards: { node4999: '4999' } }], nodes)).toThrow(/Circular/);
 });
 
-it('keeps private shard dependencies in the calling module and stops at shared-only boundaries', () => {
-  const runtime = { version: '1.0.0', sharedSources: ['shared/src/State.cpp'], sharedOnly: true };
+it('preserves direct edges across runtime and embedded boundaries', () => {
+  const runtime = { version: '1.0.0', shardType: 'runtime' as const, sources: ['src/State.cpp'] };
   const nodes: Record<string, ShardBindingNode> = {
-    top: { name: 'top', version: '1.0.0', directory: 'top', shards: { bridge: 'b' } },
+    top: { name: 'top', shardType: 'embedded', version: '1.0.0', directory: 'top', shards: { bridge: 'b' } },
     b: {
       name: 'bridge',
       version: '1.0.0',
       directory: 'bridge',
-      sharedSources: runtime.sharedSources,
+      shardType: 'runtime',
       shards: { private: 'p', api: 'a' },
     },
-    p: { name: 'private', version: '1.0.0', directory: 'private', shards: {} },
+    p: { name: 'private', shardType: 'embedded', version: '1.0.0', directory: 'private', shards: {} },
     a: { name: 'api', directory: 'api', ...runtime, shards: { common: 'c' } },
     c: { name: 'common', directory: 'common', ...runtime, shards: {} },
     unused: { name: 'unused', directory: 'unused', ...runtime, shards: {} },
@@ -84,6 +89,6 @@ it('keeps private shard dependencies in the calling module and stops at shared-o
   expect(keys.size).toBe(5);
   expect(keys.has('unused')).toBe(false);
   expect(bindings[token('b')].dependencies).toEqual([token('a'), token('p')]);
-  expect(bindings[token('a')].dependencies).toEqual([]);
+  expect(bindings[token('a')].dependencies).toEqual([token('c')]);
   expect(bindings[token('c')].modules).toEqual(['UapkgRt_' + token('c'), 'Core']);
 });

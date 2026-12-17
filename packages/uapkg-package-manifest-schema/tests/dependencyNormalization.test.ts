@@ -17,11 +17,27 @@ describe('package names in manifests', () => {
   it.each(['plugin', 'shard'])('requires single interior hyphens on %s names and shard keys', (kind) => {
     for (const name of ['-pkg', 'pkg-', 'my--pkg', '@my--org/tool', '@my-org/tool-', '@team/my--tool']) {
       for (const schema of [ManifestSchema, PublishedManifestSchema]) {
-        expect(schema.safeParse({ ...metadata, kind, name }).success).toBe(false);
-        expect(schema.safeParse({ ...metadata, kind, shards: { [name]: '*' } }).success).toBe(false);
+        expect(
+          schema.safeParse({ ...metadata, kind, ...(kind === 'shard' && { shardType: 'embedded' }), name }).success,
+        ).toBe(false);
+        expect(
+          schema.safeParse({
+            ...metadata,
+            kind,
+            ...(kind === 'shard' && { shardType: 'embedded' }),
+            shards: { [name]: '*' },
+          }).success,
+        ).toBe(false);
       }
     }
-    expect(ManifestSchema.safeParse({ ...metadata, kind, shards: { '@my-org/my-tool': '^1' } }).success).toBe(true);
+    expect(
+      ManifestSchema.safeParse({
+        ...metadata,
+        kind,
+        ...(kind === 'shard' && { shardType: 'embedded' }),
+        shards: { '@my-org/my-tool': '^1' },
+      }).success,
+    ).toBe(true);
   });
   it.each(['project', 'plugin'])('checks all plugin dependency keys on a %s', (kind) => {
     for (const field of ['dependencies', 'devDependencies', 'peerDependencies']) {
@@ -132,7 +148,7 @@ describe('local sources and shards', () => {
     }
   });
   it('requires a single safe C++ namespace and enforces the original source boundaries', () => {
-    const manifest = (entry: unknown) => ({ ...base, kind: 'shard', shards: { common: entry } });
+    const manifest = (entry: unknown) => ({ ...base, kind: 'shard', shardType: 'embedded', shards: { common: entry } });
     for (const alias of [
       '',
       '1st',
@@ -147,7 +163,7 @@ describe('local sources and shards', () => {
       'co_return',
       'a-b',
       'foo\n',
-      'UAPKG_SHARED',
+      'UAPKG_RUNTIME',
       'UAPKG_future',
       true,
     ]) {
@@ -203,6 +219,7 @@ describe('local sources and shards', () => {
       const manifest = {
         ...base,
         kind,
+        ...(kind === 'shard' && { shardType: 'embedded' }),
         shards: { mesh: '^2', common: { git: 'https://example.com/common.git' }, other: 'local:../Other' },
       };
       expect(ManifestSchema.parse(manifest).shards).toEqual({
@@ -224,9 +241,13 @@ describe('local sources and shards', () => {
       'lifecycle',
       'permissions',
     ]) {
-      expect(ManifestSchema.safeParse({ ...base, kind: 'shard', [field]: {} }).success).toBe(false);
+      expect(ManifestSchema.safeParse({ ...base, kind: 'shard', shardType: 'embedded', [field]: {} }).success).toBe(
+        false,
+      );
     }
-    expect(PublishedManifestSchema.parse({ ...base, kind: 'shard', shards: { helper: '^1' } }).shards).toEqual({
+    expect(
+      PublishedManifestSchema.parse({ ...base, kind: 'shard', shardType: 'embedded', shards: { helper: '^1' } }).shards,
+    ).toEqual({
       helper: { version: '^1' },
     });
   });

@@ -391,7 +391,7 @@ export class UAPKGApplication {
       case 'init':
         return new InitCommand(
           root,
-          { explicitKind: commandLine.type, explicitName: commandLine.name },
+          { explicitKind: commandLine.type, shardType: commandLine.shardType, explicitName: commandLine.name },
           new ProjectContextDetector(),
           new InkPromptService(),
         ).execute();

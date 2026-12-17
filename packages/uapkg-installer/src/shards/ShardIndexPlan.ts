@@ -92,7 +92,7 @@ public class ${view} : ModuleRules
       join(folder, 's/include/shard.h'),
       namespace,
       (child) => keys[child],
-      join(bindingRoot, id, 'shared.h'),
+      join(bindingRoot, id, 'runtime.h'),
       cppAliases,
     );
     result.aliases[key] = { target, files: headers };
@@ -135,8 +135,8 @@ export async function planShardIndex(
     // Native binding validation has already rejected missing nodes and cycles.
     const ids = new Set(Object.values(consumer.shards));
     for (const id of ids) {
-      // A shared-only node's dependencies are compiled by its runtime, never by the consumer.
-      if (!nodes[id].sharedOnly) for (const child of Object.values(nodes[id].shards)) ids.add(child);
+      // A runtime shard's dependencies are compiled by its runtime, never by the consumer.
+      if (nodes[id].shardType === 'embedded') for (const child of Object.values(nodes[id].shards)) ids.add(child);
     }
     const graph: IndexNode[] = [];
     for (const id of [...ids].sort()) {

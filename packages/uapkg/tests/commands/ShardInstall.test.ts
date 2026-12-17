@@ -13,9 +13,12 @@ async function pkg(folder: string, name: string, shards: Record<string, string> 
   await mkdir(join(path, 'include'), { recursive: true });
   await writeFile(
     join(path, 'include', 'shard.h'),
-    '#pragma once\nnamespace UAPKG_PRIVATE { inline int Version(){return ' + version[0] + ';} }\n',
+    '#pragma once\nnamespace UAPKG_EMBEDDED { inline int Version(){return ' + version[0] + ';} }\n',
   );
-  await writeFile(join(path, 'uapkg.json'), JSON.stringify({ name, kind: 'shard', version, shards }));
+  await writeFile(
+    join(path, 'uapkg.json'),
+    JSON.stringify({ name, kind: 'shard', shardType: 'embedded', version, shards }),
+  );
 }
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'uapkg-shards-'));
@@ -54,7 +57,7 @@ it('infers local shard names, locks nested versions per edge, and keeps dry runs
   const why = JSON.parse(await fixtureCli(game, ['why', 'common', '--json']));
   expect(why.data.paths).toHaveLength(3);
   expect(JSON.parse(await fixtureCli(game, ['list', '--json'])).data.shards).toEqual(lock.shards);
-  await writeFile(join(root, 'v2', 'include', 'shard.h'), '// edits\nnamespace UAPKG_PRIVATE {}');
+  await writeFile(join(root, 'v2', 'include', 'shard.h'), '// edits\nnamespace UAPKG_EMBEDDED {}');
   await fixtureCli(game, ['install', '--frozen']);
   await pkg('v1', 'common', {}, '1.1.0');
   await fixtureCli(game, ['install', '--frozen'], 1);
@@ -112,13 +115,31 @@ it('rejects cycles before writing generated files or dependency declarations', a
 it('initializes shards and disallows plugin dependencies on a shard', async () => {
   const author = join(root, 'author');
   await mkdir(author);
-  await fixtureCli(author, ['init', '--kind', 'shard', '--name', 'my-shard']);
+  await fixtureCli(author, ['init', '--kind', 'shard', '--shard-type', 'embedded', '--name', 'my-shard']);
   expect(JSON.parse(await readFile(join(author, 'uapkg.json'), 'utf8'))).toMatchObject({
     kind: 'shard',
+    shardType: 'embedded',
     name: 'my-shard',
   });
   const plugin = join(root, 'mesh');
   await mkdir(plugin);
   await writeFile(join(plugin, 'uapkg.json'), JSON.stringify({ name: 'mesh', version: '1.0.0', kind: 'plugin' }));
   expect(await fixtureCli(author, ['add', '../mesh', '--json'], 1)).toContain('matching dependency section');
+});
+
+it('requires an explicit type only for shards and writes it on initialization', async () => {
+  const author = join(root, 'author');
+  await mkdir(author);
+  const file = join(author, 'uapkg.json');
+  const missing = await fixtureCli(author, ['init', '--kind', 'shard', '--name', 'api'], 1);
+  expect(missing).toContain('--shard-type embedded');
+  expect(missing).toContain('--shard-type runtime');
+  for (const kind of ['project', 'plugin']) {
+    expect(await fixtureCli(author, ['init', '--kind', kind, '--shard-type', 'runtime', '--name', 'api'], 1)).toContain(
+      'only valid with --kind shard',
+    );
+  }
+  await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  await fixtureCli(author, ['init', '--kind', 'shard', '--shard-type', 'runtime', '--name', 'api']);
+  expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ kind: 'shard', shardType: 'runtime', name: 'api' });
 });
