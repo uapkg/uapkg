@@ -1,9 +1,27 @@
 import { checkShardNamespaces } from '@uapkg/package-manifest';
 import type { ShardBindingNode, ShardConsumer } from '#installer/shards/ShardBindings.ts';
-import { runtimeKey, token } from '#installer/shards/ShardCpp.ts';
+import { runtimeKey, shardNames, token } from '#installer/shards/ShardCpp.ts';
 import { runtimeImports } from '#installer/shards/ShardRuntime.ts';
 
 type Nodes = Readonly<Record<string, ShardBindingNode>>;
+
+export function validateRuntimeDependencies(
+  owner: Pick<ShardBindingNode, 'name' | 'shardType' | 'build'>,
+  edges: Readonly<Record<string, string>>,
+  nodes: Nodes,
+) {
+  if (owner.shardType !== 'runtime') return;
+  for (const name of shardNames(owner, 'publicShards')) {
+    if (nodes[edges[name]]?.shardType === 'embedded')
+      throw new Error(
+        'Cannot expose embedded shard "' +
+          name +
+          '" across a runtime boundary in ' +
+          owner.name +
+          '. Move it to privateShards or use a runtime dependency.',
+      );
+  }
+}
 
 /** Keep only direct edges. Caching every node's descendants makes a long chain quadratic. */
 export function shardGraph(consumers: readonly ShardConsumer[], nodes: Nodes) {
@@ -36,6 +54,7 @@ export function shardGraph(consumers: readonly ShardConsumer[], nodes: Nodes) {
       build?: ShardBindingNode['build'];
     }
   > = {};
+  const order: string[] = [];
   const visiting = new Set<string>();
   const pending = [...keys.keys()].map((id) => ({ id, finish: false }));
   while (pending.length) {
@@ -43,6 +62,7 @@ export function shardGraph(consumers: readonly ShardConsumer[], nodes: Nodes) {
     const node = nodes[id];
     const key = keys.get(id)!;
     if (finish) {
+      order.push(id);
       visiting.delete(id);
       continue;
     }
@@ -51,6 +71,7 @@ export function shardGraph(consumers: readonly ShardConsumer[], nodes: Nodes) {
     visiting.add(id);
     pending.push({ id, finish: true });
     const children = edges(node);
+    validateRuntimeDependencies(node, node.shards, nodes);
     for (const [, child] of children) pending.push({ id: child, finish: false });
     const runtime = node.shardType === 'runtime' && runtimeKey(key, node);
     if (runtime) {
@@ -64,7 +85,9 @@ export function shardGraph(consumers: readonly ShardConsumer[], nodes: Nodes) {
     const dynamic = node.build?.dynamicallyLoadedModuleNames;
     if (dynamic?.length) {
       const linked = new Set<string>();
-      for (const [, child] of children) {
+      const always = new Set([...(node.build?.publicShards ?? []), ...(node.build?.privateShards ?? [])]);
+      for (const [name, child] of children) {
+        if (!always.has(name)) continue;
         const dep = nodes[child];
         const modules =
           dep.shardType === 'runtime'
@@ -100,5 +123,5 @@ export function shardGraph(consumers: readonly ShardConsumer[], nodes: Nodes) {
   }
   for (const node of Object.values(bindings)) node.aliases?.sort();
   const roots = direct.map((children) => Object.fromEntries(children.map(([name, id]) => [name, keys.get(id)!])));
-  return { keys, bindings, roots };
+  return { keys, bindings, roots, order, runtimes };
 }

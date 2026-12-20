@@ -60,6 +60,7 @@ interface PluginResolution {
 
 function hasPackageChanges(diff: LockfileDiff): boolean {
   return (
+    !!diff.experimentsChanged ||
     !!diff.workspacesChanged ||
     !!diff.shardsChanged ||
     diff.added.length > 0 ||

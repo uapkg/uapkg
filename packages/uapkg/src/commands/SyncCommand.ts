@@ -9,6 +9,7 @@ export async function syncCommand(root: CompositionRoot, outputFormat: UAPKGOutp
   try {
     const summary = await syncShards(root.cwd, {
       indexing: root.config.get('install.shardIndexing') !== false,
+      diagnostic: (item) => diagnostics.add(item),
       warn: (message) => diagnostics.addWarning('SHARD_INDEX_UNAVAILABLE', message, {}),
     });
     if (outputFormat === 'json') root.json.emitSuccess('sync', summary, diagnostics.all());

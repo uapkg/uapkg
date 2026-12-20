@@ -62,6 +62,7 @@ async function withRegistryProject(
       registry: { id: '00000000-0000-4000-a000-000000000020', name: 'Local', registryType: 'private' },
     });
     if (shardFixture) {
+      const optIn = shardFixture === 'runtime' ? { experimental: { runtimeShardReflection: true } } : {};
       const versions: Record<string, unknown> = {};
       for (const version of ['1.0.0', '2.0.0']) {
         const folder = join(root, 'common-' + version);
@@ -73,6 +74,7 @@ async function withRegistryProject(
             }
           : undefined;
         await json(join(folder, 'uapkg.json'), {
+          ...optIn,
           kind: 'shard',
           shardType: runtime ? 'runtime' : 'embedded',
           name: 'common',
@@ -88,12 +90,20 @@ async function withRegistryProject(
           await mkdir(join(folder, 'src'));
           await writeFile(join(folder, 'include/shard.h'), '#pragma once\nnamespace UAPKG_RUNTIME {}\n');
           await writeFile(join(folder, 'src/Step.cpp'), '#include "../include/shard.h"\n');
+          if (version === '1.0.0') {
+            await mkdir(join(folder, 'include/reflection'));
+            await writeFile(
+              join(folder, 'include/reflection/Item.h'),
+              '#pragma once\n#include "Item.generated.h"\nUSTRUCT() struct UAPKG_EXPORT FItem { GENERATED_BODY() };\n',
+            );
+          }
         }
         const archive = join(root, version + '.tgz');
         await fixtureCli(folder, ['pack', '--outFile', archive]);
         const bytes = await readFile(archive);
         archives.set('/' + version, bytes);
         versions[version] = {
+          ...optIn,
           meta: { publishedAt: 1700000000 },
           releaseFiles: {
             package: {
@@ -109,9 +119,9 @@ async function withRegistryProject(
         packageSource: { type: 'git', url: 'https://example.test/common' },
         versions,
       });
-      await json(join(game, 'uapkg.json'), { name: 'game', kind: 'project', version: '1.0.0' });
+      await json(join(game, 'uapkg.json'), { ...optIn, name: 'game', kind: 'project', version: '1.0.0' });
       const shards = { common: '^1' };
-      await json(join(checkout, 'uapkg.json'), { kind: 'plugin', name: 'mesh', version: '1.0.0', shards });
+      await json(join(checkout, 'uapkg.json'), { ...optIn, kind: 'plugin', name: 'mesh', version: '1.0.0', shards });
       await json(join(checkout, 'Mesh.uplugin'), { FileVersion: 3 });
       const archive = join(root, 'mesh.tgz');
       await fixtureCli(checkout, ['pack', '--outFile', archive]);
@@ -122,6 +132,7 @@ async function withRegistryProject(
         packageSource: { type: 'git', url: 'https://example.test/mesh' },
         versions: {
           '1.0.0': {
+            ...optIn,
             shards,
             meta: { publishedAt: 1700000000 },
             releaseFiles: {
@@ -263,6 +274,13 @@ it('installs two runtime releases, rebinds a selected link and deduplicates an o
     await fixtureCli(game, ['add', 'mesh']);
     const first = (await graph()).consumers[0].shards.common;
     const facade = (key: string) => read(`.uapkg/state/shards/${key}/binding.h`);
+    expect((await graph()).nodes[first].modules).toContain('CoreUObject');
+    const generated = await readdir(join(game, 'Source/UapkgShardRuntime/UapkgRt_' + first, 'Public'));
+    expect(generated).toHaveLength(1);
+    expect(await read(`.uapkg/state/shards/${first}/include/uapkg/common/Item.h`)).toContain(generated[0]);
+    expect(await read(`Source/UapkgShardRuntime/UapkgRt_${first}/Public/${generated[0]}`)).toContain(
+      `FUapkg${first}_Item`,
+    );
     expect(await facade(first)).toContain(`= ::uapkg_runtime_${first};`);
     expect(await read(`.uapkg/state/shards/${first}/runtime.h`)).toContain(
       `#define UAPKG_RUNTIME uapkg_runtime_${first}`,

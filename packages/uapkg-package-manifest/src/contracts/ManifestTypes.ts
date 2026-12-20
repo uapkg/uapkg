@@ -18,6 +18,7 @@ export interface DependencyChangeResult {
 
 /** A resolved node in the dependency graph. */
 export interface PackageNode {
+  readonly experimental?: Manifest['experimental'];
   readonly name: string;
   readonly version: string;
   readonly registry: string;
@@ -106,6 +107,7 @@ export interface ManifestInstallOptions extends ResolverOptions {
 
 /** The result of dependency resolution. */
 export interface ResolvedGraph {
+  readonly experimental?: Manifest['experimental'];
   /** Project-owned member roots and catalog pins, distinct from enabling a plugin. */
   readonly workspaces?: Lockfile['workspaces'];
   readonly shardGraph?: Pick<Lockfile, 'shards' | 'rootShards'> & {

@@ -15,9 +15,9 @@ import {
   shardPathKey,
 } from '#installer/shards/ShardStore.ts';
 import { claimsFromRegistryVersion, compareClaims, normalizePackageClaims } from '@uapkg/package-claims';
-import type { DiagnosticBag, Result } from '@uapkg/diagnostics';
+import type { Diagnostic, DiagnosticBag, Result } from '@uapkg/diagnostics';
 import { acquireGitSource, gitSnapshotIntegrity, readLocalPackage, shardAliases } from '@uapkg/package-manifest';
-import type { Lockfile, LockShard } from '@uapkg/package-manifest-schema';
+import { effectiveShardBuild, type Lockfile, type LockShard } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import { extract } from 'tar';
 import type { InstallerOptions } from '#installer/contracts/InstallerTypes.ts';
@@ -26,6 +26,7 @@ import { ClaimsVerifier } from '#installer/core/ClaimsVerifier.ts';
 import { IntegrityVerifier } from '#installer/core/IntegrityVerifier.ts';
 import { PackageDownloader } from '#installer/core/PackageDownloader.ts';
 import { writeShardBindings, type ShardConsumer, type ShardBindingNode } from '#installer/shards/ShardBindings.ts';
+import { validateRuntimeDependencies } from '#installer/shards/ShardGraph.ts';
 import { shardInputs } from '#installer/shards/ShardInputs.ts';
 import { hasGeneratedRuntime } from '#installer/shards/ShardRuntime.ts';
 import {
@@ -418,8 +419,16 @@ export async function installShards(
   for (const location of bindings.locations.values()) {
     if (!location.entry.local) retained.add(shardPathKey(location));
   }
-  const { nodes, consumers } = await collectShardBindings(lock, options, installed, bindings, (location) =>
-    materialize(core, location, options, network, warnings, failures, bindings.recoveries.get(location.id)),
+  const { nodes, consumers } = await collectShardBindings(
+    lock,
+    options,
+    installed,
+    bindings,
+    (location) =>
+      materialize(core, location, options, network, warnings, failures, bindings.recoveries.get(location.id)),
+    (items, alreadyReported) => {
+      if (!alreadyReported) indexing.diagnostics?.mergeArray(items);
+    },
   );
   // A standalone plugin or shard can install dependencies for development.
   // Only the host project owns shared modules across all of its consumers.
@@ -472,6 +481,7 @@ export async function collectShardBindings(
   installed: readonly { packageName: string; installedPath: string }[],
   bindings: Awaited<ReturnType<typeof inspectShardDestinations>>,
   load: (location: ShardLocation) => Promise<{ directory: string; settings: ShardSettings }>,
+  reportSettings?: (items: Diagnostic[], resolvedFromSource: boolean) => void,
 ) {
   const workspace = options.manifestRoot;
   const nodes: Record<string, ShardBindingNode> = Object.create(null);
@@ -487,7 +497,7 @@ export async function collectShardBindings(
     if (!entry.shards) continue;
     const directory = plugins.get(name);
     if (!directory) throw new Error('Cannot bind shards for an unverified plugin: ' + name);
-    consumers.push(await pluginShardConsumer(resolve(workspace, directory), entry.shards));
+    consumers.push(await pluginShardConsumer(resolve(workspace, directory), entry.shards, entry));
   }
   for (const id of bindings.active) {
     const location = bindings.locations.get(id)!;
@@ -502,14 +512,23 @@ export async function collectShardBindings(
       // A development link changes bindings only. Keep the installed upstream and suspend patch application.
       source = bindings.linked.get(id) ?? (await load(location));
     }
+    const { ignoredSettings, ...settings } = source.settings;
+    if (ignoredSettings.length)
+      reportSettings?.(ignoredSettings, !!(entry.local || entry.git) && !bindings.linked.has(id));
     nodes[id] = {
       name: entry.name,
       version: bindings.linked.get(id)?.version ?? entry.version,
       canonical: bindings.aliases.get(id),
       directory: source.directory,
       shards: bindings.remap(bindings.edges(id)),
-      ...source.settings,
+      ...settings,
     };
   }
+  if (options.manifest?.kind === 'shard')
+    validateRuntimeDependencies(
+      { ...options.manifest, build: effectiveShardBuild(options.manifest) },
+      lock.rootShards ?? {},
+      nodes,
+    );
   return { nodes, consumers: consumers.map((consumer) => ({ ...consumer, shards: bindings.remap(consumer.shards) })) };
 }

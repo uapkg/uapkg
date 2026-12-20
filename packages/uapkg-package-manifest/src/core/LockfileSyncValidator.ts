@@ -68,6 +68,12 @@ export class LockfileSyncValidator {
       return sortLockfileSyncIssues(issues);
     }
     const diff = this.differ.diff(lockfile, patched.value);
+    if (diff.experimentsChanged)
+      issues.push({
+        severity: 'error',
+        code: 'LOCKFILE_EXPERIMENT_MISMATCH',
+        message: 'Experimental settings differ from uapkg.lock. Run uapkg install.',
+      });
     if (diff.workspacesChanged)
       issues.push({
         severity: 'error',

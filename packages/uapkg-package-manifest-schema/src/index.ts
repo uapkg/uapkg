@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// @uapkg/package-manifest-schema — public API
+// @uapkg/package-manifest-schema â€” public API
 // ---------------------------------------------------------------------------
 
 // Lockfile schemas
@@ -72,11 +72,14 @@ export {
   validateShardFiles,
   isShardSourceFile,
 } from '#package-manifest-schema/manifest/ShardManifestSchema.ts';
+export { validateShardCpp, scanShardCpp, type ShardToken } from '#package-manifest-schema/manifest/ShardCpp.ts';
 export {
-  validateShardCpp,
-  reflectionHeader,
+  isReflectionHeader,
+  validateReflectionHeaders,
+  reflectionInclude,
+  reflectionPath,
   type ShardReflection,
-} from '#package-manifest-schema/manifest/ShardReflection.ts';
+} from '#package-manifest-schema/experimental/runtime-reflection/Parser.ts';
 export {
   type PluginManifest,
   PluginManifestSchema,
@@ -101,3 +104,6 @@ export {
   patchSelector,
   splitPatchSelector,
 } from '#package-manifest-schema/manifest/ProjectPatch.ts';
+
+export { effectiveShardBuild, ignoredExperimentSettings } from '#package-manifest-schema/manifest/ShardBuildSchema.ts';
+export * from '#package-manifest-schema/experimental/Authorization.ts';

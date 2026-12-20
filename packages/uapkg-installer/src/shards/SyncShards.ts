@@ -1,8 +1,9 @@
+import type { Diagnostic } from '@uapkg/diagnostics';
 import { lstat, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { projectStateDirectory, stateDirectoryExists } from '@uapkg/common';
 import { assertProjectPatchLocation, prepareWorkspace, readProjectPatch } from '@uapkg/package-manifest';
-import { LockfileSchema, ManifestSchema } from '@uapkg/package-manifest-schema';
+import { validateLockedExperiments, LockfileSchema, ManifestSchema } from '@uapkg/package-manifest-schema';
 import { DiskStateInspector } from '#installer/core/DiskStateInspector.ts';
 import { protectLocalSources } from '#installer/core/LocalSources.ts';
 import { VerifiedReleaseStore } from '#installer/core/VerifiedReleaseStore.ts';
@@ -21,7 +22,7 @@ async function regular(path: string) {
 /** Refresh only generated outputs. No registry, resolver, installer or lifecycle context is needed. */
 export async function syncShards(
   workspace: string,
-  options: { indexing?: boolean; warn?: (message: string) => void } = {},
+  options: { diagnostic?: (item: Diagnostic) => void; indexing?: boolean; warn?: (message: string) => void } = {},
 ) {
   const root = resolve(workspace);
   const original = ManifestSchema.parse(JSON.parse(await regular(join(root, 'uapkg.json'))));
@@ -34,6 +35,7 @@ export async function syncShards(
     const lock = LockfileSchema.parse(JSON.parse(await regular(join(root, 'uapkg.lock'))));
     const workspaces = await prepareWorkspace(root, original, lock);
     const manifest = workspaces.manifest;
+    for (const diagnostic of validateLockedExperiments(manifest, lock)) options.diagnostic?.(diagnostic);
     const install = { manifestRoot: root, manifest, workspaces };
     const inputs = shardInputs(lock, install);
     const state = await projectStateDirectory(root, 'read');
@@ -83,18 +85,26 @@ export async function syncShards(
       installed.push({ packageName: name, installedPath: active?.installedPath ?? state.path });
     }
     const plan = await inspectShardDestinations(lock, lock, install, destinations, sources.check);
-    const graph = await collectShardBindings(lock, install, installed, plan, async (location) => {
-      const { entry, id, path } = location;
-      const saved = await ownedShard(root, location);
-      if (!saved || saved.id !== id || saved.integrity !== entry.integrity || saved.patch !== entry.patch?.digest)
-        throw new Error(`Installed shard ${entry.name}@${entry.version} at ${path} differs from uapkg.lock.`);
-      const directory = await shardDestination(root, location);
-      return { directory, settings: shardSettings(await readManagedShard(directory, entry)) };
-    });
+    const graph = await collectShardBindings(
+      lock,
+      install,
+      installed,
+      plan,
+      async (location) => {
+        const { entry, id, path } = location;
+        const saved = await ownedShard(root, location);
+        if (!saved || saved.id !== id || saved.integrity !== entry.integrity || saved.patch !== entry.patch?.digest)
+          throw new Error(`Installed shard ${entry.name}@${entry.version} at ${path} differs from uapkg.lock.`);
+        const directory = await shardDestination(root, location);
+        return { directory, settings: shardSettings(await readManagedShard(directory, entry)) };
+      },
+      (items) => items.forEach((item) => options.diagnostic?.(item)),
+    );
     return { ...graph, inputs, project: manifest.kind === 'project' };
   };
 
   const ready = await setup().catch((error: unknown) => {
+    if (error instanceof Error && error.message.includes('Run uapkg install')) throw error;
     throw new Error((error instanceof Error ? error.message : String(error)) + ' Run "uapkg install" before syncing.');
   });
   if (!ready) return { shards: 0, runtimes: 0, consumers: 0 };

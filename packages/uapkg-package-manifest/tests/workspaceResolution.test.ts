@@ -60,8 +60,18 @@ beforeEach(async () => {
     devDependencies: { debugger: '^1' },
   });
   await member('external', 'External', { devDependencies: { forbidden: '^1' } });
-  await member('strategy', 'Shards/Strategy', { shards: { counter: 'catalog:legacy' } }, 'shard');
-  await member('dormant', 'Shards/Dormant', { shards: { counter: 'catalog:' } }, 'shard');
+  await member(
+    'strategy',
+    'Shards/Strategy',
+    { build: { privateShards: ['counter'] }, shards: { counter: 'catalog:legacy' } },
+    'shard',
+  );
+  await member(
+    'dormant',
+    'Shards/Dormant',
+    { build: { privateShards: ['counter'] }, shards: { counter: 'catalog:' } },
+    'shard',
+  );
 });
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });

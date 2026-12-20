@@ -1,6 +1,13 @@
+import { experimentClaims } from '@uapkg/common-schema';
 import { sha256, stableStringify } from '@uapkg/common';
 import type { WorkspaceContext } from '@uapkg/package-manifest';
-import { patchSelector, type LockDependency, type Lockfile, type Manifest } from '@uapkg/package-manifest-schema';
+import {
+  effectiveShardBuild,
+  patchSelector,
+  type LockDependency,
+  type Lockfile,
+  type Manifest,
+} from '@uapkg/package-manifest-schema';
 import type { InstallerOptions } from '#installer/contracts/InstallerTypes.ts';
 
 function dependencies(manifest: Manifest) {
@@ -9,11 +16,12 @@ function dependencies(manifest: Manifest) {
     name,
     version,
     kind,
+    ...experimentClaims(manifest),
     dependencies,
     devDependencies,
     peerDependencies,
     shards,
-    ...(manifest.kind === 'shard' && { shardType: manifest.shardType, build: manifest.build }),
+    ...(manifest.kind === 'shard' && { shardType: manifest.shardType, build: effectiveShardBuild(manifest) }),
     ...(manifest.kind === 'project' && {
       overrides: manifest.overrides,
       patchedDependencies: manifest.patchedDependencies,

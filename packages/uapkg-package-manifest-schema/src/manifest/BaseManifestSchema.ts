@@ -1,4 +1,4 @@
-import { PackageNameSchema, PackageVersionSchema } from '@uapkg/common-schema';
+import { ExperimentalSchema, PackageNameSchema, PackageVersionSchema } from '@uapkg/common-schema';
 import { z } from 'zod';
 import { DependencySchema, ShardDependencySchema } from '#package-manifest-schema/manifest/DependencySchema.ts';
 import {
@@ -21,6 +21,7 @@ const dependencies = z.record(dependencyName, DependencySchema).optional();
  */
 export const BaseManifestSchema = z.looseObject({
   name: PackageNameSchema,
+  experimental: ExperimentalSchema.optional(),
   version: PackageVersionSchema,
   kind: ManifestKindSchema,
   permissions: PermissionsSchema.optional(),

@@ -18,7 +18,14 @@ const runtime = (name: string, build: ShardBindingNode['build'], shards = {}): S
 });
 function build(id: string, nodes: Record<string, ShardBindingNode>) {
   const name = runtimeName(token(id));
-  const sources = runtimeSources(root, join(root, '.uapkg/state/shards'), token(id), nodes[id], ['src/State.cpp']);
+  const sources = runtimeSources(
+    root,
+    join(root, '.uapkg/state/shards'),
+    token(id),
+    nodes[id],
+    ['src/State.cpp'],
+    '32768.0',
+  );
   return sources[`${name}/${name}.Build.cs`];
 }
 
@@ -62,7 +69,7 @@ it('applies target filters at build time and propagates only direct public impor
     `Uapkg.ConfigureRuntime(this, "${token('root')}", ConditionalAddModuleDirectory)`,
   );
   const helper = shardRules()['Source/UapkgShardRules.Build.cs'];
-  expect(helper).toContain('Expand(graph, selected, ids)');
+  expect(helper).toContain('Expand(owner, graph, selected, ids)');
   expect(helper).toContain('ImportPublic(owner, selected, build)');
   expect(helper).not.toContain('PublicDefinitions.Add');
 });
@@ -89,7 +96,7 @@ it('uses UBT development test flags even when performance automation has its own
 it('fails before generation when a runtime attempts to load a linked child library dynamically', () => {
   const nodes = {
     child: runtime('child', { publicDependencyModuleNames: ['Json'] }),
-    parent: runtime('parent', { dynamicallyLoadedModuleNames: ['JSON'] }, { child: 'child' }),
+    parent: runtime('parent', { privateShards: ['child'], dynamicallyLoadedModuleNames: ['JSON'] }, { child: 'child' }),
   };
   expect(() => shardGraph([{ directory: root, shards: { parent: 'parent' } }], nodes)).toThrow(
     /parent.*dynamically load.*JSON/,

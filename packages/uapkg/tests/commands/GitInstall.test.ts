@@ -210,6 +210,7 @@ describe('Git install and local project state', () => {
         shardType: 'runtime',
         name: 'suite',
         version: '1.0.0',
+        build: { privateShards: ['runtime'] },
         shards: { runtime: '^1' },
       }),
     );

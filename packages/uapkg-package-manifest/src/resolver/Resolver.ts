@@ -1,5 +1,6 @@
+import { authorizePluginGraph } from '#package-manifest/resolver/ExperimentalDependencies.ts';
 import { DEFAULT_PACKAGE_MINIMUM_RELEASE_AGE, parseReleaseAgeMilliseconds } from '@uapkg/common';
-import { DEFAULT_REGISTRY_ALIAS } from '@uapkg/common-schema';
+import { experimentClaims, DEFAULT_REGISTRY_ALIAS } from '@uapkg/common-schema';
 import {
   createDiagnostic,
   createReleaseAgeBlockedDiagnostic,
@@ -8,7 +9,13 @@ import {
   type Diagnostic,
   type Result,
 } from '@uapkg/diagnostics';
-import type { Dependency, Manifest } from '@uapkg/package-manifest-schema';
+import {
+  ExperimentError,
+  experimentWarnings,
+  ignoredSettingsWarnings,
+  type Dependency,
+  type Manifest,
+} from '@uapkg/package-manifest-schema';
 import { releaseAgeRemainingSeconds, SemverSelectionPolicy, type RegistryCore } from '@uapkg/registry-core';
 import semver from 'semver';
 import type {
@@ -53,11 +60,28 @@ export class Resolver {
       const graph = await this.resolvePlugins(manifest, options, overrides);
       const diagnostics = [...(supplied.workspaces ? [] : context.diagnostics), ...graph.diagnostics];
       if (!graph.ok) return fail(diagnostics);
-      const shardGraph = await resolveShards(this.registryCore, manifest, graph.value, options, overrides, diagnostics);
-      const result = shardGraph ? { ...graph.value, shardGraph } : graph.value;
+      const pluginPaths = authorizePluginGraph(
+        manifest,
+        graph.value,
+        workspaces?.members.map((m) => m.manifest.name) ?? [],
+      );
+      const shardGraph = await resolveShards(
+        this.registryCore,
+        manifest,
+        graph.value,
+        options,
+        overrides,
+        diagnostics,
+        pluginPaths,
+      );
+      const result = { ...graph.value, ...experimentClaims(manifest), ...(shardGraph ? { shardGraph } : {}) };
+      diagnostics.push(
+        ...experimentWarnings(manifest, [...result.nodes.values(), ...Object.values(shardGraph?.shards ?? {})]),
+        ...ignoredSettingsWarnings(manifest),
+      );
       return ok(workspaces ? { ...result, workspaces: workspaceLock(workspaces, result) } : result, diagnostics);
     } catch (error) {
-      if (error instanceof ShardKindMismatch) return fail([error.diagnostic]);
+      if (error instanceof ShardKindMismatch || error instanceof ExperimentError) return fail([error.diagnostic]);
       const reason = error instanceof Error ? error.message : String(error);
       return fail([createDiagnostic('SOURCE_RESOLUTION_FAILED', 'error', reason, { reason })]);
     }
@@ -366,6 +390,7 @@ export class Resolver {
         registry: demand.registry,
         integrity: entry.releaseFiles.package.integrity.hash,
         ...(search.locals.has(demand.name) ? { local: search.locals.get(demand.name)!.local } : {}),
+        ...experimentClaims(entry),
         ...(entry.shards ? { shards: entry.shards } : {}),
         ...(entry.gitTree === undefined ? {} : { gitTree: entry.gitTree }),
         ...(demand.source && snapshot

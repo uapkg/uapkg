@@ -186,6 +186,8 @@ async function recoveryCandidate(path: string, modules: string): Promise<Link | 
   }
 }
 
+const indexEntry = /^(?:[a-f0-9]+|imports)$/;
+
 export async function canRecoverShardIndex(workspace: string) {
   try {
     const root = await realpath(workspace);
@@ -194,7 +196,7 @@ export async function canRecoverShardIndex(workspace: string) {
     if (await entryIdentity(join(state, 'shard-index-link.json'))) return false;
     if (!(await recoveryCandidate(join(root, 'Source/UapkgIndex'), modules))) return false;
     // Plan without applying. An untrusted generated tree disqualifies the link.
-    await planGroups(state, join(state, 'i'), /^[a-f0-9]+$/, {});
+    await planGroups(state, join(state, 'i'), indexEntry, {});
     await planGroups(state, modules, /^UapkgIndex_[a-f0-9_]+$/, {});
     return true;
   } catch {
@@ -233,7 +235,9 @@ export async function reconcileShardIndex(workspace: string, plan?: ShardIndexPl
   };
   try {
     const entries = Object.fromEntries(Object.entries(plan?.modules ?? {}).map(([name, files]) => [name, { files }]));
-    const headers = await planGroups(state, aliases, /^[a-f0-9]+$/, plan?.aliases ?? {});
+    const groups: Record<string, Group> = { ...plan?.aliases };
+    if (plan?.imports) groups.imports = { files: plan.imports };
+    const headers = await planGroups(state, aliases, indexEntry, groups);
     const wrappers = await planGroups(state, modules, /^UapkgIndex_[a-f0-9_]+$/, entries);
     if (!plan || !linked || saved?.target !== modules) await detach();
     await headers();

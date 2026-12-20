@@ -1,8 +1,21 @@
+import { type ReflectionView, indexReflection } from '#installer/shards/experimental/runtime-reflection/Index.ts';
+import { lifecycleSource } from '#installer/shards/lifecycle/Runtime.ts';
 import { readFile, readdir, realpath } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { sha256, stableStringify } from '@uapkg/common';
+import { reflectionPath } from '@uapkg/package-manifest-schema';
+import { importHeaders, publicPrelude, type ShardApi } from '#installer/shards/ShardApi.ts';
 import type { ShardBindingNode, ShardConsumer } from '#installer/shards/ShardBindings.ts';
-import { shardHeaders, shardSource, token } from '#installer/shards/ShardCpp.ts';
+import {
+  shardHeaders,
+  shardSource,
+  token,
+  include,
+  runtimeInclude,
+  runtimeKey,
+  runtimeName,
+  runtimePrelude,
+} from '#installer/shards/ShardCpp.ts';
 
 type Files = Record<string, string>;
 
@@ -10,6 +23,7 @@ export interface ShardIndexPlan {
   /** Each folder has its own 's' link. The files beside it are always ordinary generated files. */
   aliases: Record<string, { target: string; files: Files }>;
   modules: Record<string, Files>;
+  imports?: Files;
   views: Map<string, { name: string; keys: Record<string, string> }>;
 }
 
@@ -54,17 +68,19 @@ interface IndexNode {
   target: string;
   node: ShardBindingNode;
   sources: readonly string[];
+  reflection: readonly ReflectionView[];
 }
 
 /** Render a private namespace per module and node. Prefixes distinguish the same source under different compiler flags. */
 function emitModule(
   state: string,
-  bindingRoot: string,
   owner: string,
   view: string,
   graph: readonly IndexNode[],
   keys: Record<string, string>,
   result: ShardIndexPlan,
+  apis: ReadonlyMap<string, ShardApi>,
+  home: (id: string) => string,
   cppAliases?: Record<string, string>,
 ) {
   const files: Files = {};
@@ -83,7 +99,7 @@ public class ${view} : ModuleRules
 `;
   const namespace = (id: string) => `uapkg_shard_${owner}_${id}`;
   const units = new Map<string, string>();
-  for (const { id, target, node, sources } of graph) {
+  for (const { id, target, node, sources, reflection } of graph) {
     const key = keys[id];
     const folder = join(state, 'i', key);
     const headers = shardHeaders(
@@ -92,13 +108,60 @@ public class ${view} : ModuleRules
       join(folder, 's/include/shard.h'),
       namespace,
       (child) => keys[child],
-      join(bindingRoot, id, 'runtime.h'),
       cppAliases,
+      sources.includes(lifecycleSource),
     );
     result.aliases[key] = { target, files: headers };
+    if (node.shardType === 'runtime') {
+      const runtime = runtimeKey(id, node);
+      const api = apis.get(id);
+      if (api) {
+        const shared = home(id);
+        for (const [path, h] of api.headers) {
+          if (!h.file.startsWith('include/')) continue;
+          headers['include/uapkg/' + node.name + '/' + path] =
+            '#pragma once\n' +
+            include('uapkg/' + node.name + '.h') +
+            include(join(shared, 'include', reflectionPath(h.file)));
+        }
+        // Public chains reuse the declaring runtime's view. Keep the number
+        // of source links proportional to the direct graph, even for deep chains.
+        if (owner !== runtimeName(runtime) && (api.publicNames.size || api.headers.size))
+          headers['runtime.h'] = '#pragma once\n' + include(join(shared, 'runtime.h'));
+        else {
+          const imports = publicPrelude(id, node, api, apis, (child) => join(home(child), 'runtime.h'));
+          if (imports)
+            headers['runtime.h'] = '#pragma once\n' + imports + headers['runtime.h'].slice('#pragma once\n'.length);
+        }
+      }
+      if (owner !== runtimeName(runtime)) continue;
+      const prelude = runtimePrelude(
+        id,
+        node,
+        join(folder, 'runtime.h'),
+        (childId) => join(state, 'i', keys[childId], 'binding.h'),
+        namespace,
+      );
+      if (reflection.length) indexReflection(headers, reflection, runtime, folder);
+      for (const source of sources) {
+        units.set(
+          sha256(stableStringify([owner, id, source])),
+          prelude +
+            runtimeInclude(runtime, join(folder, 's', source), node, 'index', sources.includes(lifecycleSource)),
+        );
+      }
+      continue;
+    }
     for (const source of sources) {
       const unit = sha256(stableStringify([owner, id, source]));
-      const body = shardSource(namespace(id), join(folder, 'binding.h'), join(folder, 's', source), node, source);
+      const body = shardSource(
+        namespace(id),
+        join(folder, headers['private.h'] ? 'private.h' : 'binding.h'),
+        join(folder, 's', source),
+        node,
+        source,
+        id,
+      );
       // Index the active subset of a plugin's declarations, including only transitive nodes it actually uses.
       units.set(
         unit,
@@ -116,7 +179,8 @@ export async function planShardIndex(
   consumers: readonly ShardConsumer[],
   nodes: Readonly<Record<string, ShardBindingNode>>,
   sources: ReadonlyMap<string, readonly string[]>,
-  bindingRoot = resolve(workspace, '.uapkg/state/shards'),
+  reflected: ReadonlyMap<string, readonly ReflectionView[]> = new Map(),
+  apis: ReadonlyMap<string, ShardApi> = new Map(),
 ): Promise<ShardIndexPlan | undefined> {
   if (!consumers.length) return;
   const project = await descriptorModules(workspace, '.uproject');
@@ -127,10 +191,24 @@ export async function planShardIndex(
     string,
     { owner: string; hash: string; graph: IndexNode[]; aliases: string[]; cppAliases?: Record<string, string> }
   >();
+  // Each runtime acts as a separate consumer. Only descend through embedded
+  // edges in each view, so multiple versions and diamond imports stay isolated.
+  const owners: { consumer: ShardConsumer; names: string[]; runtime?: string }[] = [];
   for (const consumer of consumers) {
+    const names = relative(workspace, consumer.directory)
+      ? await descriptorModules(consumer.directory, '.uplugin')
+      : project;
+    if (names?.length) owners.push({ consumer, names });
+  }
+  // A content-only project with no consuming C++ modules needs no IDE link.
+  if (!owners.length) return;
+  for (const id of sources.keys()) {
+    const node = nodes[id];
+    if (node.shardType === 'runtime')
+      owners.push({ consumer: node, names: [runtimeName(runtimeKey(token(id), node))], runtime: id });
+  }
+  for (const { consumer, names, runtime } of owners) {
     const path = relative(workspace, consumer.directory);
-    const names = path ? await descriptorModules(consumer.directory, '.uplugin') : project;
-    if (!names?.length) continue;
 
     // Native binding validation has already rejected missing nodes and cycles.
     const ids = new Set(Object.values(consumer.shards));
@@ -138,19 +216,26 @@ export async function planShardIndex(
       // A runtime shard's dependencies are compiled by its runtime, never by the consumer.
       if (nodes[id].shardType === 'embedded') for (const child of Object.values(nodes[id].shards)) ids.add(child);
     }
+    if (runtime) ids.add(runtime);
     const graph: IndexNode[] = [];
     for (const id of [...ids].sort()) {
       let entry = instances.get(id);
       if (!entry) {
         const node = nodes[id];
-        entry = { id: token(id), target: await realpath(node.directory), node, sources: [...sources.get(id)!].sort() };
+        entry = {
+          id: token(id),
+          target: await realpath(node.directory),
+          node,
+          sources: [...sources.get(id)!].sort(),
+          reflection: reflected.get(id) ?? [],
+        };
         instances.set(id, entry);
       }
       graph.push(entry);
     }
     // Editors can keep a stale .cpp index when the generated module's name survives a graph change.
     const { cppAliases } = consumer;
-    const fingerprint = sha256(stableStringify({ format: 2, path, shards: consumer.shards, cppAliases, graph }));
+    const fingerprint = sha256(stableStringify({ format: 3, path, shards: consumer.shards, cppAliases, graph }));
     for (const owner of names) {
       const label = owner.toLowerCase();
       if (modules.has(label)) throw new Error('Ambiguous Unreal module name: ' + owner);
@@ -163,12 +248,22 @@ export async function planShardIndex(
   const ordered = [...modules.values()].sort((a, b) => a.owner.localeCompare(b.owner, 'en'));
   const views = shortIndexKeys(ordered.map((m) => m.hash));
   const links = shortIndexKeys(ordered.flatMap((m) => m.aliases));
+  const homes = new Map<string, string>();
+  for (const entry of instances.values()) {
+    const { id, target, node } = entry;
+    if (node.shardType !== 'runtime') continue;
+    const owner = runtimeName(runtimeKey(id, node));
+    homes.set(id, join(state, 'i', links.get(sha256(stableStringify([owner, id, target])))!));
+  }
+  const home = (id: string) => homes.get(id)!;
   const result: ShardIndexPlan = { aliases: {}, modules: {}, views: new Map() };
   for (const { owner, hash, graph, aliases, cppAliases } of ordered) {
     const keys = Object.fromEntries(graph.map(({ id }, i) => [id, links.get(aliases[i])!]));
     const view = 'UapkgIndex_' + views.get(hash);
     if (modules.has(view.toLowerCase())) throw new Error('Reserved indexing module name: ' + view);
-    emitModule(state, bindingRoot, owner, view, graph, keys, result, cppAliases);
+    emitModule(state, owner, view, graph, keys, result, apis, home, cppAliases);
   }
+  const imports = importHeaders(apis, (key, file) => join(home(key), 'include', reflectionPath(file)));
+  if (Object.keys(imports).length) result.imports = imports;
   return result;
 }

@@ -1,3 +1,4 @@
+import { listExperiments } from '#cli/commands/ExperimentalCommand.ts';
 import { join, resolve } from 'node:path';
 import { DiagnosticBag } from '@uapkg/diagnostics';
 import { projectStateDirectory, stateDirectoryExists, withForce } from '@uapkg/common';
@@ -202,6 +203,8 @@ export class UAPKGApplication {
     switch (commandLine.command) {
       case 'sync':
         return syncCommand(root, commandLine.outputFormat);
+      case 'experimental':
+        return listExperiments(root, commandLine.outputFormat);
       case 'vendor':
         return verifyVendorCommand(root, commandLine);
       case 'link':
@@ -231,6 +234,7 @@ export class UAPKGApplication {
       case 'add':
         return new AddCommand(root, {
           shard: commandLine.shard,
+          public: commandLine.public,
           spec: commandLine.source,
           branch: commandLine.branch,
           commit: commandLine.commit,

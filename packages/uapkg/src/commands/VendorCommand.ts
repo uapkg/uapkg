@@ -89,6 +89,7 @@ export async function runVendor(
     mode,
     index,
     indexing: (index || mode === 'patch') && root.config.get('install.shardIndexing') !== false,
+    diagnostic: (item) => bag.add(item),
     warn: (message) => bag.addWarning('SHARD_INDEX_UNAVAILABLE', message, {}),
   });
   await checkGit(root.cwd, summary.files, summary.byteExact, bag);

@@ -96,7 +96,10 @@ describe('Git source snapshots', () => {
           shardType: name === 'runtime' || name === 'incomplete' ? 'runtime' : 'embedded',
           version: '2.0.0',
           shards: { common },
-          ...((name === 'runtime' || name === 'incomplete') && { build: { publicDependencyModuleNames: ['Json'] } }),
+          build: {
+            privateShards: ['common'],
+            ...((name === 'runtime' || name === 'incomplete') && { publicDependencyModuleNames: ['Json'] }),
+          },
         }),
       );
     }

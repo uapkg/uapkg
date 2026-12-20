@@ -23,6 +23,7 @@ import { resolvePackageRegistry } from '#cli/commands/resolvePackageRegistry.ts'
 
 export interface AddCommandOptions extends PatchPolicyOptions {
   readonly shard?: boolean;
+  readonly public?: boolean;
   readonly ignoreScripts?: boolean;
   branch?: string;
   commit?: string;
@@ -47,6 +48,17 @@ export class AddCommand implements Command {
 
   public async execute(): Promise<number> {
     const { spec, branch, commit, subdirectory, name } = this.options;
+    if (this.options.public) {
+      const author = await readSelectedManifest(this.root);
+      if (!author.ok) return this.fail(author.diagnostics);
+      if (author.value.kind !== 'shard')
+        return this.fail([
+          createInvalidPackageSpecDiagnostic(
+            spec,
+            '--public is only available when adding a dependency to a shard manifest.',
+          ),
+        ]);
+    }
     if (this.options.shard && this.options.dev)
       return this.fail([createInvalidPackageSpecDiagnostic(spec, 'Shards do not support --dev')]);
     if (this.root.selection?.member && this.options.pin)
@@ -115,7 +127,10 @@ export class AddCommand implements Command {
     if (shard && this.options.dev) return invalid('Shards do not support --dev');
     const existing = findDeclaredDependency(original, name, shard);
     const bucket = shard ? 'shards' : this.options.dev ? 'devDependencies' : (existing?.bucket ?? 'dependencies');
-    const stagedManifest = new DependencyMutator().addDependency(original, name, dependency, { bucket });
+    const stagedManifest = new DependencyMutator().addDependency(original, name, dependency, {
+      bucket,
+      public: this.options.public,
+    });
     return new InstallCommand(this.root, {
       ...this.options,
       frozen: false,
@@ -153,7 +168,10 @@ export class AddCommand implements Command {
     });
     if (!declaration.success) return invalid('Use a relative path to another package on the same drive.');
     const bucket = shard ? 'shards' : dev ? 'devDependencies' : (existing?.bucket ?? 'dependencies');
-    const stagedManifest = new DependencyMutator().addDependency(original.value, name, declaration.data, { bucket });
+    const stagedManifest = new DependencyMutator().addDependency(original.value, name, declaration.data, {
+      bucket,
+      public: this.options.public,
+    });
     return new InstallCommand(this.root, {
       ...this.options,
       frozen: false,
@@ -193,7 +211,7 @@ export class AddCommand implements Command {
         original.value,
         name.data,
         { ...declaration.data, path: existing?.dependency.path },
-        { bucket, pin: this.options.pin },
+        { bucket, pin: this.options.pin, public: this.options.public },
       );
       return await new InstallCommand(this.root, {
         ...this.options,
@@ -271,7 +289,11 @@ export class AddCommand implements Command {
     const bucket = shard ? 'shards' : this.options.dev ? 'devDependencies' : (declared?.bucket ?? 'dependencies');
     const pin = this.options.pin;
     const mutator = new DependencyMutator();
-    let stagedManifest = mutator.addDependency(original, name, dependency, { bucket, pin });
+    let stagedManifest = mutator.addDependency(original, name, dependency, {
+      bucket,
+      pin,
+      public: this.options.public,
+    });
     // Every direct requirement for a package must resolve to the selected source.
     for (const otherBucket of ['dependencies', 'devDependencies', 'peerDependencies'] as const) {
       const entries = original[otherBucket];
@@ -327,6 +349,7 @@ export class AddCommand implements Command {
           'add',
           [
             this.options.spec,
+            ...(this.options.public ? ['--public'] : []),
             ...(this.options.dev ? ['--dev'] : []),
             ...(this.options.pin ? ['--pin'] : []),
             ...(this.options.registry ? ['--registry', this.options.registry] : []),

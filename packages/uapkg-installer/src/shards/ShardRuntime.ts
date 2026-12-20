@@ -1,3 +1,5 @@
+import { lifecycleDispatch, lifecycleModule, lifecycleSource } from '#installer/shards/lifecycle/Runtime.ts';
+import { generateReflectionHeaders } from '#installer/shards/experimental/runtime-reflection/Generation.ts';
 import { lstat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { stateDirectoryExists } from '@uapkg/common';
@@ -6,30 +8,36 @@ import { planGeneratedTree } from '#installer/shards/GeneratedShardFiles.ts';
 import type { ShardBindingNode } from '#installer/shards/ShardBindings.ts';
 import {
   include,
-  namespaceAlias,
+  runtimePrelude,
   origin,
   runtimeKey,
   runtimeName,
-  runtimeNamespace,
   runtimeInclude,
   nativeNamespace,
   token,
 } from '#installer/shards/ShardCpp.ts';
 
-function engineModules(node: ShardBindingNode) {
+import type { ShardApi } from '#installer/shards/ShardApi.ts';
+
+function engineModules(node: ShardBindingNode, publicReflection = false) {
   const exposed = [
     ...(node.build && 'publicDependencyModuleNames' in node.build
       ? (node.build.publicDependencyModuleNames ?? [])
       : []),
   ];
-  const internal = node.build ? [...(node.build.privateDependencyModuleNames ?? [])] : ['CoreUObject', 'Engine'];
+  const internal = [...(node.build?.privateDependencyModuleNames ?? [])];
   if (![...exposed, ...internal].some((name) => name.toLowerCase() === 'core')) exposed.unshift('Core');
+  if (publicReflection) {
+    const i = internal.findIndex((m) => m.toLowerCase() === 'coreuobject');
+    if (i !== -1) internal.splice(i, 1);
+    if (!exposed.some((m) => m.toLowerCase() === 'coreuobject')) exposed.push('CoreUObject');
+  }
   return { exposed, internal };
 }
 
 /** A consumer calling an exported function from a public engine library must link that library too. */
-export function runtimeImports(id: string, node: ShardBindingNode) {
-  return [runtimeName(id), ...engineModules(node).exposed];
+export function runtimeImports(id: string, node: ShardBindingNode, publicReflection = false) {
+  return [runtimeName(id), ...engineModules(node, publicReflection).exposed];
 }
 
 function moduleRules(name: string, bindingKey: string, node: ShardBindingNode, exposed: string[], internal: string[]) {
@@ -84,68 +92,71 @@ export async function planRuntime(workspace: string, sources: Record<string, str
   return planGeneratedTree(join(workspace, SHARD_RUNTIME_PATH), sources);
 }
 
-// UHT sees literal identifiers at global scope. Only the runtime's own C++ wrappers
-// see the author's short names. This leaves bAllowUETypesInNamespaces untouched.
-function privateHeader(id: string, header: string, reflection: ShardReflection) {
-  const { source, names, references, verseNames, generatedInclude } = reflection;
-  const replacements = new Map<string, string>();
-  const aliases: string[] = [];
-  for (const [name, kind] of names) {
-    // Preserve Unreal's F/U/I/A/E prefix, including both halves of interfaces.
-    const unique = kind === 'namespace' ? 'Uapkg' + id + '_' + name : name[0] + 'Uapkg' + id + '_' + name.slice(1);
-    replacements.set(name, unique);
-    aliases.push((kind === 'namespace' ? 'namespace ' : 'using ') + name + ' = ::' + unique + ';');
-  }
-  let body = '';
-  let cursor = 0;
-  for (const current of [...references, ...verseNames, generatedInclude].sort((a, b) => a.offset - b.offset)) {
-    body += source.slice(cursor, current.offset);
-    if (current === generatedInclude) body += '#include "' + header + '.generated.h"';
-    else if (current.text.startsWith('"')) body += '"Uapkg' + id + '_' + current.text.slice(1);
-    else body += replacements.get(current.text)!;
-    cursor = current.offset + current.text.length;
-  }
-  return body + source.slice(cursor) + '\nnamespace ' + runtimeNamespace(id) + ' {\n' + aliases.join('\n') + '\n}\n';
-}
-
-/** Runtime dependencies belong to the implementation. Never include a grandchild's DLL API in a consumer header. */
+/** Each runtime has its own module. Only explicitly exposed types get public headers. */
 export function runtimeSources(
   workspace: string,
   bindings: string,
   bindingKey: string,
   node: ShardBindingNode,
   paths: readonly string[],
-  reflection?: ShardReflection,
+  imageVersion: string,
+  reflection: readonly ShardReflection[] = [],
+  api?: ShardApi,
+  conditional?: { groups: ReadonlyMap<string, number>; files: Record<string, string> },
 ) {
   const id = runtimeKey(bindingKey, node);
   const name = runtimeName(id);
   const root = join(workspace, SHARD_RUNTIME_PATH, name, 'Private');
-  const { exposed, internal } = engineModules(node);
-  if (reflection && ![...exposed, ...internal].some((module) => module.toLowerCase() === 'coreuobject'))
+  const always = reflection.filter((h) => !conditional?.groups.has(h.file));
+  const { exposed, internal } = engineModules(
+    node,
+    always.some((h) => h.file.startsWith('include/')),
+  );
+  if (always.length && ![...exposed, ...internal].some((module) => module.toLowerCase() === 'coreuobject'))
     internal.push('CoreUObject');
-  // Only implementations receive dependency aliases. Each binding uses this
-  // generated module's own namespace for embedded code, including diamonds.
-  let prelude = '#include "CoreMinimal.h"\n' + include(relative(root, join(bindings, bindingKey, 'runtime.h')));
-  for (const child of Object.keys(node.shards).sort()) {
-    const key = token(node.shards[child]);
-    prelude += include(relative(root, join(bindings, key, 'binding.h')));
-    prelude += `namespace ${runtimeNamespace(id)}::deps { ${namespaceAlias(child, nativeNamespace(key), node.cppAliases)} }\n`;
-  }
+  // Only implementation wrappers receive private aliases and embedded code.
+  const prelude = runtimePrelude(
+    bindingKey,
+    node,
+    relative(root, join(bindings, bindingKey, 'runtime.h')),
+    (key) => relative(root, join(bindings, key, 'binding.h')),
+    nativeNamespace,
+  );
+  const lifecycle = paths.includes(lifecycleSource);
+  if (lifecycle) internal.push('UapkgGuard');
+  const registration = lifecycle
+    ? lifecycleModule(id, include(relative(root, join(bindings, 'lifecycle/UapkgRuntimeLifecycle.h'))), node)
+    : `#include "Modules/ModuleManager.h"
+
+class F${name} final : public FDefaultModuleImpl
+{
+public:
+    bool SupportsDynamicReloading() override { return false; }
+};
+IMPLEMENT_MODULE(F${name}, ${name})
+`;
   const files: Record<string, string> = {
     [`${name}/${name}.Build.cs`]: moduleRules(name, bindingKey, node, exposed, internal),
     [`${name}/Private/${name}.cpp`]:
       origin(node, 'runtime ' + name) +
-      `#include "Modules/ModuleManager.h"\n\nIMPLEMENT_MODULE(FDefaultModuleImpl, ${name})\n`,
+      registration +
+      `
+#if defined(UAPKG_SET_EDITOR_IMAGE_VERSION) && PLATFORM_WINDOWS && defined(_WIN64) && WITH_EDITOR && WITH_LIVE_CODING && !IS_MONOLITHIC && defined(_MSC_VER) && !defined(__clang__)
+// Distinguish otherwise identical DLL headers in Windows Live Coding.
+#pragma comment(linker, "/VERSION:${imageVersion}")
+#endif
+`,
   };
-  if (reflection) {
-    const header = 'UapkgReflection_' + id;
-    files[name + '/Private/' + header + '.h'] = privateHeader(id, header, reflection);
-    prelude += include(header + '.h');
-  }
+  if (reflection.length) generateReflectionHeaders(id, name, bindingKey, reflection, files, api, conditional);
   for (const path of paths) {
     const unit = `${name}/Private/uapkg_runtime_${id}_${token(path)}.cxx`;
     files[unit] =
-      origin(node, 'runtime ' + path) + prelude + runtimeInclude(id, relative(root, join(node.directory, path)), node);
+      origin(node, 'runtime ' + path) +
+      '#if !defined(UAPKG_INDEX_RUNTIME)\n' +
+      prelude +
+      runtimeInclude(id, relative(root, join(node.directory, path)), node, 'native', lifecycle) +
+      (path === lifecycleSource ? lifecycleDispatch(id) : '') +
+      '#endif\n';
   }
   return files;
 }

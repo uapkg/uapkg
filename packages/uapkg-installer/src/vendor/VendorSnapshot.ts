@@ -1,3 +1,4 @@
+import type { Diagnostic } from '@uapkg/diagnostics';
 import { randomUUID } from 'node:crypto';
 import { lstat, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join, posix, resolve } from 'node:path';
@@ -12,6 +13,7 @@ import {
   shardAliases,
 } from '@uapkg/package-manifest';
 import {
+  validateLockedExperiments,
   LockfileSchema,
   ProjectManifestSchema,
   type Lockfile,
@@ -102,6 +104,7 @@ function changed(path: string): never {
 }
 
 export interface VendorOptions {
+  diagnostic?: (item: Diagnostic) => void;
   mode: 'verify' | 'publish' | 'patch' | 'sync';
   index?: boolean;
   indexing?: boolean;
@@ -119,6 +122,7 @@ export async function vendorSnapshot(root: string, options: VendorOptions) {
   const context = await prepareWorkspace(root, original, lock);
   const manifest = context.manifest;
   if (manifest.kind !== 'project') throw new Error('Vendoring requires a project manifest.');
+  for (const diagnostic of validateLockedExperiments(manifest, lock)) if (verify) options.diagnostic?.(diagnostic);
   await assertVendorSources(root, manifest, lock, context);
   const inspected = await new DiskStateInspector().inspect(root, lock, manifest, false, undefined, new Map(), context);
   if (!inspected.ok) throw new Error(inspected.diagnostics.map((item) => item.message).join('\n'));
@@ -155,7 +159,7 @@ export async function vendorSnapshot(root: string, options: VendorOptions) {
     const directory = resolve(root, path);
     locations[name] = path;
     if (entry.local) {
-      if (entry.shards) consumers.push(await pluginShardConsumer(directory, entry.shards));
+      if (entry.shards) consumers.push(await pluginShardConsumer(directory, entry.shards, entry));
       required.add(path + '/uapkg.json');
       required.add(path + '/' + state.local!.descriptor + '.uplugin');
       continue;
@@ -178,7 +182,7 @@ export async function vendorSnapshot(root: string, options: VendorOptions) {
       files[file] = hash;
     }
     for (const key of Object.keys(expected ?? {})) if (!Object.hasOwn(actual, key)) changed(path + '/' + key);
-    if (entry.shards) consumers.push(await pluginShardConsumer(directory, entry.shards));
+    if (entry.shards) consumers.push(await pluginShardConsumer(directory, entry.shards, entry));
   }
 
   for (const location of shardLocations(lock.shards).values()) {
@@ -189,7 +193,9 @@ export async function vendorSnapshot(root: string, options: VendorOptions) {
       const local = await readLocalPackage(root, path, entry.name, 'shard', context);
       if (local.local !== path || local.integrity !== entry.integrity)
         throw new Error('Local shard differs from uapkg.lock at ' + path);
-      nodes[id] = { ...node, ...shardSettings(local) };
+      const { ignoredSettings, ...settings } = shardSettings(local);
+      for (const item of ignoredSettings) options.diagnostic?.(item);
+      nodes[id] = { ...node, ...settings };
       required.add(path + '/uapkg.json');
       required.add(path + '/include/shard.h');
       for (const source of local.sources) required.add(path + '/' + source);
@@ -212,7 +218,9 @@ export async function vendorSnapshot(root: string, options: VendorOptions) {
     }
     // Derive the module rules from the actual patched files. Verification must
     // work without a registry, a Git cache or installation receipts.
-    nodes[id] = { ...node, ...shardSettings(await readManagedShard(directory, entry)) };
+    const { ignoredSettings, ...settings } = shardSettings(await readManagedShard(directory, entry));
+    for (const item of ignoredSettings) options.diagnostic?.(item);
+    nodes[id] = { ...node, ...settings };
   }
 
   const data = {

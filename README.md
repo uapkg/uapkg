@@ -212,12 +212,23 @@ Every [shard](docs/shards.md) declares a `shardType`. An `embedded` shard compil
 once per consuming Unreal module. A `runtime` shard gets one generated project
 module per resolved instance, so callers can [share state](docs/shards.md#share-state-across-modules).
 Either type can depend on either type. Unreal builds only the runtimes reachable from active consumers.
-Multiple versions can coexist even within one module. Run `uapkg add common` for a
-published shard or `uapkg add ../Shared/Common` for a local one. For registry packages,
+Multiple versions can coexist even within one module.
+
+Unreal keeps each [runtime shard](docs/shards.md#runtime-lifecycle) loaded from
+first use until application shutdown. Lifecycle callbacks are optional.
+Before [unloading a consumer plugin](docs/shards.md#unloading-a-consumer-plugin),
+stop its workers, unregister its callbacks and release its resources.
+
+Run `uapkg add common` for a published shard or `uapkg add ../Shared/Common`
+for a local one. For registry packages,
 `add` reads the package's `kind` and writes shards to `shards`. An omitted `kind` means
 `plugin`. Pass `--shard` to require a shard or to add one from a Git URL.
 Use `uapkg list --shards` to see the resolved versions and `uapkg why common --runtime`
 to see which packages share each runtime. Both reports work offline after installation.
+Shards can use existing Unreal types. Declaring reflected types in a runtime shard
+requires [an experimental opt-in](docs/experimental/runtime-shard-reflection.md).
+Run [`uapkg experimental list`](docs/experimental.md) to inspect the nearest manifest.
+
 In C++, `acme` and `@acme/common` have [separate namespaces](docs/shards.md#scoped-names-and-aliases)
 under `uapkg::pkg::acme` and `uapkg::org::acme::common`.
 Both types expose functions directly on the package namespace. Game code calls

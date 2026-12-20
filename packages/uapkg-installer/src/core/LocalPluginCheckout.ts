@@ -1,7 +1,7 @@
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
-import { InstallPathSchema, PackageNameSchema, type InstallPath } from '@uapkg/common-schema';
+import { sameExperiments, InstallPathSchema, PackageNameSchema, type InstallPath } from '@uapkg/common-schema';
 import { InstallPathResolver } from '@uapkg/package-manifest';
 import {
   defaultPluginInstallPath,
@@ -194,6 +194,12 @@ export async function checkPluginShards(
   project?: Manifest,
 ) {
   const policy = new SemverSelectionPolicy();
+  if (!sameExperiments(manifest, entry))
+    throw new Error(
+      'Experimental requirements for ' +
+        manifest.name +
+        ' differ from uapkg.lock. Match the resolved opt-ins or declare the checkout with local: and run uapkg install.',
+    );
   for (const [name, requirement] of Object.entries(manifest.shards ?? {})) {
     const id = entry.shards?.[PackageNameSchema.parse(name)];
     const shard = id && lock.shards?.[id];

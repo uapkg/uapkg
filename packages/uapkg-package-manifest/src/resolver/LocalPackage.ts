@@ -1,8 +1,8 @@
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { sha256Prefixed, stableStringify } from '@uapkg/common';
-import { AssetHashSchema } from '@uapkg/common-schema';
-import { SHARD_MANAGED_PATHS, type Manifest } from '@uapkg/package-manifest-schema';
+import { AssetHashSchema, experimentClaims } from '@uapkg/common-schema';
+import { effectiveShardBuild, SHARD_MANAGED_PATHS, type Manifest } from '@uapkg/package-manifest-schema';
 import type { WorkspaceContext } from '#package-manifest/workspaces/Workspace.ts';
 import { ManifestReader } from '#package-manifest/io/ManifestReader.ts';
 import { DevDependencyPolicy } from '#package-manifest/core/DevDependencyPolicy.ts';
@@ -75,17 +75,18 @@ export async function readLocalPackage(
     descriptor = files[0].name;
     descriptorContent = (await readFile(resolve(folder, descriptor), 'utf8')).replaceAll('\r\n', '\n');
   } else {
-    sources = await inspectShardSource(folder, { local: true, shardType: manifest.shardType });
+    sources = await inspectShardSource(folder, { ...manifest, local: true });
   }
   const metadata = stableStringify({
     name,
     kind,
     version: manifest.version,
+    ...experimentClaims(manifest),
     dependencies: manifest.dependencies,
     ...(member ? { devDependencies: manifest.devDependencies } : {}),
     peerDependencies: manifest.peerDependencies,
     shards: manifest.shards,
-    ...(manifest.kind === 'shard' && { shardType: manifest.shardType, build: manifest.build }),
+    ...(manifest.kind === 'shard' && { shardType: manifest.shardType, build: effectiveShardBuild(manifest) }),
     descriptor,
     descriptorContent,
   });

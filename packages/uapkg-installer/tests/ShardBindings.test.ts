@@ -27,6 +27,46 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
+it('defaults runtimes to Core and adds private CoreUObject only while reflection is present', async () => {
+  const { workspace, nodes, consumers } = await fixture();
+  const node = nodes.v1!;
+  node.shardType = 'runtime';
+  const inactive = await renderVendorShardBindings(workspace, consumers, nodes);
+  const text = Object.values(inactive).join('\n');
+  expect(text).not.toContain('UAPKG_REFLECTED');
+  expect(text).not.toContain('ConfigureReflection');
+  const rules = async () => {
+    const files = await renderVendorShardBindings(workspace, consumers, nodes);
+    return Object.entries(files).find(([path]) => path.endsWith('.Build.cs') && path.includes('/UapkgRt_'))![1];
+  };
+  const plain = await rules();
+  expect(plain).toContain('PublicDependencyModuleNames.AddRange(new[] { "Core" })');
+  expect(plain).not.toContain('PrivateDependencyModuleNames');
+  node.build = {};
+  expect(await rules()).toBe(plain);
+
+  delete node.build;
+  const header = join(node.directory, 'src/reflection/Item.h');
+  const item = '#pragma once\n#include "Item.generated.h"\nUSTRUCT() struct FItem {};';
+  await put(header, item);
+  await expect(rules()).rejects.toThrow('experimental.runtimeShardReflection');
+  node.experimental = { runtimeShardReflection: true };
+  const reflected = await rules();
+  expect(reflected).toContain('PrivateDependencyModuleNames.AddRange(new[] { "CoreUObject" })');
+  expect(reflected).not.toContain('"Engine"');
+  node.build = {};
+  expect(await rules()).toBe(reflected);
+  await rm(header);
+  expect(await rules()).toBe(plain);
+
+  node.build = { publicDependencyModuleNames: ['CoreUObject'], privateDependencyModuleNames: ['Core', 'Engine'] };
+  const explicit = await rules();
+  expect(explicit).toContain('PublicDependencyModuleNames.AddRange(new[] { "CoreUObject" })');
+  expect(explicit).toContain('PrivateDependencyModuleNames.AddRange(new[] { "Core", "Engine" })');
+  await put(header, item);
+  expect(await rules()).toBe(explicit);
+});
+
 it('isolates reflected types per runtime without changing consumer rules or public bindings', async () => {
   const { workspace, nodes, consumers, install, state } = await fixture();
   const text = [
@@ -35,7 +75,7 @@ it('isolates reflected types per runtime without changing consumer rules or publ
     '#include "reflection.generated.h"',
     '// FCounter and UStore',
     'USTRUCT() struct FCounter { GENERATED_BODY() };',
-    'UCLASS() class UStore : public UObject { GENERATED_BODY() public: UPROPERTY() FCounter Value; };',
+    'UCLASS() class UStore : public UObject { GENERATED_BODY() public: UPROPERTY() UAPKG_REFLECTED(FCounter) Value; };',
     'UENUM() enum class EMode : uint8 { On UMETA(DisplayName="FCounter") };',
     'UINTERFACE() class UProbe : public UInterface {}; class IProbe {};',
     'UDELEGATE() DECLARE_DYNAMIC_DELEGATE(FChanged);',
@@ -44,6 +84,7 @@ it('isolates reflected types per runtime without changing consumer rules or publ
   for (const id of ['v1', 'v2']) {
     const node = nodes[id]!;
     node.shardType = 'runtime';
+    node.experimental = { runtimeShardReflection: true };
     node.build = { privateDependencyModuleNames: ['Core'] };
     await put(join(node.directory, 'src/reflection.h'), text);
   }
@@ -55,16 +96,21 @@ it('isolates reflected types per runtime without changing consumer rules or publ
   expect(headers).toHaveLength(2);
   for (const [path, body] of headers) {
     const id = /UapkgRt_(\w+)\//.exec(path)![1];
-    expect(body).toContain('#include "UapkgReflection_' + id + '.generated.h"');
+    const basename = path.split('/').pop()!.slice(0, -2);
+    expect(body).toContain('#include "' + basename + '.generated.h"');
     expect(body).toContain('namespace uapkg_runtime_' + id);
     for (const type of ['FCounter', 'UStore', 'EMode', 'IProbe', 'UProbe', 'FChanged'])
       expect(body).toContain('using ' + type + ' = ::' + type[0] + 'Uapkg' + id + '_' + type.slice(1) + ';');
     expect(body).toContain('UPROPERTY() FUapkg' + id + '_Counter Value;');
+    expect(body).toContain('#define UAPKG_REFLECTED_' + id + '_UStore UUapkg' + id + '_Store');
     expect(body).toContain('UMETA(DisplayName="FCounter")');
     expect(body).toContain('VMODULE(Verse=(Name="Uapkg' + id + '_Example")) namespace Uapkg' + id + '_Example');
     expect(body).toContain('// FCounter and UStore');
     const unit = Object.entries(files).find(([p]) => p.includes('/UapkgRt_' + id + '/') && p.endsWith('.cxx'));
-    expect(unit![1]).toContain('#include "UapkgReflection_' + id + '.h"');
+    expect(unit![1]).not.toContain('UapkgReflection_');
+    expect(files[path.replace(basename + '.h', 'uapkg/reflection/reflection.h')]).toBe(
+      '#pragma once\n#include "../../' + basename + '.h"\n',
+    );
     const rules = Object.entries(files).find(([p]) => p.endsWith('UapkgRt_' + id + '.Build.cs'))![1];
     expect(rules).toContain('"CoreUObject"');
     expect(rules).not.toContain('bAllowUETypesInNamespaces');
@@ -86,6 +132,7 @@ it('isolates reflected types per runtime without changing consumer rules or publ
   await install();
   const updated = await renderVendorShardBindings(workspace, consumers, nodes);
   expect(Object.keys(updated).filter((p) => p.includes('/Private/UapkgReflection_'))).toHaveLength(1);
+  expect(Object.keys(updated).filter((p) => p.endsWith('/Private/uapkg/reflection/reflection.h'))).toHaveLength(1);
 });
 
 it('generates module-private sources, scopes nested aliases, and shares a diamond node', async () => {
@@ -156,6 +203,8 @@ it('gives consumers their own public alias while sharing a single native binding
   consumers[0].cppAliases = { counter: 'Items' };
   consumers[1].cppAliases = { counter: 'items' };
   nodes['@scope/legacy'].cppAliases = { counter: 'prior' };
+  const entryHeader = join(nodes['@scope/legacy'].directory, 'include/shard.h');
+  await put(entryHeader, (await readFile(entryHeader, 'utf8')).replaceAll('deps::pkg::counter', 'deps::prior'));
   const files = await renderVendorShardBindings(workspace, consumers, nodes);
   const root = '.uapkg/bindings/shards/';
   const { consumers: entries } = JSON.parse(files[root + 'bindings.json']);
@@ -360,4 +409,57 @@ it('rejects external sources and redirected portable output without writing into
   await expect(verifyVendorShardBindings(workspace, consumers, nodes)).rejects.toThrow(/link/i);
   await expect(writeShardBindings(workspace, consumers, nodes, true, undefined, 'vendor')).rejects.toThrow(/link/i);
   expect(await readdir(outside)).toEqual([]);
+});
+
+it('rewrites explicit references and local includes only, even with repeated header basenames', async () => {
+  const { workspace, nodes, consumers, install } = await fixture();
+  const node = nodes.v1!;
+  node.shardType = 'runtime';
+  node.experimental = { runtimeShardReflection: true };
+  const dir = join(node.directory, 'src/reflection');
+  await put(join(dir, 'Inner/Value.h'), '#pragma once\n#include "Value.generated.h"\nUSTRUCT() struct FItem {};');
+  const original = [
+    '#pragma once',
+    '#include "Inner/Value.h"',
+    '#include "Value.generated.h"',
+    'UCLASS() class UStore : public UObject { GENERATED_BODY()',
+    '  UFUNCTION() void Update();',
+    '  UPROPERTY() UAPKG_REFLECTED(FItem) Value;',
+    '  OtherLibrary::FItem Other;',
+    '  void Set() { Other.FItem = OtherLibrary::FItem{}; }',
+    '  const char* Text = "UAPKG_REFLECTED(FItem)";',
+    '};',
+  ].join('\n');
+  await put(join(dir, 'Value.h'), original);
+  const implementation = [
+    '#include "uapkg/reflection/Value.h"',
+    'using UAPKG_RUNTIME::UStore;',
+    'void UStore::Update() { Value = {}; }',
+  ].join('\n');
+  await put(join(node.directory, 'src/Store.cpp'), implementation);
+  await install();
+  const files = await renderVendorShardBindings(workspace, consumers, nodes);
+  const generated = Object.entries(files).filter(([path]) => path.includes('/Private/UapkgReflection_'));
+  expect(generated).toHaveLength(2);
+  const inner = generated
+    .find(([, body]) => body.includes('USTRUCT()'))![0]
+    .split('/')
+    .pop();
+  const store = generated.find(([, body]) => body.includes('UCLASS()'))![1];
+  const forwarders = Object.entries(files).filter(([path]) => path.includes('/Private/uapkg/reflection/'));
+  expect(forwarders).toHaveLength(2);
+  expect(forwarders.find(([p]) => p.endsWith('/Inner/Value.h'))![1]).toBe(
+    '#pragma once\n#include "../../../' + inner + '"\n',
+  );
+  expect(forwarders.find(([p]) => p.endsWith('/reflection/Value.h'))![1]).not.toContain(inner!);
+  expect(Object.values(files).find((body) => body.includes('/Store.cpp'))).not.toContain('UapkgReflection_');
+  expect(await readFile(join(node.directory, 'src/Store.cpp'), 'utf8')).toBe(implementation);
+  expect(store).toContain('#include "' + inner + '"');
+  expect(store).toMatch(/UPROPERTY\(\) FUapkg\w+_Item Value;/);
+  expect(store).toContain('OtherLibrary::FItem Other;');
+  expect(store).toContain('Other.FItem = OtherLibrary::FItem{};');
+  expect(store).toContain('"UAPKG_REFLECTED(FItem)"');
+  expect(await readFile(join(dir, 'Value.h'), 'utf8')).toBe(original);
+  await rm(join(dir, 'Inner/Value.h'));
+  await expect(install()).rejects.toThrow('Unknown reflected type FItem');
 });

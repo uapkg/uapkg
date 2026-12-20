@@ -104,6 +104,7 @@ describe('PackService', () => {
         version: '2.0.0',
         kind: 'shard',
         shardType: 'embedded',
+        build: { privateShards: ['common'] },
         shards: { common: '^1' },
       };
       const write = (file: string, text: string) => {
@@ -142,7 +143,11 @@ describe('PackService', () => {
         diagnostics: [{ code: 'PACK_LIFECYCLE_INVALID' }],
       });
       fs.unlinkSync(path.join(root, '.uapkg/lifecycle/prepack.mjs'));
-      for (const source of ['UCLASS() class UCounter {};', 'IMPLEMENT_MODULE(FMyModule, MyModule)']) {
+      for (const source of [
+        'UCLASS() class UCounter {};',
+        'IMPLEMENT_MODULE(FMyModule, MyModule)',
+        '#define OTHER "uapkg/deps/other/shard.h"\n#include OTHER',
+      ]) {
         write('include/shard.h', source);
         expect(await dry()).toMatchObject({ ok: false, diagnostics: [{ code: 'PACK_SHARD_INVALID' }] });
       }
@@ -150,12 +155,28 @@ describe('PackService', () => {
       expect((await dry()).ok).toBe(true);
       write('src/reflection.h', '#include "reflection.generated.h"\nUSTRUCT() struct FValue { GENERATED_BODY() };');
       expect(await dry()).toMatchObject({ ok: false, diagnostics: [{ code: 'PACK_SHARD_INVALID' }] });
-      write('uapkg.json', JSON.stringify({ ...manifest, shardType: 'runtime' }));
+      write(
+        'uapkg.json',
+        JSON.stringify({ ...manifest, experimental: { runtimeShardReflection: true }, shardType: 'runtime' }),
+      );
       const reflected = await dry();
       expect(reflected.ok).toBe(true);
       if (reflected.ok) expect(reflected.value.files).toContain('src/reflection.h');
+      write(
+        'src/reflection/Store.h',
+        '#include "../reflection.h"\n#include "Store.generated.h"\nUCLASS() class UStore { UPROPERTY() UAPKG_REFLECTED(FValue) Value; };',
+      );
+      expect((await dry()).ok).toBe(true);
+      write('.uapkgignore', 'src/reflection.h\n');
+      expect(await dry()).toMatchObject({
+        ok: false,
+        diagnostics: [{ code: 'EXPERIMENTAL_FEATURE_ENABLED' }, { code: 'PACK_SHARD_INVALID' }],
+      });
       write('.uapkgignore', 'include/shard.h\n');
-      expect(await dry()).toMatchObject({ ok: false, diagnostics: [{ code: 'PACK_SHARD_INVALID' }] });
+      expect(await dry()).toMatchObject({
+        ok: false,
+        diagnostics: [{ code: 'EXPERIMENTAL_FEATURE_ENABLED' }, { code: 'PACK_SHARD_INVALID' }],
+      });
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -174,8 +195,12 @@ describe('PackService', () => {
           shardType,
           build:
             shardType === 'runtime'
-              ? { publicDependencyModuleNames: ['Json'], privateDependencyModuleNames: ['Projects'] }
-              : { dynamicallyLoadedModuleNames: ['ImageWrapper'] },
+              ? {
+                  privateShards: ['common'],
+                  publicDependencyModuleNames: ['Json'],
+                  privateDependencyModuleNames: ['Projects'],
+                }
+              : { privateShards: ['common'], dynamicallyLoadedModuleNames: ['ImageWrapper'] },
           shards: { common: '^1' },
         };
         const ns = shardType === 'runtime' ? 'UAPKG_RUNTIME' : 'UAPKG_EMBEDDED';

@@ -1,6 +1,8 @@
+import { withReflectedNames } from '#installer/shards/experimental/runtime-reflection/Macros.ts';
+import { guardApi, guardMacros } from '#installer/shards/lifecycle/Guards.ts';
 import { posix } from 'node:path';
 import { sha256, toForwardSlash } from '@uapkg/common';
-import { PackageNameSchema, PackageVersionSchema } from '@uapkg/common-schema';
+import { PackageNameSchema, PackageVersionSchema, Experiments, manifestContext } from '@uapkg/common-schema';
 import { shardNamespace } from '@uapkg/package-manifest';
 import type { ShardBindingNode } from '#installer/shards/ShardBindings.ts';
 
@@ -51,8 +53,10 @@ function authorInclude(node: Identity, file: string, macros: Record<string, stri
     UAPKG_SHARD_VERSION_PATCH: patch,
   });
   let result = '';
-  for (const [key, value] of definitions)
-    result += `#pragma push_macro("${key}")\n#undef ${key}\n#define ${key} ${value}\n`;
+  for (const [key, value] of definitions) {
+    const name = key.split('(')[0];
+    result += `#pragma push_macro("${name}")\n#undef ${name}\n#define ${key} ${value}\n`;
+  }
   if (metadataNamespace)
     result += `namespace ${metadataNamespace} {
     namespace package {
@@ -77,31 +81,97 @@ ${directive}#else
 #endif
 `;
   } else result += directive;
-  for (const [key] of definitions.reverse()) result += `#pragma pop_macro("${key}")\n`;
+  for (const [key] of definitions.reverse()) result += `#pragma pop_macro("${key.split('(')[0]}")\n`;
   return result;
 }
 
 /** The runtime module exports one definition per resolved instance. Consumers import its API. */
-export function runtimeInclude(id: string, file: string, node: Identity, entry = false) {
+export function runtimeInclude(
+  id: string,
+  file: string,
+  node: Identity & Pick<ShardBindingNode, 'experimental'>,
+  mode: 'entry' | 'native' | 'index' = 'native',
+  lifecycle = false,
+) {
   const namespace = runtimeNamespace(id);
-  return authorInclude(
+  const entry = mode === 'entry';
+  const source = authorInclude(
     node,
     file,
     {
+      UAPKG_OWNER: '0x' + id + 'ULL',
       UAPKG_RUNTIME: namespace,
       UAPKG_EXPORT: runtimeName(id).toUpperCase() + '_API',
+      ...(lifecycle && guardMacros(namespace)),
     },
+    entry ? namespace : undefined,
+  );
+  if (entry && lifecycle) {
+    const api = runtimeName(id).toUpperCase() + '_API';
+    return guardApi(namespace, api) + source;
+  }
+  if (entry || !manifestContext(node).experiments.has(Experiments.RuntimeShardReflection)) return source;
+  return withReflectedNames(source, id, mode);
+}
+
+/** The binding key identifies an edge, even when a local runtime keeps a stable module name. */
+export function shardNames(node: Pick<ShardBindingNode, 'build'>, field: 'publicShards' | 'privateShards') {
+  const build = node.build;
+  return new Set([...(build?.[field] ?? []), ...(build?.conditions ?? []).flatMap((rule) => rule[field] ?? [])]);
+}
+
+export function dependencyPrelude(
+  id: string,
+  node: ShardBindingNode,
+  visibility: 'public' | 'private',
+  owner: string,
+  binding: (key: string) => string,
+  namespace: (key: string) => string,
+) {
+  let result = '';
+  for (const child of [...shardNames(node, visibility === 'public' ? 'publicShards' : 'privateShards')].sort()) {
+    const key = token(node.shards[child]);
+    result += '#if defined(UAPKG_' + visibility.toUpperCase() + '_' + id + '_' + key + ')\n' + include(binding(key));
+    result +=
+      'namespace ' + owner + '::deps { ' + namespaceAlias(child, namespace(key), node.cppAliases) + ' }\n#endif\n';
+  }
+  return result;
+}
+
+// Generate the same direct dependency aliases for compilation and project-file generation.
+export function runtimePrelude(
+  key: string,
+  node: ShardBindingNode,
+  entry: string,
+  binding: (key: string) => string,
+  namespace: (key: string) => string,
+) {
+  return (
+    '#include "CoreMinimal.h"\n' +
+    include(entry) +
+    dependencyPrelude(key, node, 'private', runtimeNamespace(runtimeKey(key, node)), binding, namespace)
+  );
+}
+
+function embeddedInclude(namespace: string, file: string, node: Identity, entry: boolean, id: string) {
+  return authorInclude(
+    node,
+    file,
+    { UAPKG_OWNER: '0x' + id + 'ULL', UAPKG_EMBEDDED: namespace },
     entry ? namespace : undefined,
   );
 }
 
-function embeddedInclude(namespace: string, file: string, node: Identity, entry: boolean) {
-  return authorInclude(node, file, { UAPKG_EMBEDDED: namespace }, entry ? namespace : undefined);
-}
-
-export function shardSource(namespace: string, binding: string, source: string, node: Identity, path: string) {
+export function shardSource(
+  namespace: string,
+  binding: string,
+  source: string,
+  node: Identity,
+  path: string,
+  id: string,
+) {
   // The embedded binding has already provided the metadata for this translation unit.
-  return origin(node, 'embedded ' + path) + include(binding) + embeddedInclude(namespace, source, node, false);
+  return origin(node, 'embedded ' + path) + include(binding) + embeddedInclude(namespace, source, node, false, id);
 }
 
 /** A consumer can rename a public facade without duplicating the underlying binding or runtime. */
@@ -123,24 +193,23 @@ export function shardHeaders(
   header: string,
   namespace: (token: string) => string,
   directory: (token: string) => string,
-  runtimePath = 'runtime.h',
   aliases?: Record<string, string>,
+  lifecycle = false,
 ): Record<string, string> {
-  const deps =
-    node.shardType === 'runtime' ? [] : Object.entries(node.shards).sort(([a], [b]) => a.localeCompare(b, 'en'));
   let binding = '#pragma once\n' + origin(node, node.shardType + ' API');
-  for (const [, child] of deps) binding += include(`../${directory(token(child))}/binding.h`);
-  if (deps.length) {
-    binding += `namespace ${namespace(id)}::deps {\n`;
-    for (const [name, child] of deps) binding += namespaceAlias(name, namespace(token(child)), node.cppAliases) + '\n';
-    binding += '}\n';
-  }
+  const embedded = (visibility: 'public' | 'private') =>
+    dependencyPrelude(id, node, visibility, namespace(id), (key) => '../' + directory(key) + '/binding.h', namespace);
   if (node.shardType === 'runtime') {
-    binding += include(runtimePath);
+    binding += include('runtime.h');
     binding += `namespace ${namespace(id)} = ::${runtimeNamespace(runtimeKey(id, node))};\n`;
-  } else binding += embeddedInclude(namespace(id), header, node, true);
+  } else binding += embedded('public') + embeddedInclude(namespace(id), header, node, true, id);
+  const implementation = node.shardType === 'embedded' && embedded('private');
   return {
     'binding.h': binding,
+    ...(implementation && { 'private.h': '#pragma once\n#include "binding.h"\n' + implementation }),
+    ...(node.shardType === 'runtime' && {
+      'runtime.h': '#pragma once\n' + runtimeInclude(runtimeKey(id, node), header, node, 'entry', lifecycle),
+    }),
     ...shardFacade(node.name, namespace(id), aliases),
   };
 }

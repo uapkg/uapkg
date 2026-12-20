@@ -1,4 +1,5 @@
 import {
+  ExperimentalSchema,
   GitBranchSchema,
   GitCommitSchema,
   GitSubdirectorySchema,
@@ -57,6 +58,7 @@ export const PackageClaimsSchema = z
     name: PackageNameSchema,
     version: PackageVersionSchema,
     kind: z.enum(['plugin', 'shard']).optional(),
+    experimental: ExperimentalSchema.optional(),
     shards: claimedShards.optional(),
     private: z.boolean(),
     dependencies: ClaimedDependencyRecordSchema,

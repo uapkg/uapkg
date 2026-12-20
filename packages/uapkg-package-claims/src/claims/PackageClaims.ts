@@ -1,3 +1,4 @@
+import { experimentClaims } from '@uapkg/common-schema';
 import { DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
 import { PublishedManifestSchema, type Dependency } from '@uapkg/package-manifest-schema';
 import {
@@ -49,6 +50,7 @@ export function normalizePackageClaims(rawManifest: unknown): Result<PackageClai
       version: manifest.version,
       ...(manifest.kind === 'shard' ? { kind: manifest.kind } : {}),
       ...(manifest.shards ? { shards: normalizeBucket(manifest.shards) } : {}),
+      ...experimentClaims(manifest),
       private: manifest.private ?? false,
       dependencies: normalizeBucket(manifest.dependencies),
       devDependencies: normalizeBucket(manifest.devDependencies),

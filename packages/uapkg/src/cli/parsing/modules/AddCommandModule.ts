@@ -31,6 +31,11 @@ export class AddCommandModule implements UAPKGCommandModule {
             default: false,
             describe: 'Require a shard. Optional for registry packages and local folders, required for Git shards',
           })
+          .option('public', {
+            type: 'boolean',
+            default: false,
+            describe: 'Expose a dependency through build.publicShards when authoring a shard (defaults to private)',
+          })
           .option('ignore-scripts', {
             type: 'boolean',
             default: false,
@@ -64,6 +69,7 @@ export class AddCommandModule implements UAPKGCommandModule {
             workspace: argv.workspace,
             cwd: process.cwd(),
             shard: argv.shard,
+            public: argv.public,
             branch: argv.branch,
             commit: argv.commit,
             subdirectory: argv.subdirectory,

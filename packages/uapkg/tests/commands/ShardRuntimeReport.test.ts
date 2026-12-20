@@ -53,6 +53,7 @@ it.each([false, true])('reports locked consumers by version and selected workspa
       kind: 'shard',
       shardType: 'embedded',
       version,
+      build: { privateShards: ['common'] },
       shards: { common: 'local:../' + common },
     });
     put('Shards/' + name + '/include/shard.h', '#pragma once\n');

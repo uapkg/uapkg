@@ -130,7 +130,7 @@ describe('package resolution command integration', () => {
       newRoots: [name],
       shardTargets: [name],
       bareAdd: { name, bucket: 'shards', pin: false },
-      stagedManifest: { shards: { [name]: { version: '*', registry: 'studio' } } },
+      stagedManifest: { build: { privateShards: [name] }, shards: { [name]: { version: '*', registry: 'studio' } } },
     });
     expect(request.stagedManifest?.dependencies).toBeUndefined();
   });

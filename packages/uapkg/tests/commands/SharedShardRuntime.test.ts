@@ -54,7 +54,14 @@ const moduleNames = () =>
     .sort();
 const install = (args: string[] = [], expected = 0) => fixtureCli(game, ['install', ...args, '--json'], expected);
 function shard(folder: string, name: string, version: string, shards: Record<string, string> = {}) {
-  put('Shards/' + folder + '/uapkg.json', { kind: 'shard', shardType: 'embedded', name, version, shards });
+  put('Shards/' + folder + '/uapkg.json', {
+    kind: 'shard',
+    shardType: 'embedded',
+    name,
+    version,
+    shards,
+    ...(Object.keys(shards).length && { build: { publicShards: Object.keys(shards) } }),
+  });
   put('Shards/' + folder + '/include/shard.h', '#pragma once\nnamespace UAPKG_EMBEDDED {}\n');
 }
 function addRuntime(folder: string, version: string) {
@@ -71,7 +78,7 @@ function runtimeShard(name: string, dependencies: string[] = [], build?: object)
     shardType: 'runtime',
     name,
     version: '1.0.0',
-    build,
+    build: dependencies.length ? { privateShards: dependencies, ...build } : build,
     shards: Object.fromEntries(dependencies.map((child) => [child, 'local:../' + child])),
   });
   put(`Shards/${name}/include/shard.h`, '#pragma once\nnamespace UAPKG_RUNTIME { UAPKG_EXPORT int Step(); }\n');
@@ -125,7 +132,14 @@ it('binds multiple aliases to one runtime and keeps package scopes distinct from
     acme: 'local:../acme',
     'acme-common': 'local:../acme-common',
   };
-  const suite = { kind: 'shard', shardType: 'runtime', name: 'suite', version: '1.0.0', shards };
+  const suite = {
+    kind: 'shard',
+    shardType: 'runtime',
+    name: 'suite',
+    version: '1.0.0',
+    shards,
+    build: { privateShards: Object.keys(shards) },
+  };
   put('Shards/suite/uapkg.json', suite);
   put('uapkg.json', {
     ...project,
@@ -227,11 +241,17 @@ it.each([true, false])(
     expect(read(`${bindings}/${suite}/include/uapkg/suite.h`)).toContain('namespace pkg { namespace suite = ');
     expect(exists('Source/UapkgIndex')).toBe(indexing);
     if (indexing) {
-      const aliases = readdirSync(join(game, '.uapkg/state/i'), { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name);
-      expect(aliases).toHaveLength(2); // The game does not see the two internal branches.
-      for (const key of aliases) expect(read(`.uapkg/state/i/${key}/binding.h`)).toContain('= ::uapkg_runtime_');
+      // Runtime implementation views are separate. Only the two direct facades belong to Game.
+      const gameBindings = readdirSync(join(game, '.uapkg/state/i'))
+        .filter((key) => /^[a-f0-9]+$/.test(key))
+        .map((key) => read(`.uapkg/state/i/${key}/binding.h`))
+        .filter((header) => header.includes('namespace uapkg_shard_Game_'));
+      expect(gameBindings).toHaveLength(2);
+      for (const id of [suite, common])
+        expect(gameBindings.join('\n')).toContain(
+          `namespace uapkg_shard_Game_${id} = ::uapkg_runtime_${runtimeKey(id, nodes)};`,
+        );
+      for (const id of branches) expect(read(rules)).toContain(`("UapkgRt_${suiteKey}", "${id}")`);
     }
     const original = read('uapkg.lock');
     await install(['--frozen']);
@@ -288,22 +308,25 @@ it('routes nested consumer imports through the embedded graph and pins them in f
   const child = 'Shards/Framework1/uapkg.json';
   const shared = 'Shards/CommonRuntime/uapkg.json';
   const consumer = { conditions: [{ target: 'Game', privateDependencyModuleNames: ['Json'] }] };
-  put(child, { ...JSON.parse(read(child)), build: consumer });
+  put(child, { ...JSON.parse(read(child)), build: { ...consumer, publicShards: ['runtime'] } });
   put(shared, { ...JSON.parse(read(shared)), build: { dynamicallyLoadedModuleNames: ['ImageWrapper'] } });
   await install();
   const { legacy, pricing } = routes();
   const map = bindings + '/bindings.json';
   const before = read(map);
   const { nodes } = JSON.parse(before);
-  expect(nodes[legacy[1]].build).toEqual(consumer);
-  expect(nodes[pricing[1]].build).toBeUndefined();
+  expect(nodes[legacy[1]].build).toEqual({ ...consumer, publicShards: ['runtime'] });
+  expect(nodes[pricing[1]].build).toEqual({ publicShards: ['runtime'] });
   expect(nodes[legacy[2]].build).toEqual({ dynamicallyLoadedModuleNames: ['ImageWrapper'] });
   const key = runtimeKey(legacy[2], nodes);
   expect(getRules(key)).toContain('ImageWrapper');
   await install(['--frozen']);
   const lock = read('uapkg.lock');
   put(shared, { ...JSON.parse(read(shared)), build: consumer });
-  put(child, { ...JSON.parse(read(child)), build: { privateDependencyModuleNames: ['Engine'] } });
+  put(child, {
+    ...JSON.parse(read(child)),
+    build: { publicShards: ['runtime'], privateDependencyModuleNames: ['Engine'] },
+  });
   await install(['--frozen'], 1);
   expect(read(map)).toBe(before);
   expect(read('uapkg.lock')).toBe(lock);
@@ -315,9 +338,7 @@ it('routes nested consumer imports through the embedded graph and pins them in f
   expect(moduleNames()).toEqual(['UapkgRt_' + key]);
   expect(graph().nodes[next[2]].build).toEqual(consumer);
   expect(getRules(key)).toContain(`Uapkg.ConfigureRuntime(this, "${next[2]}", ConditionalAddModuleDirectory)`);
-  expect(graph().nodes[next[1]].build).toEqual({
-    privateDependencyModuleNames: ['Engine'],
-  });
+  expect(graph().nodes[next[1]].build).toEqual({ publicShards: ['runtime'], privateDependencyModuleNames: ['Engine'] });
   await install(['--frozen']);
 });
 
@@ -366,7 +387,11 @@ it('shares one runtime through two framework versions and removes stale units wh
   expect(original[0]).toContain('#define UAPKG_RUNTIME uapkg_runtime_' + key);
   expect(read(bindings + '/' + id + '/binding.h')).toContain('= ::uapkg_runtime_' + key);
   expect(read(bindings + '/' + id + '/runtime.h')).toContain('Shards/CommonRuntime/include/shard.h');
-  expect(read(registration(key))).toContain(`IMPLEMENT_MODULE(FDefaultModuleImpl, UapkgRt_${key})`);
+  expect(read(registration(key))).toContain(`IMPLEMENT_MODULE(FUapkgRt_${key}, UapkgRt_${key})`);
+  expect(read(registration(key))).toContain('SupportsDynamicReloading() override { return false; }');
+  expect(read('Plugins/uapkg/UapkgShardRules/Source/Private/UapkgShardRules.cpp')).toContain(
+    'LoadModuleChecked(Runtime)',
+  );
   expect(read(rules)).toContain('owner.PrivateDependencyModuleNames.Add(module)');
   expect(original[0]).toContain(`#define UAPKG_EXPORT UAPKGRT_${key.toUpperCase()}_API`);
 
@@ -417,6 +442,32 @@ it('isolates distinct checkouts of the same version and changes identities on ve
   expect(runtimeKey(next.pricing[2])).not.toBe(fork);
   expect(exists(moduleRoot(fork))).toBe(false);
   expect(moduleNames()).toHaveLength(2);
+});
+
+it('keeps explicit visibility across sync, frozen installs and changes to preprocessor guards', async () => {
+  put('uapkg.json', { ...project, shards: { shop: 'local:Shards/shop' } });
+  runtimeShard('shop', ['inventory']);
+  runtimeShard('inventory');
+  const manifest = 'Shards/shop/uapkg.json';
+  const conditions = [
+    { withEditor: true, publicShards: ['inventory'] },
+    { withEditor: false, privateShards: ['inventory'] },
+  ];
+  put(manifest, { ...JSON.parse(read(manifest)), build: { conditions } });
+  await install();
+  const header = 'Shards/shop/include/shard.h';
+  const original = read(header);
+  const lock = read('uapkg.lock');
+  put(header, original + '#if WITH_EDITOR\n#include "uapkg/deps/inventory/shard.h"\n#endif\n');
+  await fixtureCli(game, ['sync', '--json']);
+  const { consumers, nodes } = graph();
+  const shop = consumers[0].shards.shop;
+  expect(nodes[shop].build.conditions).toEqual(conditions);
+  const edge = shop + '_' + nodes[shop].dependencies[0];
+  expect(read(bindings + '/' + shop + '/runtime.h')).toContain('defined(UAPKG_PUBLIC_' + edge + ')');
+  expect(units().some((unit) => unit.includes('defined(UAPKG_PRIVATE_' + edge + ')'))).toBe(true);
+  await install(['--frozen']);
+  expect(read('uapkg.lock')).toBe(lock);
 });
 
 it('refreshes nested translation units without indexing or lock changes on frozen installs', async () => {
@@ -499,7 +550,11 @@ it('keeps the same transitive module when switching between vendored and machine
 it.each(['plugin', 'shard'])(
   'installs runtime dependencies for a standalone %s without writing project modules',
   async (kind) => {
-    put('uapkg.json', { ...project, kind, ...(kind === 'shard' && { shardType: 'embedded' }) });
+    put('uapkg.json', {
+      ...project,
+      kind,
+      ...(kind === 'shard' && { shardType: 'embedded', build: { publicShards: ['legacy', 'pricing'] } }),
+    });
     if (kind === 'plugin') put('Game.uplugin', { FileVersion: 3 });
     else put('include/shard.h', '#pragma once\n');
     await install(['--dry-run']);

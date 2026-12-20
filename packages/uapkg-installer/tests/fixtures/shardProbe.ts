@@ -40,6 +40,7 @@ namespace UAPKG_EMBEDDED { int* Counter() { static int Value = 0; return &Value;
       directory,
       name,
       version: '1.0.0',
+      build: { publicShards: ['counter'] },
       shards: { counter: name === 'via-modern' ? 'v2' : 'v1' },
     };
     await put(

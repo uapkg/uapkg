@@ -49,3 +49,5 @@ export type { UnixTimestamp } from '#common-schema/primitives/UnixTimestamp.ts';
 export { UnixTimestampSchema } from '#common-schema/primitives/UnixTimestamp.ts';
 export type { VersionRange } from '#common-schema/primitives/VersionRange.ts';
 export { VersionRangeSchema } from '#common-schema/primitives/VersionRange.ts';
+
+export * from '#common-schema/experimental/Experiments.ts';

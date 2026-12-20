@@ -8,12 +8,24 @@ A shard is a C++ source package. Every shard declares `"kind": "shard"` and one
 | `embedded`  | One copy of each resolved instance per consuming Unreal module                            | `UAPKG_EMBEDDED` |
 | `runtime`   | One generated Unreal module per resolved instance, shared across its callers in a process | `UAPKG_RUNTIME`  |
 
+Both kinds can use Unreal APIs. Callers of the same runtime share its static
+state, such as a test registry. Each caller can still create its own instances
+of a class, such as one inventory per player. See [Choose an owner for runtime state](#choose-an-owner-for-runtime-state).
+
+**Who keeps a stored `UObject` alive?** In either kind of shard, a raw pointer
+or `TObjectPtr` in an ordinary C++ field does not keep the object alive on its
+own. Use `TWeakObjectPtr` for a cache and check `Get()` before use. If the
+object must stay alive, see [UObject references and garbage collection](#uobject-references-and-garbage-collection)
+for ownership options.
+
 Both types use `include/shard.h` and optional supporting headers. Put translation units
 under `src/`, including subdirectories. An embedded shard can be header-only.
-A runtime shard needs at least one `.cpp` file and can declare
-[private reflected types](#declare-private-reflected-types). Use a plugin for
-public reflected APIs, assets, custom module rules, descriptors or automatic lifecycle hooks.
-If a shard stores engine objects, see [UObject references and garbage collection](#uobject-references-and-garbage-collection).
+A runtime shard needs at least one `.cpp` file. Both kinds can use existing Unreal
+types. Declaring new reflected types in runtime shards requires the
+[experimental runtime reflection opt-in](experimental/runtime-shard-reflection.md)
+along the entire dependency chain. It is disabled by default. Use a plugin for
+asset-facing types, assets, custom module rules, descriptors or installation hooks.
+For process-level initialization, see [Runtime lifecycle](#runtime-lifecycle).
 
 ## Author a shard
 
@@ -183,7 +195,10 @@ Another shard with the same declaration calls `deps::core::NextCounter()`.
 Other consumers can choose their own aliases while using the same resolved
 runtime and state.
 
-Use the same call syntax for both types. In a runtime, dependency aliases are available only to implementation files.
+Embedded and runtime shards use the same call syntax. For each target,
+aliases for dependencies in [`build.publicShards`](#declare-shard-visibility)
+are available in both public headers and implementation files. Aliases for
+`build.privateShards` are available only in implementation files.
 
 | Dependency                       | Game or plugin                            | Inside another shard                     |
 | -------------------------------- | ----------------------------------------- | ---------------------------------------- |
@@ -209,7 +224,8 @@ A shard named `pricing` can declare another shard in its own manifest.
   "shardType": "embedded",
   "name": "pricing",
   "version": "1.0.0",
-  "shards": { "common": "^2.0.0" }
+  "shards": { "common": "^2.0.0" },
+  "build": { "publicShards": ["common"] }
 }
 ```
 
@@ -242,8 +258,11 @@ up their own storage when their owner is destroyed.
 **Should the object stay alive just because the shard remembers it?** A raw
 `UObject*` or a `TObjectPtr` field in a plain C++ class does not keep the object
 alive on its own. This also applies to elements of a `TArray` in that class.
-Embedding the class in a reflected component does not make its fields visible
-to the garbage collector.
+For example, a reachable component might store an ordinary C++ inventory
+that contains a reflected `USTRUCT`. Unreal cannot automatically traverse
+the inventory to reach the struct's `UPROPERTY` references. Passing the
+same object through an ordinary C++ function leaves its reflection information
+intact. Its lifetime depends on which references Unreal can reach.
 
 | Use case                                       | How to hold the reference                                                                       |
 | ---------------------------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -255,8 +274,10 @@ to the garbage collector.
 
 The examples below use `CoreUObject`. Declare it in
 [`build.privateDependencyModuleNames`](#request-unreal-modules-for-embedded-code)
-for embedded code or a runtime implementation. If the runtime exposes these
-types in its public header, use [`build.publicDependencyModuleNames`](#declare-engine-modules-and-runtime-dependencies).
+for embedded code or a runtime that uses existing UObject types without declaring
+its own reflected types. Runtime shards with private reflection get `CoreUObject`
+automatically. If the runtime exposes engine types from that module in its public
+header, use [`build.publicDependencyModuleNames`](#declare-engine-modules-and-runtime-dependencies).
 
 ### Cache an item without extending its lifetime
 
@@ -399,7 +420,7 @@ generated bindings. The same words are valid package names under `pkg` or `org`.
 
 Suppose two incompatible versions of a testing framework need one test registry.
 Keep the framework code in each version's ordinary `include/` and `src/`. Declare
-`"shards": { "common": "^1.0.0" }` in both framework versions. When both resolve
+`"shards": { "common": "^1.0.0" }` and add "common" to `build.privateShards` in both framework versions. When both resolve
 to the same release from the same registry, they share the test registry object.
 Another framework requiring Common v2 gets separate storage. To develop with
 sibling checkouts, use `"shards": { "common": "local:../Common" }`.
@@ -486,7 +507,8 @@ For example, a registry runtime can use an embedded counter to assign keys.
   "shardType": "runtime",
   "name": "registry",
   "version": "1.0.0",
-  "shards": { "counter": "^3.0.0" }
+  "shards": { "counter": "^3.0.0" },
+  "build": { "privateShards": ["counter"] }
 }
 ```
 
@@ -510,7 +532,7 @@ directly declares Registry calls `Uapkg.AddShard(this, "registry", ConditionalAd
 - If Registry reaches the same Counter v3 instance by two paths, that module compiles it once.
 - Another runtime or the game embedding v3 directly gets its own counter.
 - If Counter depends on another runtime, Registry links that runtime. Its callers need no extra declarations.
-- Dependency aliases are private to the runtime implementation. Keep dependency types out of exported interfaces. Cycles are rejected.
+- The [visibility rules](#declare-shard-visibility) determine which runtime dependencies propagate to callers. Cycles are rejected.
 
 ### Declare engine modules and runtime dependencies
 
@@ -527,7 +549,8 @@ details. For example, another runtime shard can expose `FJsonObject`, use
   "version": "1.0.0",
   "shards": { "common": "local:../Common" },
   "build": {
-    "publicDependencyModuleNames": ["Core", "Json"],
+    "privateShards": ["common"],
+    "publicDependencyModuleNames": ["Json"],
     "privateDependencyModuleNames": ["Projects"]
   }
 }
@@ -549,10 +572,14 @@ namespace UAPKG_RUNTIME {
 
 - The helper links `Json` into direct consumers of Reporting. `Projects` stays
   private to Reporting. The project does not need to repeat these declarations.
-- Omitting `build` uses public `Core` and private
-  `CoreUObject` and `Engine`. Providing `build` replaces those lists. `Core`
-  is added publicly unless you explicitly list it. Private reflection adds
-  `CoreUObject` privately unless the runtime already links it. Use each module name once.
+- Omitting `build` has the same effect as `"build": {}`. Every runtime gets
+  `Core` publicly by default. You can explicitly list it as private instead.
+- uapkg adds `CoreUObject` privately when it detects [experimental private reflection](experimental/runtime-shard-reflection.md#declare-private-reflected-types),
+  unless you already declared it. Public reflection makes `CoreUObject` public.
+  Including engine headers alone does not trigger detection.
+- Declare `Engine` and any other modules your code uses explicitly. For example,
+  add `"privateDependencyModuleNames": ["Engine"]` under `build` if only the
+  implementation needs `UTextureRenderTarget2D`.
 
 ### Select dependencies for an Unreal target
 
@@ -601,7 +628,8 @@ The last condition follows Unreal's `WITH_DEV_AUTOMATION_TESTS` build flag.
 In UE 5.7.3 this normally includes Debug, DebugGame and Development and excludes
 Test and Shipping. Target rules can override those defaults. Use `false` to
 select the inverse. The condition does not run tests or exclude source files.
-Guard code that uses the test-only dependency in the runtime implementation.
+Guard code that uses the test-only Unreal dependency in the runtime implementation.
+See [conditional imports](#conditional-imports).
 
 ```cpp
 #if defined(REPORTING_TEST_JSON)
@@ -609,7 +637,7 @@ Guard code that uses the test-only dependency in the runtime implementation.
 #endif
 ```
 
-Each rule needs at least one filter and at least one module or definition.
+Each rule needs at least one filter and at least one module, shard or definition (or a reflection header with the experiment enabled).
 Runtime shards support all four settings under `build` and on individual rules.
 
 - `publicDependencyModuleNames` makes matching libraries available to the runtime and its direct consumers. Keep conditional declarations in public
@@ -630,87 +658,121 @@ per target. Mutually exclusive rules can give a flag different values.
 `publicDefinitions` is rejected because two runtime versions can reach the
 same consumer. Put project-wide flags in the owning Unreal module instead.
 
-### Declare private reflected types
+### Declare shard visibility
 
-For a runtime shard, put declarations in **`src/reflection.h`** at file scope.
-Keep `reflection.generated.h` as the last include. Write the include even
-though the file itself is generated by Unreal. Do not ship generated headers.
+When authoring an embedded or runtime shard, list every direct dependency in
+`shards` with its source and in `build` with its visibility. The CLI maintains
+both entries. A new dependency defaults to `privateShards`. Use `--public` to
+expose one in a header. Project and plugin authors keep using `Uapkg.AddShard`
+or `Uapkg.AddShards` in their module rules.
 
-```cpp
-// src/reflection.h
-#pragma once
-#include "CoreMinimal.h"
-#include "reflection.generated.h"
-
-USTRUCT()
-struct FCounter
-{
-    GENERATED_BODY()
-
-    UPROPERTY()
-    int32 Value = 0;
-};
-
-UCLASS(Transient)
-class UCounterStore : public UObject
-{
-    GENERATED_BODY()
-
-public:
-    UPROPERTY()
-    FCounter Counter;
-
-    UFUNCTION()
-    int32 Next() { return ++Counter.Value; }
-};
+```shell
+uapkg add --shard @acme/inventory --public
+uapkg add --shard logging
 ```
 
-The generated runtime includes the private types before each implementation
-file. Use their original names inside `UAPKG_RUNTIME`. Export a function such as
-`UAPKG_EXPORT int32 FirstValue();` from `include/shard.h`.
+For Shop, the resulting manifest could look like this.
 
-```cpp
-// src/Counter.cpp
-namespace UAPKG_RUNTIME
+```json
 {
-    int32 FirstValue()
-    {
-        return NewObject<UCounterStore>()->Next();
-    }
+  "kind": "shard",
+  "shardType": "runtime",
+  "name": "shop",
+  "version": "1.0.0",
+  "shards": { "@acme/inventory": "^2.0.0", "logging": "^1.0.0" },
+  "build": {
+    "publicShards": ["@acme/inventory"],
+    "privateShards": ["logging"]
+  }
 }
 ```
 
-Run `uapkg sync` after adding, editing or removing `src/reflection.h`.
-uapkg generates a private header with a unique filename and concrete type
-names per resolved runtime. It supplies C++ aliases in the runtime namespace
-and leaves Unreal's `bAllowUETypesInNamespaces` setting unchanged.
+Use package names in both lists, even when a dependency has a C++ alias.
+Updating a version preserves visibility. Explicitly passing `--public` promotes existing private declarations and retains their target filters. `uapkg remove --shard logging`
+removes its source and all matching visibility entries, including conditional
+ones. It keeps any other settings in those conditions.
 
-- Use literal, unconditional declarations at file scope. Start each UHT
-  declaration on its own line. Include required Unreal headers directly.
-  Use `UENUM()` with `enum class`, and declare both the U and I classes of
-  a `UINTERFACE`. For a standalone dynamic delegate, add `UDELEGATE()`.
-- Inside this header, uapkg rewrites matching identifier tokens, including
-  references between declarations. Avoid unrelated uses of those names,
-  declarations hidden in macros and shard-relative includes. Keep method bodies
-  that need the concrete type name, such as constructors, in the header.
-- Keep these types out of `include/shard.h`, asset references, saved object
-  paths and other modules' reflected declarations. Their names can change
-  when the resolved runtime changes. Do not include `src/reflection.h` directly.
-  Embedded shards may use existing engine types but cannot declare reflected types.
-- `VMODULE` requires an engine with Verse interop support. The UE 5.7.3 installed
-  build used for testing lacks `VerseInteropMacros.h`. Ordinary Unreal reflection
-  has no such dependency.
+Shop can return a plain C++ pointer in `include/shard.h`.
 
-When updating the recognized declarations, check UE 5.7.3 under `Engine/Source`.
-UnrealBuildTool discovers headers using `ReflectionMarkupRegex` in
-`Programs/UnrealBuildTool/System/SourceFileMetadataCache.cs`. Member and body
-macros are in `Runtime/CoreUObject/Public/UObject/ObjectMacros.h`. Dynamic
-delegates and additional keywords come from `Programs/Shared/EpicGames.UHT/Parsers/`.
+```cpp
+#pragma once
+#include "uapkg/deps/@acme/inventory/shard.h"
+
+namespace UAPKG_RUNTIME
+{
+    using FInventory = deps::org::acme::inventory::FInventory;
+    UAPKG_EXPORT FInventory* GetInventory();
+}
+```
+
+A game that adds only Shop can call
+`uapkg::pkg::shop::GetInventory()->AddItem(1)` on a valid instance. The
+generated rules link Inventory and its public dependencies transitively. They
+stop at private dependencies such as Logging, even when Logging exports its
+own functions. Each resolved runtime instance links once per consumer.
+Callers get a top-level `uapkg::` alias only for shards they add directly.
+
+Use `publicShards` for dependencies referenced in `include/`, including
+inline implementations. Use `privateShards` for dependencies needed only
+by `src/`. Both lists work for embedded shards, which compile inside the
+consuming module. A runtime can embed another shard only privately because
+its embedded state belongs to that runtime module. To expose the functionality,
+export a runtime function that calls the embedded implementation.
+
+### Conditional imports
+
+Move a dependency from the unconditional list into `build.conditions` to
+select it per target. For example, Shop exposes Inventory in Editor and
+uses it internally elsewhere. Its Inspector dependency exists only in Editor.
+
+```json
+{
+  "shards": { "@acme/inventory": "^2.0.0", "inspector": "^1.0.0" },
+  "build": {
+    "conditions": [
+      {
+        "withEditor": true,
+        "publicShards": ["@acme/inventory", "inspector"]
+      },
+      {
+        "withEditor": false,
+        "privateShards": ["@acme/inventory"]
+      }
+    ]
+  }
+}
+```
+
+Use any of the five [target filters](#declare-engine-modules-and-runtime-dependencies).
+Each dependency can appear only once per matching target. A dependency with
+no matching rule stays resolved in the lockfile and out of that target's
+build through this parent. Run `uapkg install` after manifest changes.
+Switch targets without reinstalling.
+
+In `include/shard.h`, guard the literal include and the public declarations
+that need it. In `src/` the Inventory dependency is available on both targets.
+
+```cpp
+#if WITH_EDITOR
+#include "uapkg/deps/@acme/inventory/shard.h"
+#include "uapkg/deps/inspector/shard.h"
+
+namespace UAPKG_RUNTIME
+{
+    UAPKG_EXPORT void Inspect(deps::org::acme::inventory::FInventory* Inventory);
+}
+#endif
+```
+
+UnrealBuildTool selects the build rules. The C++ preprocessor evaluates
+the guards around literal includes. Keep them aligned. Macro-generated
+uapkg include paths are unsupported. The CLI diagnoses simple same-file
+literal macros where it can recognize them.
 
 ### Build and maintain runtime shards
 
-Run `uapkg install` from the host project after changing a dependency, the
-entry headers or module settings. The installer generates
+Run `uapkg install` from the host project after changing dependencies or
+module settings. The installer generates
 `Source/UapkgShardRuntime/UapkgRt_<id>/` for each resolved runtime. The helper
 adds the appropriate private dependencies when a module calls `Uapkg.AddShard`.
 Unreal skips runtimes reachable only through disabled plugins. The installer
@@ -740,7 +802,7 @@ target. uapkg leaves Unreal's `Binaries/` and `Intermediate/` directories alone.
   and storage, even when two checkouts have identical package names and versions.
   Embedded shard state remains isolated by module and resolved instance.
 - Use relative includes and export cross-module functions with `UAPKG_EXPORT`.
-  Keep reflected declarations private. Avoid static initialization with side effects.
+  Avoid static initialization with side effects.
 - The build map stores direct dependencies. Multiple paths to the same runtime
   produce one generated module. Each active runtime adds Editor compilation,
   linking and debug symbol costs. A monolithic Game links them into its executable.
@@ -809,11 +871,335 @@ instance. Patches belong to the project in `patchedDependencies`. Run
 `uapkg install` after adding or removing C++ source files or entry headers to regenerate wrappers.
 Patch capture includes new files under `include/` and `src/` by default.
 
+## Runtime lifecycle
+
+**Each resolved runtime shard initializes once when first required and stays
+loaded until normal application shutdown.** Unreal's module manager owns the
+module. This applies to ordinary C++ runtimes too. You only need
+`src/lifecycle.cpp` for [custom callbacks](#optional-module-callbacks) and
+[operation guards](#guard-a-runtime-operation).
+
+All paths to the same resolved instance share one module. For example, Inventory
+might use Ledger v1 directly while Crafting reaches it through Pricing and Tax.
+[Unloading Inventory](#unloading-a-consumer-plugin) leaves Crafting's path to
+Ledger intact. Ledger v2 has a separate module and state. A runtime used only
+by a plugin that never loads can stay dormant.
+
+### Choose an owner for runtime state
+
+Start with an ordinary C++ object when a resource belongs to a caller.
+For example, the `inventory` runtime can expose a session in `include/shard.h`.
+
+```cpp
+namespace UAPKG_RUNTIME
+{
+    class FSession
+    {
+    public:
+        int AddItem() { return ++ItemCount; }
+
+    private:
+        int ItemCount = 0;
+    };
+}
+```
+
+Each consuming module can hold a session as a member.
+
+```cpp
+#include "Modules/ModuleInterface.h"
+#include "uapkg/inventory.h"
+
+class FShopModule final : public IModuleInterface
+{
+    uapkg::pkg::inventory::FSession Inventory;
+};
+```
+
+Two modules using the same resolved runtime share the code and the C++ type.
+Each session starts at zero. Pass a session by reference when another caller
+should work with the same data, and keep the owner alive until that work ends.
+Different resolved versions have distinct C++ types. Convert at the boundary
+when you need to exchange data between them.
+
+Use constructors and destructors (RAII) to pair acquisition with release.
+Choose an owner whose lifetime matches the resource, such as a player, world
+or module. For example, a database connection can close when its session
+ends. If release requires an engine service, close it while that service is
+still available. A module member's destructor may run too late.
+
+Reserve runtime statics for deliberately shared data. Every caller of the
+same resolution sees that state, including multiple PIE worlds in one process.
+Neither a session nor a pure function needs lifecycle callbacks.
+
+### Unloading a consumer plugin
+
+Even after the last consumer unloads, Ledger keeps its counter and caches.
+When Inventory reloads, its new session sees the existing counter. The runtime
+does not restart. Keep per-plugin state in a session if it should reset on
+reload. Clearing a shared cache during plugin cleanup affects every caller.
+
+If your plugin supports dynamic unloading, finish its cleanup before Unreal
+unloads its code. Use the plugin's `ShutdownModule()` or an earlier point
+while the services you need are still available.
+
+1. Stop accepting new work. Unregister the plugin's delegates, timers and
+   callbacks, including any registered with the shared runtime.
+2. Cancel or finish queued work, wait for in-flight callbacks to return and
+   join the plugin's workers. Nothing should still be executing plugin code
+   or scheduled to call it later.
+3. Clear any references the runtime or other consumers hold to plugin-owned
+   objects. Then release the plugin's sessions and other resources. Leave
+   shared resources available to the remaining consumers.
+
+**A cancelled callback can outlive the plugin.** For example, Unreal can
+destroy a ticker delegate on a later tick even after `FTSTicker::RemoveTicker`
+returns. Its destructor or a captured object's deleter may need code in the
+plugin DLL. Arrange for that storage to be destroyed while the DLL is still
+loaded, or let a longer-lived module own the delegate and its captures.
+Disconnect access to the plugin before unloading it. If you cannot guarantee
+safe destruction, keep the plugin code loaded.
+
+Runtime guards cannot keep a consumer DLL loaded. At application exit,
+engine services may already be stopping when `ShutdownModule()` runs.
+Remove registrations that depend on those services earlier. On reload,
+register again once the required services are ready.
+
+In a monolithic build, Unreal can restart the consumer module while its code
+stays in the executable. Keep state that should reset on reload in module
+members or sessions. Static variables can survive the reload.
+
+### Optional module callbacks
+
+For resources shared by the whole runtime, such as a worker, delegate or
+cache, define any of these zero-argument functions in `src/lifecycle.cpp`.
+Use that exact lowercase path and the runtime namespace. Leave out callbacks
+you do not need. Run `uapkg sync` after adding or removing the file.
+
+```cpp
+namespace UAPKG_RUNTIME
+{
+    void Startup()             { /* Open a process-level cache. */ }
+    void EngineReady()         { /* Register engine delegates. */ }
+    void EngineStopRequested() { /* Signal workers that use engine services. */ }
+    void EngineStopping()      { /* Unregister delegates and release engine resources. */ }
+    void ShutdownRequested()   { /* Wake the cache worker and ask it to stop. */ }
+    void Shutdown()            { /* Join the worker, then flush and close the cache. */ }
+}
+```
+
+Two versions have independent callbacks. Two paths to the same instance share
+one set of callbacks. Embedded shards have no callbacks, but their active
+dependencies participate in the order. These C++ functions run in Unreal on
+the game thread. Installation and packing never execute them.
+
+| Callback              | What callers can rely on                                                                                                                            |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Startup`             | Selected runtime dependencies have started. The engine and a playable world may still be absent.                                                    |
+| `EngineReady`         | Unreal has reached `OnPostEngineInit`. Dependencies have completed their engine callbacks. A runtime loaded later catches up when its module loads. |
+| `EngineStopRequested` | At `OnEnginePreExit`, all runtimes stop accepting new guarded engine work. Signal cancellation and return promptly.                                 |
+| `EngineStopping`      | After all engine stop requests, each runtime waits for its own guarded engine work and releases engine resources in reverse startup order.          |
+| `ShutdownRequested`   | During Unreal's `PreUnloadCallback()` pass, new guarded runtime calls are closed. Wake runtime workers and return promptly.                         |
+| `Shutdown`            | Unreal runs `ShutdownModule()` in reverse startup order. Each runtime waits for its own guarded calls before final cleanup.                         |
+
+**Signal first, clean up later.** If a parent worker is blocked inside a
+dependency, the dependency may need to wake it. Waiting in the parent's
+request callback would prevent Unreal from reaching the dependency's request.
+Keep both request callbacks short. Do not join workers, wait for another
+module's cleanup or free resources that could still be in use there.
+
+Unreal owns module shutdown. The dependency graph determines which runtimes
+start, but it cannot extend another module's lifetime. This applies to regular
+plugins and dynamically loaded services too. A service loaded after your
+runtime may shut down first. It can also stop accepting calls during its own
+pre-unload callback. Release registrations while the provider is usable, for
+example in the owning session or in `EngineStopping`. Avoid calling a cached
+module interface during final cleanup. A loaded module can already be
+stopping, and guarded calls into dependencies can return their fallback.
+
+Without engine initialization, such as in some tools, only `Startup`,
+`ShutdownRequested` and `Shutdown` may run. No callback is guaranteed after a crash. Avoid loading additional
+modules during teardown. These guarantees exclude Live Coding and dynamic
+unloading of the generated runtime module itself. Declare any engine modules
+your code uses under `build` as usual.
+
+### Automatic and explicit startup
+
+Keep using `Uapkg.AddShard` or `Uapkg.AddShards` in the consuming module.
+UnrealBuildTool collects the actual selections for the target, follows the
+active public and private edges and generates a plan under `Intermediate`.
+The bootstrap schedules dependencies ahead of the consumer's loading phase.
+Some early loading-screen phases are optional, so their dependencies can
+start together after configuration loads. Disabled plugins and unselected
+shards do not trigger startup.
+
+After the bootstrap registers, a game-thread load also prepares dependencies
+just before the consumer enters `StartupModule()`. This covers phase `None`
+modules, plugins mounted explicitly and consumers loaded ahead of their
+usual phase. You can load these modules normally. Dependencies used only by
+a dormant module stay dormant. A runtime shared with another module starts
+when the first consumer needs it.
+
+**If your module can run before the bootstrap**, call the helper first in
+`StartupModule()`. In particular, use it for `EarliestPossible` consumers.
+Unreal can start project modules before plugins in that phase.
+
+```cpp
+#include "uapkg/lifecycle.h"
+
+void FInventoryModule::StartupModule()
+{
+    uapkg::StartRuntimes();
+}
+```
+
+The helper is safe to call more than once. Unreal handles shutdown. If you
+also consume a package named `lifecycle`, include `uapkg/lifecycle.hpp` for the
+helper and `uapkg/lifecycle.h` for the package.
+
+When the bootstrap detects a consumer that finished startup with missing
+runtimes, its warning lists the module, loading phase and package versions.
+The warning can arrive after the first failing call. A later load can also
+leave a dependency shutting down before its consumer. Use the helper even if
+another enabled plugin happens to initialize the same dependency first.
+
+### Constructors and nested loads
+
+Keep runtime-dependent work out of static initializers and class default
+object constructors. Unreal may create a class default object while the
+loader is processing registrations, or even before a manual load is requested.
+Calling the helper in `StartupModule()` cannot protect those earlier calls.
+Set plain defaults in the constructor and access the runtime from module
+startup or a later method. Wait for `EngineReady` when using engine services.
+
+A startup callback can load an independent module on the game thread. Avoid
+loading a consumer that depends on the runtime currently starting. Defer that
+load until the callback returns to prevent a circular initialization.
+
+### Check readiness before using engine services
+
+An early caller can bring forward a shared runtime and its dependencies.
+Other consumers keep their own phases. For example, adding an early plugin
+can cause a store that previously started after engine initialization to
+start before `GEngine` exists. Keep engine-dependent work in `EngineReady`.
+
+Runtimes with `src/lifecycle.cpp` expose four queries. `lifecycle::IsStarted()`
+becomes true after `Startup` returns and clears when runtime shutdown begins.
+`lifecycle::IsEngineReady()` becomes true after `EngineReady` returns and
+clears when engine stopping begins. `lifecycle::IsEngineStopping()` is true
+from engine stopping through final shutdown. `lifecycle::IsShutdownRequested()`
+is true once runtime shutdown starts. Inside another shard, use the same functions through
+`deps::pkg::store::lifecycle`.
+
+```cpp
+#include "uapkg/store.h"
+
+bool CanUseStoreServices()
+{
+    return uapkg::pkg::store::lifecycle::IsEngineReady();
+}
+```
+
+These queries are snapshots. The state can change immediately after a query.
+A playable world has its own lifetime. Inspect existing worlds as needed
+and use world initialization and cleanup delegates to track later changes,
+including multiple Play In Editor sessions.
+
+### Guard a runtime operation
+
+For a runtime with `src/lifecycle.cpp`, put a guard at the top of a function
+that needs a resource owned by that runtime. Use the guard in the shard's
+own C++ source or inline API. Callers keep using the same function.
+
+```cpp
+namespace UAPKG_RUNTIME
+{
+    void FlushCache()
+    {
+        UAPKG_REQUIRE_STARTED();
+        Cache.Flush();
+    }
+
+    int GetItemCount()
+    {
+        UAPKG_REQUIRE_ENGINE_READY(-1);
+        return Inventory->GetItemCount();
+    }
+}
+```
+
+An unavailable operation returns immediately. Use empty parentheses for
+`void` or supply a fallback value appropriate for the return type. Choose
+a value callers can distinguish from a successful result. Pure functions
+that work at any phase need no guard.
+
+| Runtime phase                                                     | `UAPKG_REQUIRE_STARTED` | `UAPKG_REQUIRE_ENGINE_READY` |
+| ----------------------------------------------------------------- | ----------------------- | ---------------------------- |
+| Before or during `Startup`                                        | Return fallback         | Return fallback              |
+| After `Startup`, including inside `EngineReady`                   | Run                     | Return fallback              |
+| After `EngineReady` returns                                       | Run                     | Run                          |
+| From the start of engine stopping until runtime shutdown          | Run                     | Return fallback              |
+| From the start of runtime shutdown, including `ShutdownRequested` | Return fallback         | Return fallback              |
+
+The guard counts the operation until it leaves the enclosing C++ scope,
+including early returns. Keep it in the same block as the protected work.
+Each resolved version has independent counts. The runtime stops admitting
+engine operations and waits for existing ones to finish **before** calling
+`EngineStopping`. Runtime-only work drains before `Shutdown`. A guard does
+not serialize concurrent calls or make an Unreal API safe on worker threads.
+
+If the function queues a task, its guard ends when the function returns.
+Guard the task body separately. Stop producers and arrange cancellation
+before teardown. A worker that waits for its own cleanup callback creates
+a deadlock. For a blocking queue, signal its wake event in the matching
+request callback. For a long CPU loop, checking the stop query between
+batches is another option. Short operations can simply finish.
+
+The game thread can process queued completions while waiting
+when Unreal's task graph permits it. A stalled drain warns after one second
+and repeats every five seconds in logging builds. It keeps waiting to avoid
+destroying a resource still in use. **A worker that never returns can block
+the entire game on exit**, including in Shipping. Avoid holding locks needed by workers.
+The guards do not keep DLLs loaded or protect calls through stale pointers.
+
+### Diagnose early calls
+
+When logging is available, a skipped call reports the package, version,
+function, line, required phase and current phase. The generated Core-only
+`UapkgGuard` module buffers early warnings until the bootstrap can log them.
+Duplicate warnings can be grouped and a full buffer reports dropped warnings.
+Guard decisions and cleanup waits also apply in Shipping with logging disabled.
+
+On targets with CoreUObject and logging, the bootstrap can identify a
+class default object (CDO), its nested subobjects and the current constructor
+depth. Runtime shards need no extra Unreal dependency for this diagnostic.
+The current object and its outer chain cannot identify every enclosing
+constructor. Before the provider registers, constructor context may be
+unavailable. The guard checks the runtime phase even in a CDO. It cannot
+identify all C++ static initializers.
+
+Never cache a fallback in a function-local static. A first call made too
+early can keep that fallback for the rest of the process. Check readiness
+before the declaration, or initialize the value in the appropriate callback.
+
+```cpp
+int GetInitialItemCount()
+{
+    UAPKG_REQUIRE_ENGINE_READY(-1);
+    static const int InitialCount = Inventory->GetItemCount();
+    return InitialCount;
+}
+```
+
 ## Install, update and distribute
 
 Run `uapkg install` in the host project before generating project files or building.
-The CLI follows the declared dependency graph and creates a disabled rules-only plugin in
-`Plugins/uapkg/UapkgShardRules/`. Its helper reads project-specific bindings and
+The CLI generates `Plugins/uapkg/UapkgShardRules/`. Projects with runtime
+shards use its bootstrap module to load the selected runtimes through
+`FModuleManager` in dependency order. Embedded-only projects use the build
+rules without a bootstrap. Only projects with runtime callbacks need the
+generated `UapkgGuard` module.
+Its helper reads project-specific bindings and
 compiled source wrappers in `.uapkg/state/shards/` by default.
 [Vendored projects](vendoring.md) commit these files under `.uapkg/bindings/shards/`
 and build directly from a checkout. A consuming plugin requires a host
@@ -858,12 +1244,12 @@ registry that understands shard metadata.
 
 ## Refresh C++ sources offline
 
-| Change                                                                                         | Next step                    |
-| ---------------------------------------------------------------------------------------------- | ---------------------------- |
-| Edit an existing implementation or supporting header                                           | Build normally               |
-| Add, edit or remove a runtime shard's `src/reflection.h`                                       | Run `uapkg sync` and rebuild |
-| Add, rename, move or remove a `.cpp` under `src/`                                              | Run `uapkg sync` and rebuild |
-| Change dependencies, entry headers, aliases or module settings, or lose the installation state | Run `uapkg install`          |
+| Change                                                                          | Next step                    |
+| ------------------------------------------------------------------------------- | ---------------------------- |
+| Edit an implementation or an ordinary embedded shard header                     | Build normally               |
+| Change a reflection header or a runtime header under `include/`                 | Run `uapkg sync` and rebuild |
+| Add, rename, move or remove a `.cpp` under `src/`                               | Run `uapkg sync` and rebuild |
+| Change dependencies, aliases or module settings, or lose the installation state | Run `uapkg install`          |
 
 Run `uapkg sync` from the host project or a workspace member. It uses the
 installed graph and regenerates wrappers, runtime modules and enabled IDE
@@ -879,6 +1265,34 @@ package, consumer, added or removed files and the command to run. A cached
 Unreal makefile can skip the rules and silently miss an addition. **Run
 `uapkg sync` after a file list change even if the build reports that it is
 up to date.** Generated wrappers also report a missing source during compilation.
+
+### Live Coding on Windows
+
+For an edit to an existing C++ function, save the file and request a Live
+Coding build in the Editor (Ctrl+Alt+F11). If the change needs `uapkg sync`
+in the table above, run it first. Sync refreshes generated files without
+triggering compilation. For a new module or a change to the dependency
+graph, close the Editor, install, rebuild and reopen the project.
+
+Windows Live Coding can mistake two different DLLs for the same module
+when their sizes and executable headers match. On supported modular Win64
+Editor builds with Live Coding and MSVC, uapkg gives each resolved runtime
+a distinct Windows image version. The generated module supplies it without
+editing your target files. The shard's package version is unchanged.
+
+Each number comes from the runtime's own identity. Parents, children and
+traversal order do not enter the calculation. If two runtime IDs map to the
+same number, uapkg assigns the next free number in sorted ID order across
+the project's resolved runtimes. Adding or removing a competing ID can
+change that assignment. Repeated syncs with unchanged inputs keep the same
+numbers and leave identical generated files untouched.
+
+The build rules preserve explicit linker versions, module definition files
+and custom linker response files. They warn when these settings or an
+unsupported toolchain prevent automatic protection. If the Editor reports
+a DLL identity collision, Live Coding may report success while an edit is
+missing. Close the Editor, rebuild and reopen the project. If the warning
+persists, check the linker settings and use full builds for those runtimes.
 
 ## Inspect runtime sharing
 
@@ -911,8 +1325,9 @@ are actually built for each target.
 
 Run `uapkg install` in the Unreal project, then open the `.uproject` in Rider.
 Let Rider finish loading the Unreal model. Place the caret on a shard method in
-a consuming module and press **Ctrl+B** to navigate to its definition. Use
-**Ctrl+Space** for completion. The existing `Uapkg.AddShard` call is enough.
+a consuming module and use **Go to Declaration or Usages**. The shortcut depends
+on your keymap. Try **F12** if **Ctrl+B** starts a build. Use **Ctrl+Space** for
+completion. The existing `Uapkg.AddShard` call is enough.
 You do not need an IDE extension or another edit to the module's build rules.
 
 During project-file generation, UnrealBuildTool gives the editor a separate
@@ -921,6 +1336,14 @@ For example, Inventory and Crafting can both use Counter v2 with different
 preprocessor definitions. Both views open the **same physical source**. Saving
 through either path changes that source for every consumer, including other
 projects that use the same local checkout.
+
+Each runtime also gets its own IDE view with the authored implementation files
+and public and private reflection headers. Follow a call into the implementation and then
+navigate from a property use to its original declaration or between a reflected
+method declaration and its definition. This works for local
+and downloaded sources. The Solution sidebar may only list generated modules.
+A breadcrumb like `.uapkg/state/i/<key>/s/src/reflection/Store.h` leads through
+a link to the actual shard file. Editing that file edits the shard itself.
 
 The installer reads the project descriptor and the descriptors of resolved
 plugins with shards. It creates the following entries in the host project.

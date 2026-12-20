@@ -15,7 +15,7 @@ const integrity = 'sha256:' + 'b'.repeat(64);
 const project = (shards: Record<string, unknown>, overrides = {}) =>
   ManifestSchema.parse({ kind: 'project', name: 'game', version: '1.0.0', shards, overrides });
 
-function registry(edges: Record<string, Record<string, unknown>>) {
+function registry(edges: Record<string, Record<string, unknown>>, enabled: string[] = []) {
   const release = {
     meta: { publishedAt: 1 },
     releaseFiles: {
@@ -29,7 +29,11 @@ function registry(edges: Record<string, Record<string, unknown>>) {
         name,
         packageSource: { type: 'git', url: git },
         versions: {
-          '1.0.0': { ...release, shards: edges[name] },
+          '1.0.0': {
+            ...release,
+            shards: edges[name],
+            ...(enabled.includes(name) && { experimental: { runtimeShardReflection: true } }),
+          },
           ...(name === 'common' && { '2.0.0': release }),
         },
       }),
@@ -136,4 +140,25 @@ it('retains each override input and its consumer when paths converge', async () 
   const frozen = await resolver.resolve(root, { previousLockfile, frozen: true });
   if (!frozen.ok) throw new Error(JSON.stringify(frozen.diagnostics));
   expect(new LockfileSync().buildLockfile(frozen.value)).toEqual(previousLockfile);
+});
+
+it('checks every incoming edge before reusing a resolved runtime and scopes consent to one version', async () => {
+  const edges = { first: { common: '1.0.0' }, second: { common: '1.0.0' } };
+  const root = { ...project({ first: '*', second: '*' }), experimental: { runtimeShardReflection: true } };
+  const denied = await registry(edges, ['first', 'common']).resolver.resolve(root);
+  expect(denied.ok).toBe(false);
+  expect(denied.diagnostics[0]).toMatchObject({
+    code: 'EXPERIMENTAL_FEATURE_REQUIRED',
+    data: { path: ['game', 'second', 'common'] },
+  });
+  const { resolver } = registry(edges, ['first', 'second', 'common']);
+  const allowed = await resolver.resolve(root);
+  if (!allowed.ok) throw new Error(JSON.stringify(allowed.diagnostics));
+  expect(allowed.diagnostics.filter((d) => d.code === 'EXPERIMENTAL_FEATURE_ENABLED')).toHaveLength(1);
+  const lock = new LockfileSync().buildLockfile(allowed.value);
+  expect(Object.values(lock.shards!)).toHaveLength(3);
+  expect(lock.experimental).toEqual(root.experimental);
+  for (const entry of Object.values(lock.shards!)) expect(entry.experimental).toEqual(root.experimental);
+  expect((await resolver.resolve(project({ common: '2.0.0' }))).ok).toBe(true);
+  expect((await resolver.resolve(project({ common: '1.0.0' }))).ok).toBe(false);
 });

@@ -10,7 +10,16 @@ import {
   type Result,
 } from '@uapkg/diagnostics';
 import Log, { createLogger } from '@uapkg/log';
-import { validateShardFiles, isShardSourceFile, validateShardCpp } from '@uapkg/package-manifest-schema';
+import {
+  experimentWarnings,
+  ignoredSettingsWarnings,
+  effectiveShardBuild,
+  validateShardFiles,
+  isShardSourceFile,
+  validateShardCpp,
+  validateReflectionHeaders,
+  type ShardReflection,
+} from '@uapkg/package-manifest-schema';
 import semver from 'semver';
 import type { PackOptions, PackResult } from '#pack/contracts/PackTypes.ts';
 import { FileCrawler } from '#pack/core/FileCrawler.ts';
@@ -76,6 +85,7 @@ export class PackService {
     const { manifest, contents, workspace } = releaseManifest.value;
 
     // Installers strip one archive component, including for scoped package names.
+    bag.mergeArray([...experimentWarnings(manifest), ...ignoredSettingsWarnings(manifest)]);
     const rootPrefix = `${encodeURIComponent(manifest.name)}-${semver.clean(manifest.version)}`;
 
     const archivePathResult = this.resolveArchivePath(roots.cwd, options.outFile);
@@ -166,10 +176,13 @@ export class PackService {
     if (manifest.kind === 'shard') {
       try {
         validateShardFiles(included, manifest);
+        const headers: ShardReflection[] = [];
         for (const file of included) {
-          if (isShardSourceFile(file))
-            validateShardCpp(file, fs.readFileSync(path.join(roots.pluginRoot, file), 'utf8'), manifest);
+          if (!isShardSourceFile(file)) continue;
+          const header = validateShardCpp(file, fs.readFileSync(path.join(roots.pluginRoot, file), 'utf8'), manifest);
+          if (header) headers.push(header);
         }
+        validateReflectionHeaders(headers, effectiveShardBuild(manifest));
       } catch (error) {
         bag.addError('PACK_SHARD_INVALID', String(error), { pluginRoot: roots.pluginRoot });
         return bag.toFailure();

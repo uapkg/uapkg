@@ -17,7 +17,14 @@ async function pkg(folder: string, name: string, shards: Record<string, string> 
   );
   await writeFile(
     join(path, 'uapkg.json'),
-    JSON.stringify({ name, kind: 'shard', shardType: 'embedded', version, shards }),
+    JSON.stringify({
+      name,
+      kind: 'shard',
+      shardType: 'embedded',
+      version,
+      shards,
+      ...(Object.keys(shards).length && { build: { privateShards: Object.keys(shards) } }),
+    }),
   );
 }
 beforeEach(async () => {
@@ -142,4 +149,64 @@ it('requires an explicit type only for shards and writes it on initialization', 
   await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
   await fixtureCli(author, ['init', '--kind', 'shard', '--shard-type', 'runtime', '--name', 'api']);
   expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ kind: 'shard', shardType: 'runtime', name: 'api' });
+});
+
+it.each(['runtime', 'embedded'])(
+  'manages default, public and conditional dependencies for %s authors',
+  async (shardType) => {
+    const file = join(game, 'uapkg.json');
+    await pkg('other', '@acme/common');
+    const target = join(root, 'other');
+    await writeFile(
+      join(target, 'uapkg.json'),
+      JSON.stringify({ name: '@acme/common', kind: 'shard', shardType: 'runtime', version: '1.0.0' }),
+    );
+    await mkdir(join(target, 'src'));
+    await writeFile(join(target, 'src/Impl.cpp'), '// implementation');
+    await writeFile(join(target, 'include/shard.h'), '#pragma once\nnamespace UAPKG_RUNTIME {}');
+    expect(await fixtureCli(game, ['add', '--shard', '../other', '--public', '--json'], 1)).toContain('--public');
+    await writeFile(file, JSON.stringify({ ...project, kind: 'shard', shardType }));
+    await fixtureCli(game, ['add', '--shard', '../other']);
+    expect((await read('uapkg.json')).build).toEqual({ privateShards: ['@acme/common'] });
+    await fixtureCli(game, ['add', '--public', '../other']);
+    const manifest = await read('uapkg.json');
+    expect(manifest.build).toEqual({ publicShards: ['@acme/common'] });
+    const conditions = [
+      { withEditor: true, publicShards: ['@acme/common'] },
+      { withEditor: false, privateShards: ['@acme/common'], privateDependencyModuleNames: ['Json'] },
+    ];
+    await writeFile(file, JSON.stringify({ ...manifest, build: { conditions } }));
+    await fixtureCli(game, ['add', '--shard', '../other']);
+    expect((await read('uapkg.json')).build.conditions).toEqual(conditions);
+    await fixtureCli(game, ['add', '--public', '../other']);
+    expect((await read('uapkg.json')).build.conditions).toEqual([
+      conditions[0],
+      { withEditor: false, publicShards: ['@acme/common'], privateDependencyModuleNames: ['Json'] },
+    ]);
+
+    await fixtureCli(game, ['remove', '--shard', '@acme/common']);
+    const after = await read('uapkg.json');
+    expect(after.shards).toBeUndefined();
+    expect(after.build).toEqual({ conditions: [{ withEditor: false, privateDependencyModuleNames: ['Json'] }] });
+  },
+);
+
+it('lists the nearest manifest without inheriting a project opt-in or depending on an install', async () => {
+  await writeFile(
+    join(game, 'uapkg.json'),
+    JSON.stringify({ ...project, experimental: { runtimeShardReflection: true } }),
+  );
+  const dir = join(game, 'Plugins/Tools');
+  await mkdir(join(dir, 'Source'), { recursive: true });
+  await writeFile(join(dir, 'uapkg.json'), JSON.stringify({ ...project, name: 'tools', kind: 'plugin' }));
+  const list = async (cwd: string) => JSON.parse(await fixtureCli(cwd, ['experimental', 'list', '--json'])).data;
+  expect((await list(game)).experiments[0]).toMatchObject({
+    id: 'runtimeShardReflection',
+    enabled: true,
+    defaultEnabled: false,
+    propagation: 'dependency-chain',
+  });
+  expect((await list(join(dir, 'Source'))).experiments[0].enabled).toBe(false);
+  expect((await list(root)).manifest).toBeNull();
+  expect(await fixtureCli(game, ['experimental', 'list'])).toContain('not recommended for production');
 });

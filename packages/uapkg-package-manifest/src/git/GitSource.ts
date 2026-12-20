@@ -5,11 +5,14 @@ import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } f
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { resolveActiveUapkgProfileRoot } from '@uapkg/common';
 import {
+  effectiveShardBuild,
   PublishedPluginManifestSchema,
   PublishedShardManifestSchema,
   isShardSourceFile,
   validateShardFiles,
   validateShardCpp,
+  validateReflectionHeaders,
+  type ShardReflection,
   type PluginManifest,
   type ShardManifest,
 } from '@uapkg/package-manifest-schema';
@@ -171,7 +174,9 @@ export async function gitSnapshotIntegrity(root: string): Promise<string> {
 interface ShardSourceOptions {
   /** Only developer checkouts may contain Git metadata or generated files. */
   readonly local?: boolean;
+  readonly experimental?: ShardManifest['experimental'];
   readonly shardType: ShardManifest['shardType'];
+  readonly build?: ShardManifest['build'];
 }
 
 export async function inspectShardSource(directory: string, options: ShardSourceOptions) {
@@ -185,12 +190,16 @@ export async function inspectShardSource(directory: string, options: ShardSource
 async function checkShardFiles(
   directory: string,
   paths: readonly string[],
-  settings: Pick<ShardManifest, 'shardType'>,
+  settings: Pick<ShardManifest, 'shardType' | 'build' | 'experimental'>,
 ) {
   const sources = validateShardFiles(paths, settings);
+  const headers: ShardReflection[] = [];
   for (const file of paths) {
-    if (isShardSourceFile(file)) validateShardCpp(file, await readFile(join(directory, file), 'utf8'), settings);
+    if (!isShardSourceFile(file)) continue;
+    const header = validateShardCpp(file, await readFile(join(directory, file), 'utf8'), settings);
+    if (header) headers.push(header);
   }
+  validateReflectionHeaders(headers, effectiveShardBuild(settings));
   return sources;
 }
 

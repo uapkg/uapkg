@@ -62,7 +62,11 @@ describe('compareClaims', () => {
   });
   it('validates runtime configuration in the archive and compares its dependency graph with regular shard claims', () => {
     const declaration = { kind: 'shard', shardType: 'runtime', dependencies: undefined, shards: { runtime: '^2' } };
-    const build = { publicDependencyModuleNames: ['Json'], privateDependencyModuleNames: ['Projects'] };
+    const build = {
+      privateShards: ['runtime'],
+      publicDependencyModuleNames: ['Json'],
+      privateDependencyModuleNames: ['Projects'],
+    };
     const packaged = packagedClaims({ ...declaration, build });
     const registry = claimsFromRegistryVersion(NAME, VERSION, registryEntry(declaration), 'shard');
     expect(compareClaims(packaged, registry).equal).toBe(true);
@@ -93,7 +97,13 @@ describe('compareClaims', () => {
     expect(compareClaims(packaged, projected).equal).toBe(true);
     expect(compareClaims(packagedClaims(), projected).differences.map((d) => d.key)).toEqual(['shards']);
     expect(compareClaims(packaged, claimsFromRegistryVersion(NAME, VERSION, registryEntry())).equal).toBe(false);
-    const shard = packagedClaims({ kind: 'shard', shardType: 'embedded', dependencies: undefined, shards });
+    const shard = packagedClaims({
+      kind: 'shard',
+      shardType: 'embedded',
+      dependencies: undefined,
+      build: { privateShards: Object.keys(shards) },
+      shards,
+    });
     const entry = registryEntry({ dependencies: undefined, shards });
     const plugin = claimsFromRegistryVersion(NAME, VERSION, entry);
     expect(compareClaims(shard, plugin).differences.map((d) => d.key)).toEqual(['kind']);
@@ -189,4 +199,13 @@ describe('compareClaims', () => {
     expect(result.equal).toBe(false);
     expect(result.differences.map((difference) => difference.key)).toContain('version');
   });
+});
+
+it('treats enabled experiments as mandatory per-version registry claims', () => {
+  const enabled = { experimental: { runtimeShardReflection: true } };
+  const remote = (flags = {}) => claimsFromRegistryVersion(NAME, VERSION, registryEntry(flags));
+  expect(compareClaims(packagedClaims(enabled), remote()).equal).toBe(false);
+  expect(compareClaims(packagedClaims(), remote(enabled)).equal).toBe(false);
+  expect(compareClaims(packagedClaims(enabled), remote(enabled)).equal).toBe(true);
+  expect(compareClaims(packagedClaims({ experimental: { runtimeShardReflection: false } }), remote()).equal).toBe(true);
 });

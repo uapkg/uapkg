@@ -32,6 +32,7 @@
   "commands": [
     ["config"],
     ["sync"],
+    ["experimental"],
     ["vendor"],
     ["project", "get", "name"],
     ["registry", "add"],

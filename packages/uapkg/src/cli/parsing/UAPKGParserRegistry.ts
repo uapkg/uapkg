@@ -1,3 +1,4 @@
+import { ExperimentalCommandModule } from '#cli/cli/parsing/modules/ExperimentalCommandModule.ts';
 import type { Argv } from 'yargs';
 import type { UAPKGCommandLine } from '#cli/cli/UAPKGCommandLine.ts';
 import type { UAPKGCommandModule } from '#cli/cli/parsing/contracts/UAPKGCommandModule.ts';
@@ -33,6 +34,7 @@ export class UAPKGParserRegistry {
       new LocalPluginCommandModule(),
       new InstallCommandModule(),
       new SyncCommandModule(),
+      new ExperimentalCommandModule(),
       new VendorCommandModule(),
       new UpdateCommandModule(),
       new RemoveCommandModule(),

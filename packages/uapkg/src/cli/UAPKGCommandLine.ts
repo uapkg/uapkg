@@ -2,6 +2,7 @@ import type { Capability } from '@uapkg/package-manifest-schema';
 import type { PatchPolicyOptions } from '#cli/commands/PackageOperation.ts';
 export type UAPKGCommandName =
   | 'sync'
+  | 'experimental'
   | 'vendor'
   | 'link'
   | 'unlink'
@@ -74,6 +75,7 @@ export interface InitCommandLine extends BaseCommandLine {
 
 export interface AddCommandLine extends WorkspaceOption, BaseCommandLine, PatchPolicyOptions {
   shard?: boolean;
+  public?: boolean;
   branch?: string;
   commit?: string;
   subdirectory?: string;
@@ -247,6 +249,7 @@ export type UAPKGCommandLine = ParsedCommand & { readonly force?: boolean; reado
 
 type ParsedCommand =
   | { command: 'sync'; cwd: string; outputFormat: UAPKGOutputFormat }
+  | { command: 'experimental'; cwd: string; outputFormat: UAPKGOutputFormat }
   | { command: 'vendor'; cwd: string; index: boolean; outputFormat: UAPKGOutputFormat }
   | {
       command: 'link';
@@ -310,6 +313,7 @@ export interface CommonCommandLineOptions {
 
 export interface AddCommandLineOptions extends WorkspaceOption, CommonCommandLineOptions, PatchPolicyOptions {
   shard?: boolean;
+  public?: boolean;
   branch?: string;
   commit?: string;
   subdirectory?: string;
@@ -458,6 +462,7 @@ export class UAPKGCommandLineFactory {
       command: 'add',
       ...selectedWorkspaces(options),
       ...(options.shard ? { shard: true } : {}),
+      ...(options.public ? { public: true } : {}),
       ignorePatchFailures: options.ignorePatchFailures === true,
       allowUnusedPatches: options.allowUnusedPatches === true,
       ...(options.ignoreScripts ? { ignoreScripts: true } : {}),

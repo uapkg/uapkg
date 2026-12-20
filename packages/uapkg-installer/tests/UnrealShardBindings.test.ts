@@ -21,7 +21,7 @@ async function makeProject(root: string) {
     conditions: [{ target: 'Editor', privateDependencyModuleNames: ['Projects'] }],
   };
   nodes.v2!.build = { privateDependencyModuleNames: ['Core'], dynamicallyLoadedModuleNames: ['ImageWrapper'] };
-  nodes['via-modern']!.build = { dynamicallyLoadedModuleNames: ['ImageWrapper'] };
+  nodes['via-modern']!.build = { publicShards: ['counter'], dynamicallyLoadedModuleNames: ['ImageWrapper'] };
   // The runtime embeds two versions and reaches v2 twice. Inventory and the game
   // must agree on its storage without sharing their own embedded copies.
   const registry = join(root, 'Vendor/registry');
@@ -29,9 +29,10 @@ async function makeProject(root: string) {
     name: 'registry',
     version: '1.0.0',
     directory: registry,
+    experimental: { runtimeShardReflection: true },
     shardType: 'runtime',
+    build: { privateShards: ['counter', '@scope/legacy', 'via-modern'] },
     shards: { counter: 'v2', '@scope/legacy': '@scope/legacy', 'via-modern': 'via-modern' },
-    build: { publicDependencyModuleNames: ['Core'] },
   };
   consumers[0]!.shards.registry = 'registry';
   await put(
@@ -41,11 +42,50 @@ namespace UAPKG_RUNTIME { UAPKG_EXPORT int* Current(); UAPKG_EXPORT int* Previou
 `,
   );
   await put(
+    join(registry, 'src/reflection/Data/Store.h'),
+    `#pragma once
+#include "CoreMinimal.h"
+#include "Store.generated.h"
+
+UCLASS(Transient)
+class UProbeStore : public UObject {
+    GENERATED_BODY()
+public:
+    UAPKG_REFLECTED(UProbeStore)();
+    virtual ~UAPKG_REFLECTED(UProbeStore)() override;
+    UFUNCTION()
+    static int32 Next(int32 Value);
+};
+`,
+  );
+  await put(
+    join(registry, 'src/Store.cpp'),
+    `#include "uapkg/reflection/Data/Store.h"
+using UAPKG_RUNTIME::UProbeStore;
+// The generated name stays private. A friend declaration can use the alias directly.
+class FProbeStorage {
+    friend UProbeStore;
+    static int32 Next(int32 Value) { return Value + 1; }
+};
+UProbeStore::UAPKG_REFLECTED(UProbeStore)() = default;
+UProbeStore::~UAPKG_REFLECTED(UProbeStore)() = default;
+int32 UProbeStore::Next(int32 Value) { return FProbeStorage::Next(Value); }
+namespace UAPKG_RUNTIME {
+    int32 Next(int32 Value) { return UProbeStore::Next(Value); }
+}
+`,
+  );
+  await put(
     join(registry, 'src/Common.cpp'),
     `#include "../include/shard.h"
+// Including Store.h automatically here would shadow the intended UProbeStore.
+namespace OtherLibrary { struct UProbeStore { int32 Value; }; }
 namespace UAPKG_RUNTIME {
+    int32 Next(int32 Value);
     int* Current() {
-        return deps::pkg::counter::Version() == 2 && deps::pkg::counter::Counter() == deps::pkg::via_modern::Counter()
+        using namespace OtherLibrary;
+        UProbeStore Local{1};
+        return deps::pkg::counter::Version() == Next(Local.Value) && deps::pkg::counter::Counter() == deps::pkg::via_modern::Counter()
             ? deps::pkg::counter::Counter() : nullptr;
     }
     int* Previous() {
@@ -75,6 +115,7 @@ namespace UAPKG_RUNTIME {
       JSON.stringify({
         name: node.name,
         kind: 'shard',
+        experimental: node.experimental,
         shardType: node.shardType,
         version: node.version,
         shards: requirements(node.directory, node.shards),
@@ -99,6 +140,7 @@ namespace UAPKG_RUNTIME {
         name: name.toLowerCase(),
         kind: 'plugin',
         version: '1.0.0',
+        experimental: shards.registry ? { runtimeShardReflection: true } : undefined,
         shards: requirements(directory, shards),
       }),
     );
@@ -260,6 +302,7 @@ static FGameCheck GameCheck;
   await put(
     join(root, 'uapkg.json'),
     JSON.stringify({
+      experimental: { runtimeShardReflection: true },
       name: 'shard-probe',
       kind: 'project',
       version: '1.0.0',
@@ -333,7 +376,7 @@ async function riderModules(root: string) {
   return modules;
 }
 
-async function inspectRiderExport(root: string) {
+async function inspectRiderExport(root: string, bindingRoot: 'state' | 'bindings' = 'state') {
   const modules = await riderModules(root);
   const owners = {
     ShardProbe: ['counter-v1', 'registry'],
@@ -345,6 +388,8 @@ async function inspectRiderExport(root: string) {
   const views = new Set<string>();
   const aliases = new Set<string>();
   const state = join(root, '.uapkg/state');
+  const lifecycle = join(root, '.uapkg', bindingRoot, 'shards/lifecycle');
+  expect(await readFile(join(lifecycle, 'uapkg/lifecycle.h'), 'utf8')).toContain('#include "lifecycle.hpp"');
   for (const [name, direct] of Object.entries(owners)) {
     const owner = modules[name];
     const linked = (owner.DynamicallyLoadedModules ?? []).filter(isView);
@@ -356,10 +401,21 @@ async function inspectRiderExport(root: string) {
     expect(view.Rules).toBe(join(view.Directory, viewName + '.Build.cs'));
     // The flag is set after AddShard. It must reach only this module's own view.
     const flags = (entry: RiderModule) =>
-      entry.PrivateDefinitions.filter((d) => /^(PROBE_OWNER=|UAPKG_SHARD_NS_)/.test(d)).sort();
+      entry.PrivateDefinitions.filter((d) =>
+        /^(PROBE_OWNER=|UAPKG_SHARD_NS_|UAPKG_PUBLIC_|UAPKG_PRIVATE_)/.test(d),
+      ).sort();
     expect(flags(view)).toEqual(flags(owner));
     expect(flags(view)).toContain('PROBE_OWNER=' + (name === 'ShardProbe' ? 'Game' : name.replace(/Counter$/, '')));
-    const includes = owner.PrivateIncludePaths.filter((p) => p.startsWith(state + sep));
+    const imports = join(state, 'i', 'imports');
+    expect(owner.PrivateIncludePaths).toContain(imports);
+    expect(view.PrivateIncludePaths).toContain(imports);
+    // The lifecycle header is shared by all consumers, independent of their direct shard aliases.
+    for (const module of [owner, view]) {
+      expect(module.PrivateIncludePaths.filter((p) => p === lifecycle)).toHaveLength(1);
+    }
+    const includes = owner.PrivateIncludePaths.filter(
+      (p) => p.startsWith(state + sep) && p !== imports && p !== lifecycle,
+    );
     expect(includes).toHaveLength(direct.length);
     const targets: string[] = [];
     for (const include of includes) {
@@ -395,7 +451,18 @@ async function inspectRiderExport(root: string) {
       name === 'InventoryCounter' ? ['counter-v1', 'counter-v2'] : direct.filter((v) => v !== 'registry');
     expect(sources.sort()).toEqual(versions.flatMap((v) => [v + '/src/Common.cpp', v + '/src/nested/Common.cpp']));
   }
-  expect(views.size).toBe(Object.keys(owners).length);
+  const runtimes = Object.keys(modules).filter((name) => name.startsWith('UapkgRt_'));
+  expect(runtimes).toHaveLength(1);
+  const runtime = modules[runtimes[0]!];
+  const linked = runtime.DynamicallyLoadedModules?.filter(isView);
+  expect(linked).toHaveLength(1);
+  const view = linked![0]!;
+  views.add(view);
+  const include = modules[view].PrivateIncludePaths.find((path) => path.startsWith(join(state, 'i') + sep))!;
+  const forward = await readFile(join(include, 'uapkg/reflection/Data/Store.h'), 'utf8');
+  expect(forward).toContain('/s/src/reflection/Data/Store.h');
+  expect(forward).not.toContain('UapkgReflection_');
+  expect(views.size).toBe(Object.keys(owners).length + 1);
   expect(Object.keys(modules).filter(isView).sort()).toEqual([...views].sort());
   return { views, aliases };
 }
@@ -438,7 +505,7 @@ it.skipIf(!engine || process.platform !== 'win32')(
         if (target === 'ShardProbe') {
           await vendor();
           exportModel();
-          await inspectRiderExport(root);
+          await inspectRiderExport(root, 'bindings');
           const map = join(root, '.uapkg/state/shard-index/views.json');
           const current = JSON.parse(await readFile(map, 'utf8'));
           for (const stale of [{ graph: 'old' }, { project: root + '-moved' }]) {

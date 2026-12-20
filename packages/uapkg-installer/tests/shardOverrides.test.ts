@@ -206,6 +206,7 @@ it('gives colliding sources separate paths and reuses the short path when the ot
       version: '1.0.0',
       kind: 'shard',
       shardType: 'embedded',
+      build: { privateShards: ['common'] },
       shards: { common: '*' },
     }),
   );
@@ -305,7 +306,14 @@ it('compiles one copy when two version links and a local shard share a physical 
     await writeFile(path(name, header), original);
     await writeFile(
       path(name, 'uapkg.json'),
-      JSON.stringify({ kind: 'shard', shardType: 'embedded', name, version: '1.0.0', shards: { common: '*' } }),
+      JSON.stringify({
+        kind: 'shard',
+        shardType: 'embedded',
+        name,
+        version: '1.0.0',
+        build: { privateShards: ['common'] },
+        shards: { common: '*' },
+      }),
     );
     const { integrity, local } = await readLocalPackage(workspace, name, name, 'shard');
     return { name, version: '1.0.0', local, integrity, registry: 'default', shards: { common: child } };

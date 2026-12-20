@@ -49,6 +49,7 @@ function fixture() {
     shardType: 'embedded',
     name: 'common',
     version: '3.1.0',
+    build: { privateShards: ['counter'] },
     shards: { counter: 'catalog:legacy' },
   });
   write('Shards/Common/include/shard.h', 'namespace UAPKG_EMBEDDED {}');
@@ -109,7 +110,11 @@ it('preserves shared module declarations when publishing a workspace runtime wit
     shardType: 'runtime',
     name: 'suite',
     version: '1.0.0',
-    build: { publicDependencyModuleNames: ['Json'], privateDependencyModuleNames: ['Projects'] },
+    build: {
+      privateShards: ['common', 'counter'],
+      publicDependencyModuleNames: ['Json'],
+      privateDependencyModuleNames: ['Projects'],
+    },
     shards: { common: 'workspace:^', counter: 'catalog:legacy' },
   };
   write('Shards/Common/include/shard.h', 'namespace UAPKG_RUNTIME {}');
@@ -154,7 +159,7 @@ it.each(['plugin', 'shard'])('identifies invalid and conflicting C++ aliases bef
       kind,
       name,
       shards,
-      ...(kind === 'shard' && { shardType: 'embedded' }),
+      ...(kind === 'shard' && { shardType: 'embedded', build: { privateShards: Object.keys(shards) } }),
     });
     return pack({ cwd, outFile });
   };

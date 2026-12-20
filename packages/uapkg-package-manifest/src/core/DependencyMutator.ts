@@ -16,6 +16,7 @@ export type DependencyBucket = 'dependencies' | 'devDependencies' | 'peerDepende
  */
 export interface AddDependencyOptions {
   readonly bucket?: DependencyBucket;
+  readonly public?: boolean;
   /**
    * When true AND the manifest is a project, the dependency is also written
    * to `overrides`, pinning the exact version across the tree.
@@ -26,6 +27,14 @@ export interface AddDependencyOptions {
 export interface RemoveDependencyResult {
   readonly manifest: Manifest;
   readonly removed: boolean;
+}
+
+function stripVisibility(rule: { publicShards?: string[]; privateShards?: string[] }, name: string) {
+  for (const field of ['privateShards', 'publicShards'] as const) {
+    if (!rule[field]?.includes(name)) continue;
+    rule[field] = rule[field].filter((entry) => entry !== name);
+    if (!rule[field].length) delete rule[field];
+  }
 }
 
 /**
@@ -51,6 +60,21 @@ export class DependencyMutator {
       [bucket]: { ...manifest[bucket], [name]: alias ? { ...declaration, alias } : declaration },
     } as Manifest;
 
+    if (bucket === 'shards' && next.kind === 'shard') {
+      if (!Object.hasOwn(manifest.shards ?? {}, name)) {
+        const field = options.public ? 'publicShards' : 'privateShards';
+        next.build = { ...next.build, [field]: [...(next.build?.[field] ?? []), name] };
+      } else if (options.public && next.build) {
+        // Promote existing declarations in place. Never broaden their target filters.
+        const build = structuredClone(next.build);
+        for (const rule of [build, ...(build.conditions ?? [])]) {
+          if (!rule.privateShards?.includes(name)) continue;
+          stripVisibility(rule, name);
+          (rule.publicShards ??= []).push(name);
+        }
+        next.build = build;
+      }
+    }
     if (options.pin && next.kind === 'project') {
       return this.setPin(next, name, declaration);
     }
@@ -82,6 +106,19 @@ export class DependencyMutator {
           peerDependencies: stripFromBucket('peerDependencies'),
         } as Manifest);
 
+    if (removed && shard && next.kind === 'shard' && next.build) {
+      const build = structuredClone(next.build);
+      stripVisibility(build, name);
+      if (build.conditions) {
+        for (const rule of build.conditions) stripVisibility(rule, name);
+        build.conditions = build.conditions.filter((rule) =>
+          Object.values(rule).some((value) => Array.isArray(value) && value.length),
+        );
+        if (!build.conditions.length) delete build.conditions;
+      }
+      if (Object.values(build).some((value) => Array.isArray(value) && value.length)) next.build = build;
+      else delete next.build;
+    }
     if (next.kind === 'project') {
       const project = next as ProjectManifest;
       const otherKind = shard

@@ -6,6 +6,7 @@ const node = {
   directory: 'Price',
   version: '12.34.56-beta.2+win64',
   shards: { common: 'dependency' },
+  build: { publicShards: ['common'] },
   shardType: 'embedded' as const,
   sources: ['src/State.cpp'],
 };
@@ -14,9 +15,10 @@ const ns = (key: string) => 'uapkg_shard_Inventory_' + key;
 const headers = shardHeaders(id, node, 'include/shard.h', ns, (key) => key);
 
 it('scopes author macros around each include and restores preexisting definitions in reverse order', () => {
-  const header = runtimeInclude(id, 'include/shard.h', node, true);
-  const sharedSource = runtimeInclude(id, 'src/State.cpp', node);
-  const privateSource = shardSource(ns(id), '../binding.h', 'src/Counter.cpp', node, 'src/Counter.cpp');
+  const header = runtimeInclude(id, 'include/shard.h', node, 'entry');
+  expect(runtimeInclude(id, 'src/State.cpp', node)).not.toContain('UAPKG_REFLECTED');
+  const sharedSource = runtimeInclude(id, 'src/State.cpp', { ...node, experimental: { runtimeShardReflection: true } });
+  const privateSource = shardSource(ns(id), '../binding.h', 'src/Counter.cpp', node, 'src/Counter.cpp', id);
   expect(privateSource).toContain('@scope/price-tools@12.34.56-beta.2+win64 (embedded src/Counter.cpp)');
   for (const source of [privateSource, sharedSource]) {
     expect(source).toContain('#if __has_include(');
@@ -24,10 +26,14 @@ it('scopes author macros around each include and restores preexisting definition
     expect(source).toContain('uapkg sync');
   }
   expect(header).not.toContain('__has_include');
+  expect(header).not.toContain('UAPKG_REFLECTED');
+  expect(sharedSource).toContain('#define UAPKG_REFLECTED(Type) UAPKG_REFLECTED_' + id + '_##Type');
   for (const source of [headers['binding.h'], privateSource, header, sharedSource]) {
     const pushed = Array.from(source.matchAll(/#pragma push_macro\("(\w+)"\)/g), ([, macro]) => macro);
     const popped = Array.from(source.matchAll(/#pragma pop_macro\("(\w+)"\)/g), ([, macro]) => macro);
     expect(pushed).toEqual([
+      ...(source === sharedSource ? ['UAPKG_REFLECTED'] : []),
+      'UAPKG_OWNER',
       ...(source === headers['binding.h'] || source === privateSource
         ? ['UAPKG_EMBEDDED']
         : ['UAPKG_RUNTIME', 'UAPKG_EXPORT']),
@@ -62,7 +68,7 @@ it('scopes author macros around each include and restores preexisting definition
 });
 
 it('exports runtime calls and metadata directly and hides implementation dependencies', () => {
-  const api = runtimeInclude(id, 'include/shard.h', node, true);
+  const api = runtimeInclude(id, 'include/shard.h', node, 'entry');
   expect(api).toContain(`namespace uapkg_runtime_${id} {`);
   expect(api).toContain('namespace package {');
   expect(api).not.toMatch(/using namespace|UAPKG_EMBEDDED|::deps/);
@@ -77,6 +83,7 @@ it('preserves package scopes and emits explicit aliases only for the declaring p
   const parent = {
     ...node,
     shards: { '@acme/common': 'a', 'acme-common': 'b', '@acme/other': 'c', acme: 'd' },
+    build: { publicShards: ['@acme/common', 'acme-common', '@acme/other', 'acme'] },
     cppAliases: { '@acme/other': 'short_name' },
   };
   const files = shardHeaders(id, parent, 'shard.h', ns, (key) => key);

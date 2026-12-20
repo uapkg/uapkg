@@ -2,7 +2,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vite-plus/test';
-import { token } from '../src/shards/ShardCpp.ts';
+import { runtimeName, token } from '../src/shards/ShardCpp.ts';
 import { planShardIndex, shortIndexKeys } from '../src/shards/ShardIndexPlan.ts';
 import { shardRules } from '../src/shards/ShardRules.ts';
 import { put, shardProbe } from './fixtures/shardProbe.ts';
@@ -83,7 +83,7 @@ it('isolates the same source across modules and versions and shares a diamond wi
     expect(file).toMatch(/^u_[a-f0-9]{12}\.cpp$/);
     expect(wrapper[file]).toMatch(/^#ifdef UAPKG_SHARD_NS_[a-f0-9]+\n/);
     expect(wrapper[file]).toContain('#define UAPKG_EMBEDDED uapkg_shard_Inventory_');
-    expect(wrapper[file]).toContain('#pragma pop_macro("UAPKG_EMBEDDED")\n#endif');
+    expect(wrapper[file]).toContain('#pragma pop_macro("UAPKG_EMBEDDED")\n#pragma pop_macro("UAPKG_OWNER")\n#endif');
   }
   for (const key of [v1, v2]) {
     const version = key === v1 ? '1.0.0' : '2.0.0';
@@ -199,4 +199,43 @@ it('extends only colliding prefixes deterministically and fails closed for ident
   expect([...keys.values()].map((key) => key.length)).toEqual([20, 20, 12]);
   expect(shortIndexKeys([...hashes].reverse())).toEqual(keys);
   expect(() => shortIndexKeys([hashes[0], hashes[0]])).toThrow('Duplicate');
+});
+
+it('indexes authored runtime declarations and implementations in their own module view', async () => {
+  const { workspace, project, consumers, nodes, sources } = await fixture();
+  await descriptor(project, 'Game');
+  nodes.v2.shardType = 'runtime';
+  nodes.v2.experimental = { runtimeShardReflection: true };
+  const index = (await planShardIndex(
+    workspace,
+    consumers,
+    nodes,
+    sources,
+    new Map([
+      [
+        'v2',
+        [
+          { file: 'src/reflection/Item.h', includes: ['#include "CoreMinimal.h"'] },
+          { file: 'src/reflection/Other.h', includes: ['#include "OtherLibrary.h"'] },
+        ],
+      ],
+    ]),
+  ))!;
+  const runtime = index.views.get(runtimeName(token('v2')))!;
+  const consumer = index.views.get('Game')!;
+  const headers = index.aliases[consumer.keys[token('v2')]].files;
+  expect(headers['runtime.h']).toContain('/s/include/shard.h');
+  const body = Object.values(index.modules[runtime.name]).join('\n');
+  const path = 'include/uapkg/reflection/Item.h';
+  const forward = index.aliases[runtime.keys[token('v2')]].files[path];
+  expect(headers[path]).toBeUndefined();
+  expect(body).not.toContain('src/reflection/');
+  expect(body).toContain('#define UAPKG_REFLECTED(Type) Type');
+  expect(forward).toContain('/s/src/reflection/Item.h');
+  expect(body).toContain('#pragma pop_macro("UAPKG_REFLECTED")');
+  expect(forward).toContain('#include "CoreMinimal.h"\nnamespace uapkg_runtime_' + token('v2') + ' {\n#include');
+  expect(forward).not.toContain('OtherLibrary.h');
+  expect(body).toContain('/s/src/nested/Common.cpp');
+  expect(body).not.toContain('UapkgReflection_');
+  expect(Object.values(index.modules[consumer.name]).join('\n')).not.toContain('Common.cpp');
 });

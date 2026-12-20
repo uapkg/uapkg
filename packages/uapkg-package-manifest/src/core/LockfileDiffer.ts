@@ -16,6 +16,7 @@ export interface LockfileChange {
  */
 export interface LockfileDiff {
   readonly workspacesChanged?: boolean;
+  readonly experimentsChanged?: boolean;
   readonly shardsChanged?: boolean;
   readonly added: readonly LockfileChange[];
   readonly updated: readonly LockfileChange[];
@@ -66,6 +67,7 @@ export class LockfileDiffer {
     }
 
     return {
+      ...(!isDeepStrictEqual(previous?.experimental, current.experimental) ? { experimentsChanged: true } : {}),
       ...(!isDeepStrictEqual(previous?.workspaces, current.workspaces) ? { workspacesChanged: true } : {}),
       ...(!isDeepStrictEqual(previous?.shards, current.shards) ||
       !isDeepStrictEqual(previous?.rootShards, current.rootShards)
@@ -85,7 +87,12 @@ export class LockfileDiffer {
   }
 
   private isSameEntry(a: LockDependency, b: LockDependency): boolean {
-    if (a.local !== b.local || !isDeepStrictEqual(a.shards, b.shards)) return false;
+    if (
+      !isDeepStrictEqual(a.experimental, b.experimental) ||
+      a.local !== b.local ||
+      !isDeepStrictEqual(a.shards, b.shards)
+    )
+      return false;
     if (a.override !== b.override || !isDeepStrictEqual(a.overrideInputs, b.overrideInputs)) return false;
     if (a.version !== b.version) return false;
     if (a.registry !== b.registry) return false;

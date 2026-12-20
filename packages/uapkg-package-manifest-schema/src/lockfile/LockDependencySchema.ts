@@ -1,4 +1,5 @@
 import {
+  ExperimentalSchema,
   AssetHashSchema,
   GitBranchSchema,
   GitCommitSchema,
@@ -21,6 +22,7 @@ export const ShardIdSchema = z.string().regex(/^[a-f0-9]{64}$/);
  */
 export const LockDependencySchema = z.object({
   version: PackageVersionSchema,
+  experimental: ExperimentalSchema.optional(),
   registry: RegistryNameSchema,
   integrity: AssetHashSchema,
   // Relative to the workspace. For these entries integrity covers resolution metadata only.

@@ -34,7 +34,7 @@ describe('package names in manifests', () => {
       ManifestSchema.safeParse({
         ...metadata,
         kind,
-        ...(kind === 'shard' && { shardType: 'embedded' }),
+        ...(kind === 'shard' && { shardType: 'embedded', build: { privateShards: ['@my-org/my-tool'] } }),
         shards: { '@my-org/my-tool': '^1' },
       }).success,
     ).toBe(true);
@@ -148,7 +148,13 @@ describe('local sources and shards', () => {
     }
   });
   it('requires a single safe C++ namespace and enforces the original source boundaries', () => {
-    const manifest = (entry: unknown) => ({ ...base, kind: 'shard', shardType: 'embedded', shards: { common: entry } });
+    const manifest = (entry: unknown) => ({
+      ...base,
+      kind: 'shard',
+      shardType: 'embedded',
+      build: { privateShards: ['common'] },
+      shards: { common: entry },
+    });
     for (const alias of [
       '',
       '1st',
@@ -219,7 +225,7 @@ describe('local sources and shards', () => {
       const manifest = {
         ...base,
         kind,
-        ...(kind === 'shard' && { shardType: 'embedded' }),
+        ...(kind === 'shard' && { shardType: 'embedded', build: { privateShards: ['mesh', 'common', 'other'] } }),
         shards: { mesh: '^2', common: { git: 'https://example.com/common.git' }, other: 'local:../Other' },
       };
       expect(ManifestSchema.parse(manifest).shards).toEqual({
@@ -246,7 +252,13 @@ describe('local sources and shards', () => {
       );
     }
     expect(
-      PublishedManifestSchema.parse({ ...base, kind: 'shard', shardType: 'embedded', shards: { helper: '^1' } }).shards,
+      PublishedManifestSchema.parse({
+        ...base,
+        kind: 'shard',
+        shardType: 'embedded',
+        build: { privateShards: ['helper'] },
+        shards: { helper: '^1' },
+      }).shards,
     ).toEqual({
       helper: { version: '^1' },
     });

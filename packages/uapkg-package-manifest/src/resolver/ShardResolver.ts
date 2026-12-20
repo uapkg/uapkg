@@ -1,12 +1,20 @@
+import { pathNames, type DependencyPath } from '#package-manifest/resolver/ExperimentalDependencies.ts';
 import { resolve } from 'node:path';
 import { DEFAULT_PACKAGE_MINIMUM_RELEASE_AGE, parseReleaseAgeMilliseconds, sha256 } from '@uapkg/common';
-import { PackageNameSchema, DEFAULT_REGISTRY_ALIAS, VersionRangeSchema } from '@uapkg/common-schema';
+import { experimentClaims, PackageNameSchema, DEFAULT_REGISTRY_ALIAS, VersionRangeSchema } from '@uapkg/common-schema';
 import {
   createPackageKindMismatchDiagnostic,
   type Diagnostic,
   type PackageKindMismatchDiagnostic,
 } from '@uapkg/diagnostics';
-import { LockShardSchema, type LockShard, type Dependency, type Manifest } from '@uapkg/package-manifest-schema';
+import {
+  authorizeDependency,
+  ignoredSettingsWarnings,
+  LockShardSchema,
+  type LockShard,
+  type Dependency,
+  type Manifest,
+} from '@uapkg/package-manifest-schema';
 import {
   exactDeclaredVersion,
   explicitMinimumVersion,
@@ -30,19 +38,6 @@ interface Source {
 
 type Edges = Record<string, string>;
 
-// Keep one link per active edge. Copying the full path into each suspended visit
-// retains a quadratic number of names on a long chain.
-interface ShardPath {
-  readonly name: string;
-  readonly parent?: ShardPath;
-}
-
-function pathNames(path: ShardPath | undefined) {
-  const names: string[] = [];
-  for (let step = path; step; step = step.parent) names.push(step.name);
-  return names.reverse();
-}
-
 export class ShardKindMismatch extends Error {
   constructor(readonly diagnostic: PackageKindMismatchDiagnostic) {
     super(diagnostic.message);
@@ -57,6 +52,7 @@ export async function resolveShards(
   options: ResolverOptions,
   overrides: OverrideSelection,
   diagnostics: Diagnostic[],
+  pluginPaths: ReadonlyMap<string, DependencyPath>,
 ): Promise<ResolvedGraph['shardGraph']> {
   const workspace = options.workspace ?? process.cwd();
   const previous = options.previousLockfile;
@@ -88,7 +84,7 @@ export async function resolveShards(
   }
 
   async function select(
-    chain: ShardPath,
+    chain: DependencyPath,
     dep: Dependency,
     directory: string | undefined,
     registry: string,
@@ -105,10 +101,12 @@ export async function resolveShards(
       if (!local) {
         local = await readLocalPackage(workspace, path, name, 'shard', options.workspaces);
         checkouts.set(key, local);
+        diagnostics.push(...ignoredSettingsWarnings(local.manifest));
       }
       return {
         entry: LockShardSchema.parse({
           name,
+          ...experimentClaims(local.manifest),
           version: local.manifest.version,
           registry,
           local: local.local,
@@ -145,12 +143,14 @@ export async function resolveShards(
       if (!snapshot) {
         snapshot = await acquireGitSource(request, { kind: 'shard', expectedIntegrity });
         gitSnapshots.set(key, snapshot);
+        diagnostics.push(...ignoredSettingsWarnings(snapshot.manifest));
       }
       if (snapshot.manifest.name !== name)
         throw new Error('Git package declares ' + snapshot.manifest.name + ' instead of ' + name + '.');
       return {
         entry: LockShardSchema.parse({
           name,
+          ...experimentClaims(snapshot.manifest),
           version: snapshot.manifest.version,
           registry,
           integrity: snapshot.integrity,
@@ -206,6 +206,7 @@ export async function resolveShards(
         version,
         registry,
         integrity,
+        ...experimentClaims(release),
         ...(release.gitTree ? { gitTree: release.gitTree } : {}),
       }),
       children: release.shards,
@@ -215,7 +216,7 @@ export async function resolveShards(
   // Store the original selection on each incoming edge. Two ranges can converge on
   // one physical shard, and must still match their respective rules on a frozen install.
   async function selectEdge(
-    chain: ShardPath,
+    chain: DependencyPath,
     owner: string,
     dep: Dependency,
     directory: string | undefined,
@@ -284,7 +285,7 @@ export async function resolveShards(
     directory: string | undefined,
     inherited: string,
     priorEdges: Edges | undefined,
-    parent: ShardPath,
+    parent: DependencyPath,
     owner: string,
     refresh: boolean,
     directOwner?: string,
@@ -327,6 +328,7 @@ export async function resolveShards(
         );
       }
       const { entry, children } = source;
+      authorizeDependency(parent, entry, () => pathNames(chain));
       const id = sha256(
         JSON.stringify([
           name,
@@ -363,7 +365,7 @@ export async function resolveShards(
         entry.local ? resolve(workspace, entry.local) : undefined,
         entry.registry,
         previous?.shards?.[id]?.shards ?? prior?.shards,
-        chain,
+        { ...chain, experimental: entry.experimental },
         'shard:' + id,
         shardOwner === undefined
           ? update && (refreshAll || !!options.recursive)
@@ -401,7 +403,7 @@ export async function resolveShards(
       plugin.local ? resolve(workspace, plugin.local) : undefined,
       plugin.registry,
       previous?.packages[PackageNameSchema.parse(plugin.name)]?.shards,
-      { name: plugin.name },
+      pluginPaths.get(plugin.name)!,
       'plugin:' + plugin.name,
       updatePlugin(plugin.name),
       owner,
@@ -414,7 +416,7 @@ export async function resolveShards(
     workspace,
     DEFAULT_REGISTRY_ALIAS,
     previous?.rootShards,
-    { name: manifest.name },
+    { name: manifest.name, experimental: manifest.experimental },
     'root',
     refreshAll && selectedOwner(''),
     '',
@@ -431,7 +433,7 @@ export async function resolveShards(
       workspace,
       DEFAULT_REGISTRY_ALIAS,
       previousId ? { [name]: previousId } : undefined,
-      { name: manifest.name },
+      { name: manifest.name, experimental: manifest.experimental },
       'workspace',
       false,
     );

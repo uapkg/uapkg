@@ -19,7 +19,8 @@ export interface PackResult {
   dryRun: boolean;
 }
 
-export type PackManifest = ({ kind?: 'plugin' } | Pick<ShardManifest, 'kind' | 'shardType'>) & {
+export type PackManifest = ({ kind?: 'plugin' } | Pick<ShardManifest, 'kind' | 'shardType' | 'build'>) & {
+  experimental?: ShardManifest['experimental'];
   name: string;
   version: string;
   integration?: { entry?: string };

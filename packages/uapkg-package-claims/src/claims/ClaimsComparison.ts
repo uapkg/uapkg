@@ -1,4 +1,4 @@
-import type { PackageName, PackageVersion } from '@uapkg/common-schema';
+import { experimentClaims, type PackageName, type PackageVersion } from '@uapkg/common-schema';
 import type { RegistryPackageKind, RegistryVersion } from '@uapkg/registry-schema';
 import { canonicalJsonStringify, sha256OfCanonicalJson } from '#package-claims/json/CanonicalJson.ts';
 import type { ClaimedDependency, PackageClaims } from '#package-claims/claims/PackageClaims.ts';
@@ -13,6 +13,7 @@ export const MANDATORY_CLAIM_KEYS = [
   'version',
   'kind',
   'shards',
+  'experimental',
   'private',
   'dependencies',
   'devDependencies',
@@ -49,6 +50,7 @@ function buildComparisonView(claims: PackageClaims, sharedOptionalKeys: Readonly
     version: claims.version,
     kind: claims.kind ?? 'plugin',
     shards: claims.shards ?? {},
+    experimental: experimentClaims(claims).experimental ?? {},
     private: claims.private,
     dependencies: claims.dependencies,
     devDependencies: claims.devDependencies,
@@ -117,6 +119,7 @@ export function claimsFromRegistryVersion(
     version,
     kind,
     ...(entry.shards ? { shards: normalizeRegistryBucket(entry.shards) } : {}),
+    ...experimentClaims(entry),
     private: entry.private,
     dependencies: normalizeRegistryBucket(entry.dependencies),
     devDependencies: normalizeRegistryBucket(entry.devDependencies),

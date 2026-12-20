@@ -1,4 +1,4 @@
-import { GitTreeSchema, PackageNameSchema, UnixTimestampSchema } from '@uapkg/common-schema';
+import { ExperimentalSchema, GitTreeSchema, PackageNameSchema, UnixTimestampSchema } from '@uapkg/common-schema';
 import { z } from 'zod';
 import { RegistryAssetSchema } from '#registry-schema/schemas/RegistryAssetSchema.ts';
 import {
@@ -35,6 +35,7 @@ export const RegistryVersionSchema = z.object({
   // Normalized packaged `private` claim; records predating the field read as false.
   private: z.boolean().default(false),
   meta: VersionMetaSchema,
+  experimental: ExperimentalSchema.optional(),
   releaseFiles: ReleaseFilesSchema,
   dependencies: z.record(PackageNameSchema, RegistryDependencySchema).optional(),
   devDependencies: z.record(PackageNameSchema, RegistryDependencySchema).optional(),

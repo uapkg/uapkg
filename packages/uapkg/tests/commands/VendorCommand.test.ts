@@ -127,7 +127,7 @@ it('relocates workspace runtimes selected through a catalog, then regenerates on
     name: 'price',
     version: '1.0.0',
     shards: { counter: 'catalog:current' },
-    build: { dynamicallyLoadedModuleNames: ['ImageWrapper'] },
+    build: { privateShards: ['counter'], dynamicallyLoadedModuleNames: ['ImageWrapper'] },
   });
   put('Shards/Counter/uapkg.json', {
     kind: 'shard',
@@ -151,7 +151,10 @@ it('relocates workspace runtimes selected through a catalog, then regenerates on
   expect(priceModule).toMatch(/^UapkgRt_[a-f0-9]{16}$/);
   expect(counterModule).toMatch(/^UapkgRt_[a-f0-9]{16}$/);
   expect(priceModule).not.toBe(counterModule);
-  expect(map.nodes[price].build).toEqual({ dynamicallyLoadedModuleNames: ['ImageWrapper'] });
+  expect(map.nodes[price].build).toEqual({
+    privateShards: ['counter'],
+    dynamicallyLoadedModuleNames: ['ImageWrapper'],
+  });
   expect(map.nodes[counter].modules).toEqual([counterModule, 'Core', 'Json']);
   const rules = `${runtime}/${counterModule}/${counterModule}.Build.cs`;
   const parentRules = `${runtime}/${priceModule}/${priceModule}.Build.cs`;
@@ -177,7 +180,10 @@ it('relocates workspace runtimes selected through a catalog, then regenerates on
   expect(views.views.Game.keys[counter]).toBeUndefined();
   const alias = views.views.Game.keys[price];
   const header = read('.uapkg/state/i/' + alias + '/binding.h');
-  expect(header).toContain(join(game, '.uapkg/bindings/shards', price, 'runtime.h').replaceAll('\\', '/'));
+  expect(header).toContain('#include "runtime.h"');
+  const view = '.uapkg/state/i/' + alias;
+  expect(read(view + '/runtime.h')).toContain(join(game, view, 's/include/shard.h').replaceAll('\\', '/'));
+  expect(read(view + '/s/include/shard.h')).toEqual(read('Shards/Price/include/shard.h'));
   const key = priceModule.slice('UapkgRt_'.length);
   expect(header).toContain(`= ::uapkg_runtime_${key}`);
   expect(existsSync(join(game, '.uapkg/state/shards'))).toBe(false);
@@ -213,7 +219,7 @@ it('relocates workspace runtimes selected through a catalog, then regenerates on
   expect(read(rules)).toBe('// user edited');
 });
 
-it('switches runtime index headers between binding locations and removes unchanged generated modules', async () => {
+it('keeps runtime navigation on authored sources while switching native binding locations and removes unchanged generated modules', async () => {
   put('Shards/Price/uapkg.json', { ...JSON.parse(read('Shards/Price/uapkg.json')), shardType: 'runtime' });
   put('Shards/Price/include/shard.h', '// header');
   put('Shards/Price/src/State.cpp', '// implementation');
@@ -221,10 +227,20 @@ it('switches runtime index headers between binding locations and removes unchang
   for (const vendor of [true, false, true]) {
     put('uapkg.json', { ...project, vendor });
     await run(['install']);
-    const alias = readdirSync(join(game, '.uapkg/state/i')).find((name) => /^[a-f0-9]+$/.test(name));
-    expect(read('.uapkg/state/i/' + alias + '/binding.h')).toContain(
-      vendor ? '.uapkg/bindings/shards/' : '.uapkg/state/shards/',
+    const aliases = readdirSync(join(game, '.uapkg/state/i')).filter((name) => /^[a-f0-9]+$/.test(name));
+    expect(aliases).toHaveLength(2); // Game and the runtime implementation.
+    for (const key of aliases) {
+      const view = '.uapkg/state/i/' + key;
+      expect(read(view + '/runtime.h')).toContain('/s/include/shard.h');
+      expect(read(view + '/s/include/shard.h')).toEqual('// header');
+    }
+    const location = vendor ? '.uapkg/bindings/shards/' : '.uapkg/state/shards/';
+    expect(existsSync(join(game, location, 'bindings.json'))).toBe(true);
+    const units = readdirSync(join(game, runtime), { recursive: true, encoding: 'utf8' }).filter((file) =>
+      file.endsWith('.cxx'),
     );
+    expect(units).toHaveLength(2);
+    for (const unit of units) expect(read(runtime + '/' + unit)).toContain(location);
     expect(existsSync(join(game, runtime, '.uapkg-generated'))).toBe(true);
   }
   await run(['remove', '--shard', 'price']);

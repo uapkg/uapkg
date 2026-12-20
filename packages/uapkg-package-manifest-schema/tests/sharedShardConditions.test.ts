@@ -131,3 +131,51 @@ it.each([
   for (const schema of schemas)
     expect(schema.safeParse({ ...shard, shardType: 'runtime', build: { conditions: [rule] } }).success).toBe(false);
 });
+
+it.each(['runtime', 'embedded'])('reserves the generated UapkgGuard module in %s shards', (shardType) => {
+  const source = { ...shard, shardType };
+  for (const schema of schemas) {
+    for (const build of [
+      { privateDependencyModuleNames: ['UapkgGuard'] },
+      { conditions: [{ target: 'Editor', dynamicallyLoadedModuleNames: ['uApKgGuArD'] }] },
+      ...(shardType === 'runtime' ? [{ publicDependencyModuleNames: ['UAPKGGUARD'] }] : []),
+    ]) {
+      expect(() => schema.parse({ ...source, build })).toThrow('uapkg manages generated modules');
+    }
+    const build = { privateDependencyModuleNames: ['UapkgGuardTools'] };
+    expect(schema.parse({ ...source, build }).build).toEqual(build);
+  }
+});
+
+it.each(['runtime', 'embedded'])('allows nonoverlapping visibility changes in %s shards', (shardType) => {
+  const source = { ...shard, shardType, shards: { '@org/common': '^1' } };
+  const pub = { withEditor: true, publicShards: ['@org/common'] };
+  const priv = { withEditor: false, privateShards: ['@org/common'] };
+  for (const schema of schemas) {
+    const build = { conditions: [pub, priv] };
+    expect(schema.parse({ ...source, build }).build).toEqual(build);
+    for (const invalid of [
+      {},
+      { publicShards: ['missing'] },
+      { privateShards: ['@org/common'], conditions: [pub] },
+      { conditions: [pub, { ...priv, withEditor: true }] },
+      { conditions: [pub, { configuration: 'Shipping', privateShards: ['@org/common'] }] },
+    ])
+      expect(schema.safeParse({ ...source, build: invalid }).success).toBe(false);
+  }
+});
+
+it('selects portable runtime reflection headers once per rule and excludes embedded shards', () => {
+  const select = (file: string) => ({ target: 'Editor', reflectionHeaders: [file] });
+  const runtime = { experimental: { runtimeShardReflection: true }, ...shard, shardType: 'runtime' };
+  for (const schema of schemas) {
+    const build = { conditions: [select('Editor/Item.h')] };
+    expect(schema.parse({ ...runtime, build }).build).toEqual(build);
+    expect(schema.safeParse({ ...shard, build }).success).toBe(false);
+    for (const file of ['../Item.h', '/Item.h', 'Foo.generated.h', 'A//Item.h', 'A\\Item.h', 'A:Item.h', 'Item.cpp'])
+      expect(schema.safeParse({ ...runtime, build: { conditions: [select(file)] } }).success).toBe(false);
+    expect(schema.safeParse({ ...runtime, build: { conditions: [select('Item.h'), select('item.h')] } }).success).toBe(
+      false,
+    );
+  }
+});

@@ -1,3 +1,4 @@
+import { experimentClaims } from '@uapkg/common-schema';
 import { SOURCE_LOCKFILE_VERSION, WORKSPACE_LOCKFILE_VERSION } from '@uapkg/package-manifest-schema';
 import type { LockDependency, Lockfile } from '@uapkg/package-manifest-schema';
 import type { PackageNode, ResolvedGraph } from '#package-manifest/contracts/ManifestTypes.ts';
@@ -17,6 +18,7 @@ export class LockfileSync {
     }
 
     return {
+      ...experimentClaims(graph),
       lockfileVersion: graph.workspaces
         ? WORKSPACE_LOCKFILE_VERSION
         : graph.shardGraph || Object.values(packages).some((entry) => entry.local)
@@ -37,6 +39,7 @@ export class LockfileSync {
     }
 
     return {
+      ...experimentClaims(node),
       version: node.version,
       ...(node.override ? { override: node.override } : {}),
       ...(node.overrideInputs ? { overrideInputs: node.overrideInputs } : {}),

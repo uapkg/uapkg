@@ -1,3 +1,13 @@
+import { lifecycleModuleRules, lifecyclePlugin } from '#installer/shards/lifecycle/Bootstrap.ts';
+import { lifecycleFields, lifecycleRules } from '#installer/shards/lifecycle/Rules.ts';
+import { liveCodingRules } from '#installer/shards/ShardLiveCoding.ts';
+import {
+  reflectionRules,
+  headerHashes,
+  checkHeader,
+  missingHeaders,
+  skipReflection,
+} from '#installer/shards/experimental/runtime-reflection/Rules.ts';
 import type { ShardIndexPlan } from '#installer/shards/ShardIndexPlan.ts';
 
 // Vendored rules are byte-identical across checkouts. Only project file generation
@@ -123,8 +133,15 @@ function indexRules(plan?: ShardIndexPlan | string) {
 `;
 }
 
-export function shardRules(plan?: ShardIndexPlan | string): Record<string, string> {
+export function shardRules(
+  plan?: ShardIndexPlan | string,
+  reflection = false,
+  bootstrap: 'none' | 'ordinary' | 'callbacks' = 'none',
+): Record<string, string> {
+  const lifecycle = bootstrap !== 'none';
+  const callbacks = bootstrap === 'callbacks';
   return {
+    ...(lifecycle ? lifecyclePlugin(callbacks) : {}),
     'UapkgShardRules.uplugin':
       JSON.stringify(
         {
@@ -132,7 +149,10 @@ export function shardRules(plan?: ShardIndexPlan | string): Record<string, strin
           Version: 1,
           VersionName: '1',
           FriendlyName: 'uapkg shard build rules',
-          EnabledByDefault: false,
+          EnabledByDefault: lifecycle,
+          ...(lifecycle && {
+            Modules: [{ Name: 'UapkgShardRules', Type: 'Runtime', LoadingPhase: 'EarliestPossible' }],
+          }),
           CanContainContent: false,
         },
         null,
@@ -144,8 +164,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
 using EpicGames.Core;
-using UnrealBuildTool;
-
+${lifecycle ? 'using Microsoft.Extensions.Logging;\n' : ''}using UnrealBuildTool;
+${lifecycle ? lifecycleModuleRules(callbacks) : ''}
 public static class Uapkg
 {
     // Index the map once per build target. Check only the source trees selected for this build.
@@ -156,6 +176,7 @@ public static class Uapkg
         public readonly JsonObject Nodes;
         public readonly DirectoryReference Project;
         public readonly FileReference Map;
+${lifecycle ? lifecycleFields : ''}
 
         public Graph(ReadOnlyTargetRules target)
         {
@@ -177,6 +198,9 @@ public static class Uapkg
             var package = node.GetStringField("name") + "@" + node.GetStringField("version");
             var root = DirectoryReference.Combine(Project, node.GetStringField("directory")).FullName;
             var expected = new SortedSet<string>(node.GetStringArrayField("sources"), StringComparer.Ordinal);
+            var runtime = node.GetStringField("shardType") == "runtime";
+${reflection ? headerHashes : ''}            var headers = node.TryGetObjectField("publicHashes", out var api)
+                ? new HashSet<string>(api.KeyNames, StringComparer.Ordinal) : new HashSet<string>();
             var added = new SortedSet<string>(StringComparer.Ordinal);
             var context = $"uapkg shard {package} ({id}) used by module '{owner.Name}' at {root}";
             if (!File.Exists(Path.Combine(root, "include", "shard.h")))
@@ -184,6 +208,7 @@ public static class Uapkg
             var pending = new Stack<string>();
             var sources = Path.Combine(root, "src");
             if (Directory.Exists(sources)) pending.Push(sources);
+            if (runtime) pending.Push(Path.Combine(root, "include"));
             while (pending.Count > 0)
             {
                 var dir = pending.Pop();
@@ -192,6 +217,19 @@ public static class Uapkg
                 foreach (var file in Directory.EnumerateFileSystemEntries(dir))
                 {
                     if (Directory.Exists(file)) pending.Push(file);
+                    else if (runtime && !file.EndsWith(".cpp", StringComparison.Ordinal))
+                    {
+                        var path = Path.GetRelativePath(root, file).Replace(Path.DirectorySeparatorChar, '/');
+                        if (path.StartsWith("include/", StringComparison.Ordinal)${reflection ? skipReflection : ''})
+                        {
+                            if (!System.Text.RegularExpressions.Regex.IsMatch(path, @"[.](h|hpp|hh|hxx|inc|inl|ipp)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) continue;
+                            if (!headers.Remove(path) || (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0 ||
+                                !String.Equals(api!.GetStringField(path), Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file))), StringComparison.OrdinalIgnoreCase))
+                                throw new BuildException($"Changed public header for {context} at {path}. Run 'uapkg sync' and rebuild.");
+                            owner.ExternalDependencies.Add(file);
+                            continue;
+                        }
+${reflection ? checkHeader : ''}                    }
                     else if (file.EndsWith(".cpp", StringComparison.Ordinal))
                     {
                         var path = Path.GetRelativePath(root, file).Replace(Path.DirectorySeparatorChar, '/');
@@ -199,7 +237,9 @@ public static class Uapkg
                     }
                 }
             }
-            if (added.Count != 0 || expected.Count != 0)
+            if (headers.Count != 0)
+                throw new BuildException($"Missing public headers for {context}: {String.Join(", ", headers)}. Run 'uapkg sync' and rebuild.");
+${reflection ? missingHeaders : ''}            if (added.Count != 0 || expected.Count != 0)
             {
                 string changes = (added.Count > 0 ? $" Added: {String.Join(", ", added)}." : "") +
                                  (expected.Count > 0 ? $" Removed: {String.Join(", ", expected)}." : "");
@@ -211,6 +251,8 @@ public static class Uapkg
     sealed class Selection
     {
         public readonly HashSet<string> Shards = new();
+        public readonly HashSet<string> Imported = new();
+${lifecycle ? '        public readonly HashSet<string> Lifecycle = new();' : ''}
         readonly HashSet<string> Modules = new(StringComparer.OrdinalIgnoreCase);
         readonly HashSet<string> Dynamic = new(StringComparer.OrdinalIgnoreCase);
         string Origin = "";
@@ -294,24 +336,57 @@ ${indexRules(plan)}
         }
     }
 
+${reflection ? reflectionRules : ''}
+${lifecycle ? liveCodingRules + lifecycleRules : ''}
     static void ImportPublic(ModuleRules owner, Selection selected, JsonObject node)
     {
         foreach (var rule in ActiveRules(owner.Target, node))
+        {
             if (rule.TryGetStringArrayField("publicDependencyModuleNames", out var modules))
                 selected.Link(owner, modules);
+${reflection ? '            if (ExposesReflection(rule)) selected.Link(owner, new[] { "CoreUObject" });' : ''}
+        }
+    }
+
+    // Only the target knows which relationships are active. A runtime consumer
+    // imports the public subset, whereas the owner also compiles private code.
+    static IEnumerable<string> ActiveChildren(ModuleRules owner, Graph graph, string id, bool publicOnly, bool inspect = false)
+    {
+        var node = graph.Nodes.GetObjectField(id);
+        if (!node.TryGetObjectField("build", out var build)) yield break;
+        var members = new Dictionary<string, bool>(StringComparer.Ordinal);
+        void Add(JsonObject rule, bool exposed)
+        {
+            if (!rule.TryGetStringArrayField(exposed ? "publicShards" : "privateShards", out var names)) return;
+            foreach (string name in names)
+                if (!members.TryAdd(name, exposed))
+                    throw new BuildException($"Overlapping shard rules for '{name}' in {node.GetStringField("name")} on {owner.Target.Platform} {owner.Target.Type}. Check build.conditions.");
+        }
+        Add(build, true);
+        Add(build, false);
+        foreach (var rule in ActiveRules(owner.Target, build))
+        {
+            Add(rule, true);
+            Add(rule, false);
+        }
+        foreach (var child in node.GetStringArrayField("dependencies"))
+        {
+            var dependency = graph.Nodes.GetObjectField(child);
+            if (!members.TryGetValue(dependency.GetStringField("name"), out var exposed) || (publicOnly && !exposed)) continue;
+            if (inspect) { yield return child; continue; }
+            string visibility = exposed ? "PUBLIC" : "PRIVATE";
+            owner.PrivateDefinitions.Add($"UAPKG_{visibility}_{id}_{child}=1");
+            if (exposed && !publicOnly && node.GetStringField("shardType") == "runtime")
+                owner.PublicDependencyModuleNames.Add(dependency.GetStringArrayField("modules")[0]);
+            yield return child;
+        }
     }
 
     public static void ConfigureRuntime(ModuleRules owner, string id, Func<DirectoryReference, bool> addDirectory)
     {
-        var graph = LoadGraph(owner);
+${lifecycle ? '        ConfigureLiveCoding(owner, false);\n' : ''}        var graph = LoadGraph(owner);
         graph.CheckSources(owner, id);
         var runtime = graph.Nodes.GetObjectField(id);
-        var reflection = Path.Combine(graph.Project.FullName, runtime.GetStringField("directory"), "src", "reflection.h");
-        var hasReflection = runtime.TryGetStringField("reflectionHash", out var hash);
-        if (hasReflection != File.Exists(reflection) || (hasReflection &&
-            !String.Equals(hash, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(reflection))), StringComparison.OrdinalIgnoreCase)))
-            throw new BuildException($"Stale reflection header for {runtime.GetStringField("name")} in {owner.Name} at {reflection}. Run 'uapkg sync' and rebuild.");
-        if (hasReflection) owner.ExternalDependencies.Add(reflection);
         if (runtime.TryGetObjectField("build", out var build))
         {
             foreach (var rule in ActiveRules(owner.Target, build))
@@ -325,25 +400,39 @@ ${indexRules(plan)}
                 if (rule.TryGetStringArrayField("privateDefinitions", out var definitions))
                     owner.PrivateDefinitions.AddRange(definitions);
             }
+${reflection ? '            if (runtime.TryGetObjectField("reflectionHashes", out _)) ConfigureReflection(owner, graph, id, build, addDirectory);' : ''}
         }
         var selected = new Selection();
         selected.From(runtime);
-        selected.ReadDependencies(owner);
         var ids = new List<string>();
-        foreach (var child in runtime.GetStringArrayField("dependencies"))
+        foreach (var child in ActiveChildren(owner, graph, id, false))
             if (selected.Shards.Add(child)) ids.Add(child);
-        Expand(graph, selected, ids);
-        Compile(owner, addDirectory, graph, selected, ids, false);
+        selected.ReadDependencies(owner);
+        Expand(owner, graph, selected, ids);
+${
+  plan
+    ? `        var include = "";
+        var viewIds = new List<string> { id };
+        viewIds.AddRange(ids);
+        var browsing = owner.Target.bGenerateProjectFiles && TryIndex(owner, graph.Project, viewIds, ref include);
+        if (browsing)
+        {
+            owner.PrivateDefinitions.Add("UAPKG_INDEX_RUNTIME=1");
+            owner.PrivateIncludePaths.Add(include);
+        }
+`
+    : ''
+}        Compile(owner, addDirectory, graph, selected, ids, ${plan ? 'browsing' : 'false'});
     }
 
     // Embedded dependencies belong to this module. Each runtime starts its own selection.
-    static void Expand(Graph graph, Selection selected, List<string> ids)
+    static void Expand(ModuleRules owner, Graph graph, Selection selected, List<string> ids)
     {
         for (int i = 0; i < ids.Count; ++i)
         {
             var node = graph.Nodes.GetObjectField(ids[i]);
             if (node.GetStringField("shardType") == "runtime") continue;
-            foreach (var child in node.GetStringArrayField("dependencies"))
+            foreach (var child in ActiveChildren(owner, graph, ids[i], false))
                 if (selected.Shards.Add(child)) ids.Add(child);
         }
     }
@@ -367,8 +456,9 @@ ${indexRules(plan)}
         var selected = Selected.GetOrCreateValue(owner);
         selected.ReadDependencies(owner, manual: true);
         var first = selected.Shards.Add(direct);
+${lifecycle ? '        SelectLifecycle(owner, graph, direct, selected);' : ''}
         var ids = new List<string> { direct };
-        if (first) Expand(graph, selected, ids);
+        if (first) Expand(owner, graph, selected, ids);
 
         // A consumer can include only its direct dependency's public facade.
         var facade = entry.TryGetObjectField("facades", out var facades) && facades.TryGetStringField(name, out var folder)
@@ -376,22 +466,46 @@ ${indexRules(plan)}
         var include = Path.Combine(graph.Map.Directory.FullName, direct, facade);${plan ? '\n        var browsing = owner.Target.bGenerateProjectFiles && TryIndex(owner, project, ids, ref include);' : ''}
         if (!owner.PrivateIncludePaths.Contains(include))
             owner.PrivateIncludePaths.Add(include);
+        var lifecyclePath = Path.Combine(graph.Map.Directory.FullName, "lifecycle");
+        owner.PrivateIncludePaths.Remove(lifecyclePath);
+        owner.PrivateIncludePaths.Add(lifecyclePath);
         if (first) Compile(owner, addDirectory, graph, selected, ids, ${plan ? 'browsing' : 'false'});
+    }
+
+    // UBT propagates headers across public edges, but modular builds still need
+    // direct import libraries. Do not grant a facade or embedded sources here.
+    static void LinkRuntime(ModuleRules owner, Graph graph, Selection selected, string id)
+    {
+        var todo = new Stack<string>();
+        todo.Push(id);
+        while (todo.Count != 0)
+        {
+            var key = todo.Pop();
+            if (!selected.Imported.Add(key)) continue;
+            var node = graph.Nodes.GetObjectField(key);
+            selected.From(node);
+            selected.Link(owner, node.GetStringArrayField("modules"));
+            if (node.TryGetObjectField("build", out var build)) ImportPublic(owner, selected, build);
+            foreach (var child in ActiveChildren(owner, graph, key, true)) todo.Push(child);
+        }
     }
 
     static void Compile(ModuleRules owner, Func<DirectoryReference, bool> addDirectory, Graph graph,
                         Selection selected, List<string> ids, bool browsing)
     {
+        var imports = browsing
+            ? Path.Combine(graph.Project.FullName, ".uapkg", "state", "i", "imports")
+            : Path.Combine(graph.Map.Directory.FullName, "imports");
+        if (Directory.Exists(imports) && !owner.PrivateIncludePaths.Contains(imports)) owner.PrivateIncludePaths.Add(imports);
         foreach (var id in ids)
         {
             graph.CheckSources(owner, id);
             owner.PrivateDefinitions.Add($"UAPKG_SHARD_NS_{id}=uapkg_shard_{owner.Name}_{id}");
             var node = graph.Nodes.GetObjectField(id);
             selected.From(node);
-            if (node.TryGetStringArrayField("modules", out var modules))
+            if (node.TryGetStringArrayField("modules", out _))
             {
-                selected.Link(owner, modules);
-                if (node.TryGetObjectField("build", out var build)) ImportPublic(owner, selected, build);
+                LinkRuntime(owner, graph, selected, id);
                 continue;
             }
             if (node.TryGetObjectField("build", out var settings))

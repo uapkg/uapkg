@@ -13,24 +13,74 @@ export function generatedTreeFiles(files: Record<string, string>): Record<string
   return Object.keys(files).length ? { ...files, [marker]: signature(hashes(files)) } : {};
 }
 
-export async function verifyGeneratedTree(root: string, files: Record<string, string>) {
+// Only the generated rules plugin can own an Unreal build destination. Never
+// follow a redirected build directory or extend this exception to bindings.
+async function hasBuildProducts(root: string) {
+  const binaries = await stateDirectoryExists(join(root, 'Binaries'), false);
+  const intermediate = await stateDirectoryExists(join(root, 'Intermediate'), false);
+  return binaries || intermediate;
+}
+const entry = (path: string) =>
+  lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+const rulesFile = (path: string) => !/^(?:Binaries|Intermediate)(?:\/|$)/.test(path);
+
+export async function verifyGeneratedTree(root: string, files: Record<string, string>, rulesPlugin = false) {
   const expected = hashes(generatedTreeFiles(files));
   await stateDirectoryExists(root, false);
-  const conflicts = await changedPluginEntries(root, expected, 'exact');
+  const built = rulesPlugin && (await hasBuildProducts(root));
+  if (rulesPlugin && !Object.keys(expected).length && (await entry(join(root, marker)))?.isFile())
+    expected[marker] = sha256(signature({}));
+  const conflicts = (await changedPluginEntries(root, expected, 'exact')).filter(
+    (item) => !built || rulesFile(item.path),
+  );
   if (conflicts.length)
     throw new Error('Missing, modified or unexpected shard binding at ' + join(root, conflicts[0]!.path));
-  return Object.keys(expected);
+  return Object.keys(files).length ? Object.keys(expected) : [];
+}
+
+// UBT keeps Binaries and Intermediate under the plugin, sometimes with open
+// handles. Move only the verified source, descriptor and marker. Leave any
+// unexpected replacement untouched and retain the backup if rollback fails.
+async function publishBuiltRules(
+  root: string,
+  original: OwnedFiles,
+  previous: string,
+  fresh: string,
+  next: OwnedFiles,
+) {
+  const entries = (files: OwnedFiles) => new Set([...Object.keys(files).map((path) => path.split('/')[0]), marker]);
+  const moves: [string, string][] = [];
+  async function move(from: string, to: string, rollback = false) {
+    if (await entry(to)) throw new Error('Refusing to overwrite an unexpected shard output at ' + to);
+    await rename(from, to);
+    if (!rollback) moves.push([from, to]);
+  }
+  await mkdir(previous);
+  try {
+    for (const path of entries(original)) await move(join(root, path), join(previous, path));
+    if ((await changedPluginEntries(previous, original, 'exact')).length)
+      throw new Error('Shard rules changed during installation at ' + root);
+    for (const path of entries(next)) await move(join(fresh, path), join(root, path));
+  } catch (error) {
+    for (const [from, to] of moves.reverse()) await move(to, from, true);
+    await rmdir(previous);
+    throw error;
+  }
+  await rm(previous, { recursive: true });
 }
 
 /** Replace only complete, unchanged uapkg output trees. Never adopt an existing plugin. */
-export async function planGeneratedTree(root: string, files: Record<string, string>) {
+export async function planGeneratedTree(root: string, files: Record<string, string>, rulesPlugin = false) {
   const create = Object.keys(files).length > 0;
   const exists = await stateDirectoryExists(root, false);
+  const built = exists && rulesPlugin && (await hasBuildProducts(root));
   const next = hashes(files);
   const expected = signature(next);
   let original: OwnedFiles | undefined;
   if (exists) {
-    original = await packageFiles(root);
+    original = await packageFiles(root, built ? rulesFile : undefined);
     const { [marker]: saved, ...current } = original;
     if (!saved && !create) return async () => {};
     if (saved !== sha256(signature(current)))
@@ -46,7 +96,7 @@ export async function planGeneratedTree(root: string, files: Record<string, stri
     const fresh = join(stage, 'new');
     const previous = join(stage, 'old');
     try {
-      if (create) {
+      if (create || built) {
         for (const [name, content] of Object.entries({ ...files, [marker]: expected })) {
           const path = join(fresh, name);
           await mkdir(dirname(path), { recursive: true });
@@ -58,6 +108,14 @@ export async function planGeneratedTree(root: string, files: Record<string, stri
             await utimes(path, prior.atime, prior.mtime);
           }
         }
+      }
+      // Once UBT has built the plugin, swap just the verified files. Its
+      // DLLs may be open. An empty marker lets the next install safely reuse
+      // the directory after the final shard is removed.
+      if (built && original) {
+        await stateDirectoryExists(root, false);
+        await publishBuiltRules(root, original, previous, fresh, next);
+        return;
       }
       if (original) await rename(root, previous);
       try {

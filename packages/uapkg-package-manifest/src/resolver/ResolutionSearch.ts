@@ -261,6 +261,7 @@ export class ResolutionSearch {
         private: true,
         releaseFiles: { package: { integrity: { hash: integrity, size: 0 } } },
         dependencies: manifest.dependencies,
+        experimental: manifest.experimental,
         shards: manifest.shards,
       };
       const result: Result<PackageRegistryManifest> = {
@@ -332,6 +333,7 @@ export class ResolutionSearch {
         private: false,
         releaseFiles: { package: { url: source.url, integrity: { hash: snapshot.integrity, size: 0 } } },
         dependencies: snapshot.manifest?.dependencies ?? {},
+        experimental: snapshot.manifest?.experimental,
         shards: snapshot.manifest?.shards,
       };
       return {

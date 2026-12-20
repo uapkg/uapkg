@@ -115,6 +115,12 @@ export type ResolverDiagnostic =
   | DiagnosticBase<'GIT_LOCK_MISMATCH', { packageName: string }>
   | DiagnosticBase<'GIT_PACKAGE_NAME_MISMATCH', { packageName: string }>
   | DiagnosticBase<'GIT_SOURCE_FAILED', { packageName: string }>
+  | DiagnosticBase<
+      'EXPERIMENTAL_FEATURE_REQUIRED',
+      { feature: string; parent: string; dependency: string; path: string[] }
+    >
+  | DiagnosticBase<'EXPERIMENTAL_FEATURE_ENABLED', { feature: string; packages: string[] }>
+  | DiagnosticBase<'EXPERIMENTAL_SETTING_IGNORED', { feature: string; packageName: string; path: string }>
   | DiagnosticBase<'SOURCE_RESOLUTION_FAILED', { reason: string }>
   | PackageKindMismatchDiagnostic
   | DiagnosticBase<'SOURCE_COLLISION', { packageName: string; sources: string[] }>

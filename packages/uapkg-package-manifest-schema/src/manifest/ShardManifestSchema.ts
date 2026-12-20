@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { PluginManifestSchema } from '#package-manifest-schema/manifest/PluginManifestSchema.ts';
-import { EmbeddedBuildSchema, RuntimeBuildSchema } from '#package-manifest-schema/manifest/ShardBuildSchema.ts';
+import {
+  EmbeddedBuildSchema,
+  RuntimeBuildSchema,
+  RuntimeBuildInput,
+  runtimeBuildInput,
+} from '#package-manifest-schema/manifest/ShardBuildSchema.ts';
 
 /** A shard has one compilation owner, even when it depends on both types. */
 const shard = PluginManifestSchema.extend({
@@ -16,14 +21,52 @@ const shard = PluginManifestSchema.extend({
 });
 
 export function shardManifestWith<T extends z.ZodType>(shards: T) {
-  return z.discriminatedUnion(
-    'shardType',
-    [
-      shard.extend({ shards, shardType: z.literal('embedded'), build: EmbeddedBuildSchema.optional() }),
-      shard.extend({ shards, shardType: z.literal('runtime'), build: RuntimeBuildSchema.optional() }),
-    ],
-    { error: 'A shard requires shardType "embedded" or "runtime".' },
-  );
+  return z
+    .discriminatedUnion(
+      'shardType',
+      [
+        shard.extend({ shards, shardType: z.literal('embedded'), build: EmbeddedBuildSchema.optional() }),
+        shard.extend({ shards, shardType: z.literal('runtime'), build: RuntimeBuildInput.optional() }),
+      ],
+      { error: 'A shard requires shardType "embedded" or "runtime".' },
+    )
+    .superRefine((manifest, ctx) => {
+      if (manifest.shardType === 'runtime' && manifest.build) {
+        const checked = RuntimeBuildSchema.safeParse(runtimeBuildInput(manifest));
+        if (!checked.success)
+          for (const issue of checked.error.issues)
+            ctx.addIssue({ code: 'custom', path: ['build', ...issue.path], message: issue.message });
+      }
+      const shards = manifest.shards ?? {};
+      const declared = new Set<string>();
+      const build = manifest.build;
+      if (build) {
+        for (const [index, rule] of [build, ...(build.conditions ?? [])].entries()) {
+          for (const field of ['publicShards', 'privateShards'] as const) {
+            rule[field]?.forEach((name, i) => {
+              if (!Object.hasOwn(shards, name))
+                ctx.addIssue({
+                  code: 'custom',
+                  path: ['build', ...(index ? ['conditions', index - 1] : []), field, i],
+                  message: 'Unknown shard "' + name + '". Declare it in shards first.',
+                });
+              declared.add(name);
+            });
+          }
+        }
+      }
+      for (const name of Object.keys(shards)) {
+        if (!declared.has(name))
+          ctx.addIssue({
+            code: 'custom',
+            path: ['shards', name],
+            message:
+              'Declare "' +
+              name +
+              '" in build.privateShards or build.publicShards, either directly or under build.conditions.',
+          });
+      }
+    });
 }
 
 export const ShardManifestSchema = shardManifestWith(shard.shape.shards);
@@ -47,6 +90,14 @@ export function validateShardFiles(
       );
     if (/^shared[\\/](?:include|src)(?:[\\/]|$)/i.test(file))
       throw new Error('Use include/shard.h and src/ at the shard root. Split mixed shards into separate packages.');
+    if (file.toLowerCase() === 'src/lifecycle.cpp' && (shardType !== 'runtime' || file !== 'src/lifecycle.cpp'))
+      throw new Error(
+        'src/lifecycle.cpp is reserved for runtime shard callbacks. Use that exact path for a runtime, or rename this file.',
+      );
+    if (file.toLowerCase() === 'include/reflection/shard.h')
+      throw new Error(file + ': shard.h is reserved for the runtime entry. Rename this reflected header.');
+    if (/^(?:src|include)\/(?:.*\/)?uapkg\/(?:reflection|deps)\//i.test(file))
+      throw new Error('Move ' + file + ' outside the reserved uapkg/reflection/ and uapkg/deps/ include paths.');
     if (
       /\.(?:uplugin|uproject|build\.cs|target\.cs|generated\.h|uasset|umap|ubulk|uexp|utoc|ucas|pak)$/i.test(file) ||
       /^(?:Content|Config|Binaries)\//i.test(file)

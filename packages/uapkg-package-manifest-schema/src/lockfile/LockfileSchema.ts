@@ -1,4 +1,4 @@
-import { AssetHashSchema, PackageNameSchema, PackageVersionSchema } from '@uapkg/common-schema';
+import { ExperimentalSchema, AssetHashSchema, PackageNameSchema, PackageVersionSchema } from '@uapkg/common-schema';
 import { z } from 'zod';
 import { CatalogEntrySchema, CatalogNameSchema } from '#package-manifest-schema/manifest/DependencySchema.ts';
 import { splitOverrideSelector } from '#package-manifest-schema/manifest/ProjectOverride.ts';
@@ -75,6 +75,7 @@ export const LockfileSchema = z
           : `Use a number for lockfileVersion: ${SUPPORTED_LOCKFILE_VERSIONS.join(' or ')}.`,
     }),
     packages: z.record(PackageNameSchema, LockDependencySchema),
+    experimental: ExperimentalSchema.optional(),
     workspaces: LockedWorkspacesSchema.optional(),
     rootShards: z.record(PackageNameSchema, ShardIdSchema).optional(),
     shards: z.record(ShardIdSchema, LockShardSchema).optional(),

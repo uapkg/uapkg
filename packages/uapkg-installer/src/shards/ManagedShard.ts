@@ -1,27 +1,44 @@
+import { sameExperiments } from '@uapkg/common-schema';
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { inspectShardSource, shardAliases, ManifestReader } from '@uapkg/package-manifest';
-import { PublishedShardManifestSchema, type LockShard, type Manifest } from '@uapkg/package-manifest-schema';
+import {
+  effectiveShardBuild,
+  ignoredSettingsWarnings,
+  PublishedShardManifestSchema,
+  type LockShard,
+  type Manifest,
+} from '@uapkg/package-manifest-schema';
 import type { ShardBindingNode } from '#installer/shards/ShardBindings.ts';
 
-export type ShardSettings = Pick<ShardBindingNode, 'local' | 'shardType' | 'cppAliases' | 'build'>;
+export type ShardSettings = Pick<ShardBindingNode, 'local' | 'shardType' | 'cppAliases' | 'build' | 'experimental'> & {
+  ignoredSettings: ReturnType<typeof ignoredSettingsWarnings>;
+};
 
 export function shardSettings({ manifest, local }: { manifest: Manifest; local?: string }): ShardSettings {
   if (manifest.kind !== 'shard') throw new Error('Expected a shard manifest.');
   return {
     local,
     shardType: manifest.shardType,
-    build: manifest.build,
+    ignoredSettings: ignoredSettingsWarnings(manifest),
+    experimental: manifest.experimental,
+    build: effectiveShardBuild(manifest),
     cppAliases: shardAliases(manifest.shards),
   };
 }
 
 /** Bind to the actual consumer, including a patched plugin or temporary development checkout. */
-export async function pluginShardConsumer(directory: string, shards: Record<string, string>) {
+export async function pluginShardConsumer(
+  directory: string,
+  shards: Record<string, string>,
+  entry: Pick<LockShard, 'experimental'>,
+) {
   const path = join(directory, 'uapkg.json');
   if (!(await lstat(path)).isFile()) throw new Error('Expected a regular consumer manifest at ' + path);
   const result = await new ManifestReader().read(directory);
   if (!result.ok) throw new Error(path + ': ' + result.diagnostics.map((item) => item.message).join(' '));
+  if (!sameExperiments(result.value, entry))
+    throw new Error('Experimental settings in ' + path + ' differ from uapkg.lock. Run uapkg install.');
   return { directory, shards, cppAliases: shardAliases(result.value.shards) };
 }
 
@@ -34,6 +51,8 @@ export async function readManagedShard(directory: string, entry: LockShard) {
   const manifest = PublishedShardManifestSchema.parse(raw);
   if (manifest.name !== entry.name || manifest.version !== entry.version)
     throw new Error('Invalid shard package identity for ' + entry.name + '.');
-  await inspectShardSource(directory, { shardType: manifest.shardType });
+  if (!sameExperiments(manifest, entry))
+    throw new Error('Experimental settings in ' + path + ' differ from uapkg.lock. Run uapkg install.');
+  await inspectShardSource(directory, manifest);
   return { raw, manifest };
 }
