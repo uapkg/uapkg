@@ -1,9 +1,9 @@
-import { createWriteStream } from 'node:fs';
 import { mkdir, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { createArchiveWriteStream } from '@uapkg/common';
 import {
   createDownloadFailedDiagnostic,
   createDownloadHttpStatusDiagnostic,
@@ -126,7 +126,7 @@ export class PackageDownloader {
         },
       });
 
-      await pipeline(Readable.fromWeb(response.body), progressStream, createWriteStream(tempPath));
+      await pipeline(Readable.fromWeb(response.body), progressStream, createArchiveWriteStream(tempPath));
 
       return ok({ tempPath, bytesTotal, bytesDownloaded: bytesDone });
     } catch (err) {

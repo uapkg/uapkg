@@ -250,20 +250,32 @@ it('keeps runtime navigation on authored sources while switching native binding 
 });
 
 it('blocks links, mounted local plugins, and external dependencies without touching sources', async () => {
+  async function expectInvalidSource(reason: string, message: RegExp) {
+    const { diagnostics } = await run(['install'], 1);
+    expect(diagnostics).toMatchObject([
+      {
+        code: 'VENDOR_SOURCE_INVALID',
+        data: { packageName: 'tool', reason },
+        message: expect.stringMatching(message),
+      },
+    ]);
+  }
   for (const kind of ['shard', 'plugin']) expect(ManifestSchema.safeParse({ ...manifest, kind }).success).toBe(false);
   expect(ManifestSchema.safeParse({ ...manifest, vendor: 'true' }).success).toBe(false);
   put('Tools/A/uapkg.json', { kind: 'plugin', name: 'tool', version: '1.0.0' });
   put('Tools/A/Tool.uplugin', { FileVersion: 3 });
   put('uapkg.json', { ...manifest, dependencies: { tool: 'local:Tools/A' } });
-  expect(JSON.stringify(await run(['install'], 1))).toMatch(/mount/i);
+  await expectInvalidSource('mount', /mount/i);
   expect(existsSync(join(game, 'Plugins/uapkg/tool'))).toBe(false);
   put('Game.uproject', { FileVersion: 3, AdditionalPluginDirectories: [join(game, 'Tools')] });
-  expect(JSON.stringify(await run(['install'], 1))).toMatch(/mount/i);
+  await expectInvalidSource('mount', /mount/i);
   renameSync(join(game, 'Tools'), join(root, 'External'));
   put('uapkg.json', { ...manifest, dependencies: { tool: 'local:../External/A' } });
-  expect(JSON.stringify(await run(['install'], 1))).toMatch(/external/i);
+  await expectInvalidSource('external', /external/i);
   put('uapkg.json', { ...manifest, overrides: { tool: 'link:../External/A' } });
-  expect(JSON.stringify(await run(['install'], 1))).toMatch(/unlink/i);
+  expect((await run(['install'], 1)).diagnostics).toMatchObject([
+    { code: 'VENDOR_LINK_OVERRIDE', data: { selector: 'tool' }, message: expect.stringMatching(/unlink/i) },
+  ]);
   expect(existsSync(join(root, 'External/A/Tool.uplugin'))).toBe(true);
   expect(existsSync(join(game, inventory))).toBe(false);
   renameSync(join(root, 'External'), join(game, 'Tools'));

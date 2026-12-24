@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { createReadStream } from 'node:fs';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { createArchiveWriteStream } from '@uapkg/common';
 
 export interface ObservedArtifact {
   /** Exactly `sha256:` + 64 lowercase hex characters. */
@@ -73,7 +74,7 @@ export class ArtifactObserver {
       }
       await pipeline(
         Readable.fromWeb(response.body as import('node:stream/web').ReadableStream),
-        createWriteStream(archivePath),
+        createArchiveWriteStream(archivePath),
       );
       const digest = await hashFile(archivePath);
       return { ...digest, archivePath, cleanup };

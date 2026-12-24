@@ -377,6 +377,9 @@ importers:
 
   packages/uapkg-pack:
     dependencies:
+      '@uapkg/common':
+        specifier: workspace:^
+        version: link:../uapkg-common
       '@uapkg/diagnostics':
         specifier: workspace:^
         version: link:../uapkg-diagnostics

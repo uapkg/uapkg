@@ -32,6 +32,7 @@ export {
   projectTransactionsDirectorySync,
   stateDirectoryExists,
 } from '#common/paths/ProjectStateDirectory.ts';
+export { createArchiveWriteStream } from '#common/runtime/ArchiveWriteStream.ts';
 // Runtime profile
 export { useForce, withForce } from '#common/runtime/CommandForce.ts';
 export {

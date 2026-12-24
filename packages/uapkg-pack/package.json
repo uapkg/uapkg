@@ -28,6 +28,7 @@
     "build:watch": "vp pack --watch"
   },
   "dependencies": {
+    "@uapkg/common": "workspace:^",
     "@uapkg/lifecycle": "workspace:^",
     "@uapkg/package-manifest": "workspace:^",
     "@uapkg/package-manifest-schema": "workspace:^",

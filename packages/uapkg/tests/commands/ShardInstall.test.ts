@@ -115,6 +115,36 @@ it('infers local shard names, locks nested versions per edge, and keeps dry runs
   expect(await readFile(join(root, 'v2', 'include', 'shard.h'), 'utf8')).toContain('edits');
 });
 
+it.each(['dependencies', 'peerDependencies'])('reports the local checkout for incompatible %s', async (bucket) => {
+  const dependencies = { inventory: 'local:Plugins/Inventory', tools: 'local:../Tools' };
+  await writeFile(join(game, 'uapkg.json'), JSON.stringify({ ...project, dependencies }));
+  const inventory = join(game, 'Plugins/Inventory');
+  const tools = join(root, 'Tools');
+  for (const path of [inventory, tools]) await mkdir(path, { recursive: true });
+  await writeFile(join(inventory, 'Inventory.uplugin'), '{}');
+  await writeFile(
+    join(inventory, 'uapkg.json'),
+    JSON.stringify({
+      kind: 'plugin',
+      name: 'inventory',
+      version: '1.0.0',
+      [bucket]: { tools: '^1.0.0' },
+    }),
+  );
+  await writeFile(join(tools, 'Tools.uplugin'), '{}');
+  await writeFile(join(tools, 'uapkg.json'), JSON.stringify({ kind: 'plugin', name: 'tools', version: '4.0.0' }));
+  const { diagnostics } = JSON.parse(await fixtureCli(game, ['install', '--json'], 1));
+  expect(diagnostics).toMatchObject([
+    {
+      code: 'LOCAL_VERSION_CONFLICT',
+      data: { packageName: 'tools', path: '../Tools', version: '4.0.0', ranges: ['^1.0.0'] },
+    },
+  ]);
+  expect(diagnostics[0].message).toContain('../Tools');
+  expect(JSON.stringify(diagnostics)).not.toMatch(/registry/i);
+  await expect(read('uapkg.lock')).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
 it('follows local plugin peers and sibling shard checkouts', async () => {
   await pkg('common', 'common');
   const inventory = join(game, 'Plugins', 'Inventory');

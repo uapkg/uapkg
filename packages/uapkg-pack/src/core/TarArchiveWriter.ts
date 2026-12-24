@@ -1,5 +1,5 @@
-import { createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
+import { createArchiveWriteStream } from '@uapkg/common';
 import { Header, Pack, ReadEntry } from 'tar';
 
 export class TarArchiveWriter {
@@ -21,7 +21,7 @@ export class TarArchiveWriter {
       strict: true,
       prefix: options.rootPrefix,
     });
-    const done = pipeline(archive, createWriteStream(options.archivePath, { mode: 0o644 }));
+    const done = pipeline(archive, createArchiveWriteStream(options.archivePath, 0o644));
     for (const file of options.files) {
       if (file === 'uapkg.json' && options.manifest) {
         // Stream the validated manifest at its sorted position without replacing the source file.

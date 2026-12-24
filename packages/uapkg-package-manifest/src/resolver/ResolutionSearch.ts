@@ -414,6 +414,12 @@ export class ResolutionSearch {
       return version;
   }
 
+  private matchesRequirement(requirement: Requirement, version: string): boolean {
+    if (requirement.semver === false) return true;
+    const exact = exactDeclaredVersion(requirement.range);
+    return exact === undefined ? this.policy.matches(version, requirement.range) : version === exact;
+  }
+
   private matches(demand: PackageDemand, version: string): boolean {
     if (
       demand.source &&
@@ -425,11 +431,7 @@ export class ResolutionSearch {
     const required = this.requiredVersion(demand);
     return (
       (required === undefined || version === required) &&
-      demand.requirements.every((requirement) => {
-        if (requirement.semver === false) return true;
-        const exact = exactDeclaredVersion(requirement.range);
-        return exact === undefined ? this.policy.matches(version, requirement.range) : version === exact;
-      })
+      demand.requirements.every((requirement) => this.matchesRequirement(requirement, version))
     );
   }
 
@@ -894,6 +896,23 @@ export class ResolutionSearch {
   private conflict(demand?: PackageDemand, manifest?: PackageRegistryManifest): Diagnostic {
     if (!demand) return createVersionNotFoundDiagnostic('(graph)', '*', '(unknown)', []);
     if (manifest?.kind === 'shard') return createPackageKindMismatchDiagnostic(demand.name, manifest.kind);
+    const local = this.locals.get(demand.name);
+    if (local) {
+      const { version } = local.manifest;
+      const unmet = demand.requirements.filter((item) => !this.matchesRequirement(item, version));
+      const ranges = new Set(unmet.map((item) => item.range));
+      const required = this.requiredVersion(demand);
+      if (required && required !== version) ranges.add(required);
+      if (ranges.size) {
+        return createDiagnostic(
+          'LOCAL_VERSION_CONFLICT',
+          'error',
+          `Local package "${demand.name}" at "${local.local}" has version ${version}, which does not satisfy ${[...ranges].join(' and ')}.`,
+          { packageName: demand.name, path: local.local, version, ranges: [...ranges] },
+          'Use a compatible checkout or update the dependency requirements.',
+        );
+      }
+    }
     const ranges = [...new Set(demand.requirements.map((requirement) => requirement.range))];
     const versions = manifest ? Object.keys(manifest.versions) : [];
     if (

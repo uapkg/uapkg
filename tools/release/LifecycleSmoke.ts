@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { managedRuntimeSmokeMajor, smokeManagedRuntime } from './ManagedLifecycleSmoke.ts';
 
 interface Output {
@@ -27,6 +29,7 @@ interface Envelope {
 }
 interface RecordFile {
   name: string;
+  kind?: 'plugin' | 'shard';
   packageSource: { type: 'git'; url: string };
   versions: Record<string, unknown>;
 }
@@ -37,6 +40,16 @@ const silent = 'smoke-silent';
 const leafPlugin = 'FixtureLeaf';
 const parentPlugin = 'FixtureParent';
 const silentPlugin = 'FixtureSilent';
+
+// A single response write can mask Node SEA failures that only occur when
+// several network chunks queue up while the destination file is busy.
+async function* fragments(body: Buffer) {
+  const size = 4096;
+  for (let offset = 0; offset < body.length; offset += size) {
+    if (offset < 8 * size) await delay(1);
+    yield body.subarray(offset, offset + size);
+  }
+}
 
 async function write(file: string, contents: string): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
@@ -93,22 +106,28 @@ export async function smokeLifecycle(executable: string, engineArgs: readonly st
       return;
     }
     res.writeHead(200, { 'content-length': body.length });
-    res.end(body);
+    if (body.length > 64 * 1024) Readable.from(fragments(body)).pipe(res);
+    else res.end(body);
   });
   function run(cwd: string, ...args: string[]): Promise<Output> {
-    return runWithEnvironment(cwd, env, ...args);
+    return runWithEnvironment(cwd, env, args);
   }
-  function runWithEnvironment(cwd: string, environment: NodeJS.ProcessEnv, ...args: string[]): Promise<Output> {
+  function runWithEnvironment(
+    cwd: string,
+    environment: NodeJS.ProcessEnv,
+    args: readonly string[],
+    expectedExit = 0,
+  ): Promise<Output> {
     return new Promise((resolve, reject) => {
       const child = execFile(
         engine,
         [...prefix, ...args],
         { cwd, env: environment, encoding: 'utf8', windowsHide: true, timeout: 60000, maxBuffer: 4 * 1024 * 1024 },
         (error, stdout, stderr) => {
-          if (error)
+          if ((error ? error.code : 0) !== expectedExit)
             reject(
               new Error(
-                `Packaged CLI ${args.join(' ')} failed in ${path.basename(cwd)}:\n${stdout}\n${stderr}\n${error.message}`,
+                `Packaged CLI ${args.join(' ')} expected exit ${expectedExit} in ${path.basename(cwd)}:\n${stdout}\n${stderr}\n${error?.message ?? 'Exited successfully'}`,
               ),
             );
           else resolve({ pid: child.pid!, stdout });
@@ -184,7 +203,39 @@ export async function smokeLifecycle(executable: string, engineArgs: readonly st
       await json(path.join(dir, '.uapkg', 'config.json'), config(primary));
       return dir;
     }
+    // Exercise diagnostics through the same JSON boundary used by CI clients.
+    const check = path.join(temp, 'diagnostics');
+    await json(path.join(check, 'Check.uproject'), { FileVersion: 3 });
+    await json(path.join(check, '.uapkg/config.json'), config(primary));
+    await author('tools', 'Tools');
+    await author('client', 'Client', { peerDependencies: { tools: '^2.0.0' } });
+    const tools = 'local:../authors/tools';
+    async function rejectInstall(fields: Record<string, unknown>, code: string) {
+      await json(path.join(check, 'uapkg.json'), { kind: 'project', name: 'check', version, ...fields });
+      const result = await runWithEnvironment(check, env, ['install', '--json'], 1);
+      const { diagnostics }: Envelope = JSON.parse(result.stdout);
+      assert.deepEqual(
+        diagnostics.map((d) => d.code),
+        [code],
+        result.stdout,
+      );
+      assert.equal(diagnostics[0]!.data?.packageName, 'tools');
+      await assert.rejects(fs.access(path.join(check, 'uapkg.lock')), { code: 'ENOENT' });
+    }
+    await rejectInstall({ dependencies: { tools, client: 'local:../authors/client' } }, 'LOCAL_VERSION_CONFLICT');
+    await rejectInstall({ vendor: true, dependencies: { tools } }, 'VENDOR_SOURCE_INVALID');
+
+    // Pack and download both kinds of archive with an empty cache.
+    const shard = 'smoke-shard';
+    const shardDir = path.join(temp, 'authors', shard);
+    await json(path.join(shardDir, 'uapkg.json'), { kind: 'shard', shardType: 'embedded', name: shard, version });
+    await write(path.join(shardDir, 'include/shard.h'), '#pragma once\nnamespace UAPKG_EMBEDDED {}\n');
+    const shardPayload = randomBytes(384 * 1024);
+    await fs.writeFile(path.join(shardDir, 'payload.bin'), shardPayload);
+    const shardRecord = { ...(await pack(shard)), kind: 'shard' as const };
     const leafDir = await author(leaf, leafPlugin, { integration: { entry: '.uapkg/host.ts' } });
+    const pluginPayload = randomBytes(384 * 1024);
+    await fs.writeFile(path.join(leafDir, 'payload.bin'), pluginPayload);
     await write(
       path.join(leafDir, '.uapkg', 'value.mjs'),
       "export const value = 'from the sibling module';\nexport const hostPlugin = 'HostCapability';\n",
@@ -214,7 +265,7 @@ export async function smokeLifecycle(executable: string, engineArgs: readonly st
         'constructorBody:\'GlobalDefinitions.Add("SMOKE_EOS=1");\'}]});',
       ].join('\n'),
     );
-    const records = [await pack(leaf)];
+    const records = [await pack(leaf), shardRecord];
     await seed(primary, records);
     const silentDeps = { [leaf]: version };
     const silentDir = await author(silent, silentPlugin, { dependencies: silentDeps });
@@ -240,7 +291,7 @@ export async function smokeLifecycle(executable: string, engineArgs: readonly st
     const descriptor = path.join(project, 'Game.uproject');
     const runs = path.join(project, 'hook-runs.jsonl');
     const localConfig = path.join(project, '.uapkg', 'config.json');
-    await json(manifest, { name: 'smoke-game', kind: 'project', version });
+    await json(manifest, { name: 'smoke-game', kind: 'project', version, dependencies: { [shard]: version } });
     await json(descriptor, { FileVersion: 3 });
     await write(
       path.join(project, 'Source/Game.Target.cs'),
@@ -274,6 +325,11 @@ export async function smokeLifecycle(executable: string, engineArgs: readonly st
     const managed = path.join(project, 'Plugins', 'uapkg');
     assert.equal((await readJson(path.join(managed, parent, 'uapkg.json'))).name, parent);
     const installed = path.join(managed, leaf);
+    assert.deepEqual(await fs.readFile(path.join(installed, 'payload.bin')), pluginPayload);
+    const shardBase = path.join(managed, '.shards', shard);
+    const instances = await fs.readdir(shardBase);
+    assert.equal(instances.length, 1);
+    assert.deepEqual(await fs.readFile(path.join(shardBase, instances[0]!, 'payload.bin')), shardPayload);
     assert.equal((await readJson(path.join(installed, 'generated-by-prepack.json'))).value, 'from the sibling module');
     await assert.rejects(fs.access(path.join(managed, parent, 'Plugins', 'uapkg', leaf)));
     const installedEntry = path.join(installed, '.uapkg', 'lifecycle', 'postinstall.ts');
@@ -409,7 +465,7 @@ export async function smokeLifecycle(executable: string, engineArgs: readonly st
         project: managedProject,
         name,
         major,
-        run: (...args) => runWithEnvironment(managedProject, { ...env, UAPKG_OFFLINE: '1' }, ...args),
+        run: (...args) => runWithEnvironment(managedProject, { ...env, UAPKG_OFFLINE: '1' }, args),
       });
     }
     process.stdout.write(

@@ -111,6 +111,7 @@ export type OverrideRangeMismatchDiagnostic = DiagnosticBase<
 >;
 
 export type ResolverDiagnostic =
+  | DiagnosticBase<'LOCAL_VERSION_CONFLICT', { packageName: string; path: string; version: string; ranges: string[] }>
   | OverrideRangeMismatchDiagnostic
   | DiagnosticBase<'GIT_LOCK_MISMATCH', { packageName: string }>
   | DiagnosticBase<'GIT_PACKAGE_NAME_MISMATCH', { packageName: string }>

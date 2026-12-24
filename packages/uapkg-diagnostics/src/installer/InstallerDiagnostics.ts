@@ -76,6 +76,7 @@ export type DiskRemoveFailedDiagnostic = DiagnosticBase<
 >;
 
 export type InstallerDiagnostic =
+  | DiagnosticBase<'VENDOR_SOURCE_INVALID', { packageName: string; reason: 'external' | 'mount' | 'link' | 'missing' }>
   | DownloadFailedDiagnostic
   | DownloadHttpStatusDiagnostic
   | NetworkTimeoutDiagnostic

@@ -53,7 +53,7 @@ import { activateLocalPlugin, localMounts, removeMount, type LocalMount } from '
 import { protectLocalSources } from '#installer/core/LocalSources.ts';
 import { inspectShardDestinations, installShards } from '#installer/shards/InstallShards.ts';
 import { canRecoverShardIndex } from '#installer/shards/ShardIndexStore.ts';
-import { assertVendorSources, assertVendorMounts } from '#installer/vendor/VendorSources.ts';
+import { assertVendorSources, assertVendorMounts, VendorSourceError } from '#installer/vendor/VendorSources.ts';
 
 /** Traverse the project graph without following independent workspace roots. */
 function hostClosure(lock: Lockfile, manifest: NonNullable<InstallerOptions['manifest']>) {
@@ -589,6 +589,7 @@ export class Installer {
       mounts = await localMounts(options.manifestRoot);
       for (const mount of mounts.values()) assertManaged(mount.path);
     } catch (error) {
+      if (error instanceof VendorSourceError) return bag.add(error.diagnostic).toFailure();
       return this.unexpectedFailure('plugin state', error);
     }
     const diskResult = await this.inspector.inspect(
@@ -620,6 +621,7 @@ export class Installer {
       try {
         assertVendorMounts(diskResult.value);
       } catch (error) {
+        if (error instanceof VendorSourceError) return bag.add(error.diagnostic).toFailure();
         return this.unexpectedFailure('vendoring', error);
       }
     }
