@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "product": "cli",
+  "version": "1.11.3",
+  "publishedAt": "2026-12-24T14:03:13Z",
+  "tag": "@uapkg/cli@1.11.3",
+  "files": [
+    "win-x64",
+    "win-arm64",
+    "darwin-x64",
+    "darwin-arm64",
+    "linux-x64",
+    "linux-arm64",
+    "linux-x64-musl"
+  ]
+}
