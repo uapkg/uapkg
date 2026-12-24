@@ -20,8 +20,7 @@ import type { ManifestStore } from '#registry-tools/io/ManifestStore.ts';
  * registry version both **exist** in the registry and have at least one
  * published version that satisfies their declared range.
  *
- * Only `dependencies` and `shards` are checked. `devDependencies` and `peerDependencies` are
- * intentionally not enforced here (per spec).
+ * Both ordinary requirements and plugin peer constraints participate in resolution.
  */
 export class DependencyReachabilityValidator {
   constructor(
@@ -34,6 +33,7 @@ export class DependencyReachabilityValidator {
     packageName: PackageName,
     version: PackageVersion,
     registryVersion: RegistryVersion,
+    ownerKind: 'plugin' | 'shard' = 'plugin',
   ): Promise<Result<DependencyValidationReport>> {
     const bag = new DiagnosticBag();
 
@@ -41,8 +41,7 @@ export class DependencyReachabilityValidator {
       return bag.toResult({ packageName, version, diagnostics: bag.all() });
     }
 
-    for (const bucket of ['dependencies', 'shards'] as const) {
-      const kind = bucket === 'shards' ? 'shard' : 'plugin';
+    for (const bucket of ['dependencies', 'peerDependencies'] as const) {
       for (const [dependency, dep] of Object.entries(registryVersion[bucket] ?? {}) as [string, RegistryDependency][]) {
         if (dep.registry || dep.git) continue; // external — not our concern here
 
@@ -58,9 +57,17 @@ export class DependencyReachabilityValidator {
         }
 
         const actual = target.value.kind ?? 'plugin';
-        if (actual !== kind) {
+        if (bucket === 'peerDependencies' && actual !== 'plugin') {
+          const diag = createSchemaInvalidDiagnostic(packageName + '@' + version, [
+            'peerDependencies.' + dependency + ' requires a plugin, but the registry declares a ' + actual + '.',
+          ]);
+          bag.add(diag);
+          this.aggregator.add(diag);
+          continue;
+        }
+        if (actual !== 'shard' && (ownerKind === 'shard' || dep.alias)) {
           const diag = createSchemaInvalidDiagnostic(`${packageName}@${version}`, [
-            `${bucket}.${dependency} requires a ${kind}, but the registry declares a ${actual}.`,
+            `dependencies.${dependency} requires a shard, but the registry declares a ${actual}.`,
           ]);
           bag.add(diag);
           this.aggregator.add(diag);
@@ -83,7 +90,6 @@ export class DependencyReachabilityValidator {
         }
       }
     }
-
     return bag.toResult({ packageName, version, diagnostics: bag.all() });
   }
 }

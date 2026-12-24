@@ -354,7 +354,8 @@ export class LocalPluginCommand implements Command {
             retainOwners: [],
             replaceDirectDependency: name,
             directPlugins:
-              direct && Object.hasOwn(manifest.dependencies ?? {}, name)
+              direct &&
+              (Object.hasOwn(manifest.dependencies ?? {}, name) || Object.hasOwn(manifest.peerDependencies ?? {}, name))
                 ? [{ owner: 'dependency/' + direct.registryId + '/' + name, pluginName: direct.descriptor }]
                 : [],
             installedRoots: [

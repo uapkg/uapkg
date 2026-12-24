@@ -30,18 +30,21 @@ function snapshot(version?: string, commit = first) {
     ...(version ? { manifest: ManifestSchema.parse({ kind: 'plugin', name: 'widget', version }) } : {}),
   };
 }
-function fixture(deps: Record<string, unknown> = {}) {
+function fixture(deps: Record<string, unknown> = {}, versions = ['1.0.0']) {
   const registry = PackageRegistryManifestSchema.parse({
     name: 'other',
     packageSource: { type: 'git', url },
-    versions: {
-      '1.0.0': {
-        private: false,
-        meta: { publishedAt: 1 },
-        releaseFiles: { package: { url: 'https://example.test/a.tgz', integrity: { hash, size: 1 } } },
-        dependencies: deps,
-      },
-    },
+    versions: Object.fromEntries(
+      versions.map((version) => [
+        version,
+        {
+          private: false,
+          meta: { publishedAt: 1 },
+          releaseFiles: { package: { url: 'https://example.test/a.tgz', integrity: { hash, size: 1 } } },
+          dependencies: deps,
+        },
+      ]),
+    ),
   });
   const getPackageManifest = async (name: string) =>
     name === 'other' ? ok(registry) : fail([createPackageNotFoundDiagnostic(name, 'default')]);
@@ -68,6 +71,25 @@ describe('Git dependency resolution', () => {
     acquire.mockResolvedValue(snapshot('1.2.3'));
   });
 
+  it('resolves peers declared by Git plugins and fails if the host range is incompatible', async () => {
+    acquire.mockResolvedValue({
+      ...snapshot('1.2.3'),
+      manifest: ManifestSchema.parse({
+        kind: 'plugin',
+        name: 'widget',
+        version: '1.2.3',
+        peerDependencies: { other: '^1' },
+      }),
+    });
+    const resolver = new Resolver(fixture({}, ['1.0.0', '2.0.0']));
+    const lock = graphLock(await resolver.resolve(project({ widget: { git: url } })));
+    expect(lock.packages[widget].dependencies).toEqual({ other: '1.0.0' });
+    expect(await resolver.resolve(project({ widget: { git: url }, other: '^2' }))).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'VERSION_CONFLICT' }],
+    });
+  });
+
   it('locks the resolved revision and reuses it, while an explicit update follows the branch', async () => {
     const resolver = new Resolver(fixture());
     const manifest = project({ widget: { git: url, branch: 'main', subdirectory: 'Plugins/Widget' } });
@@ -91,7 +113,10 @@ describe('Git dependency resolution', () => {
       await resolver.resolve(manifest, { previousLockfile: initial, updateTargets: ['widget'] }),
     );
     expect(updated.packages[widget].git?.commit).toBe(second);
-    expect(acquire).toHaveBeenCalledWith(expect.objectContaining({ branch: 'main', commit: undefined }), undefined);
+    expect(acquire).toHaveBeenCalledWith(expect.objectContaining({ branch: 'main', commit: undefined }), {
+      kind: 'auto',
+      expectedIntegrity: undefined,
+    });
   });
 
   it('pins a Git entry from a named catalog even without member patterns', async () => {
@@ -158,7 +183,7 @@ describe('Git dependency resolution', () => {
       name: 'game',
       version: '1.0.0',
       dependencies: { widget: '^1.0.0' },
-      devDependencies: { widget: '>=1.1.0 <1.3.0' },
+      peerDependencies: { widget: '>=1.1.0 <1.3.0' },
       overrides: { widget: { git: url } },
     });
     const options = { overrides: manifest.kind === 'project' ? manifest.overrides : undefined };

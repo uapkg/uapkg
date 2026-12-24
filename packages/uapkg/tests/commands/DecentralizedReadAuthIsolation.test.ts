@@ -101,7 +101,6 @@ describe('decentralized read command authentication isolation', () => {
           ? new AddCommand(root, {
               spec: 'example',
               pin: false,
-              dev: false,
               force: false,
               dryRun: true,
               outputFormat: 'json',

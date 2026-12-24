@@ -23,9 +23,8 @@ const inventory = ManifestSchema.parse({
   ...base,
   kind: 'plugin',
   name: 'inventory',
-  dependencies: { '@my/tools': 'catalog:', mesh: 'catalog:default' },
-  devDependencies: { utility: 'catalog:' },
-  shards: { common: 'workspace:*', counter: 'catalog:legacy' },
+  dependencies: { '@my/tools': 'catalog:', mesh: 'catalog:default', common: 'workspace:*', counter: 'catalog:legacy' },
+  peerDependencies: { utility: 'catalog:' },
 });
 const context = {
   original: project,
@@ -49,10 +48,10 @@ describe('Workspace declarations', () => {
       counter: { version: 'catalog:legacy', alias: 'OldCounter' },
       utility: { version: 'catalog:', alias: 'Tools' },
     };
-    const author = ManifestSchema.parse({ ...base, name: 'inventory', kind: 'plugin', shards });
-    const resolved = expandWorkspaceManifest(author, context, 'resolve').shards!;
+    const author = ManifestSchema.parse({ ...base, name: 'inventory', kind: 'plugin', dependencies: shards });
+    const resolved = expandWorkspaceManifest(author, context, 'resolve').dependencies!;
     for (const [name, edge] of Object.entries(shards)) expect(toDependencyDeclaration(resolved[name]!)).toEqual(edge);
-    const packed = expandWorkspaceManifest(author, context, 'pack').shards!;
+    const packed = expandWorkspaceManifest(author, context, 'pack').dependencies!;
     expect(toDependencyDeclaration(packed.common!)).toEqual({ version: '^1.0.0', alias: 'Common' });
     expect(toDependencyDeclaration(packed.counter!)).toEqual({ version: '^1', alias: 'OldCounter' });
     expect(toDependencyDeclaration(packed.utility!)).toEqual({ ...git, alias: 'Tools' });
@@ -74,7 +73,7 @@ describe('Workspace declarations', () => {
         [PublishedPluginManifestSchema, 'plugin'],
         [PublishedShardManifestSchema, 'shard'],
       ] as const) {
-        expect(schema.safeParse({ ...base, kind, shards: { common: reference } }).success).toBe(false);
+        expect(schema.safeParse({ ...base, kind, dependencies: { common: reference } }).success).toBe(false);
       }
     }
   });
@@ -113,12 +112,12 @@ describe('Workspace declarations', () => {
   it('resolves explicit declarations relative to each member and preserves their source selectors', () => {
     const before = structuredClone(inventory);
     const result = expandWorkspaceManifest(inventory, context, 'resolve');
-    expect(result.dependencies).toEqual({
+    expect(result.dependencies).toMatchObject({
       '@my/tools': { catalog: '', workspace: '^', local: '../Tools', version: '2.4.8' },
       mesh: { ...registry, catalog: 'default' },
     });
-    expect(result.devDependencies).toEqual({ utility: { ...git, version: '*', catalog: '' } });
-    expect(result.shards).toEqual({
+    expect(result.peerDependencies).toEqual({ utility: { ...git, version: '*', catalog: '' } });
+    expect(result.dependencies).toMatchObject({
       common: { workspace: '*', local: '../../../Shards/Common', version: '1.0.0' },
       counter: { version: '^1', catalog: 'legacy' },
     });
@@ -143,7 +142,6 @@ describe('Workspace declarations', () => {
 
   it('fails closed on unavailable, incompatible, incorrect-kind, and recursive references', () => {
     for (const [name, reference] of [
-      ['common', 'workspace:*'],
       ['missing', 'workspace:*'],
       ['@my/tools', 'workspace:^1'],
       ['@my/tools', 'workspace:2.4.7'],

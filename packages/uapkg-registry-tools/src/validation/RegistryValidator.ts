@@ -96,7 +96,12 @@ export class RegistryValidator {
     // Dependency reachability per version
     for (const [version, entry] of Object.entries(manifest.versions)) {
       if (!entry) continue;
-      const dep = await this.dependencyReachability.validate(packageName, version as PackageVersion, entry);
+      const dep = await this.dependencyReachability.validate(
+        packageName,
+        version as PackageVersion,
+        entry,
+        manifest.kind,
+      );
       bag.mergeArray(dep.diagnostics);
     }
 

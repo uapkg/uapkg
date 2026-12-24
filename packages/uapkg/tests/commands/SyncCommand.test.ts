@@ -33,7 +33,7 @@ it('syncs new and removed translation units from a workspace subfolder using the
     kind: 'plugin',
     name: 'a',
     version: '1.0.0',
-    shards: { common: 'local:../../Shards/Common' },
+    dependencies: { common: 'local:../../Shards/Common' },
   });
   put('Plugins/A/Source/A/A.Build.cs', '// Module rules\n');
   put('Shards/Common/uapkg.json', { kind: 'shard', shardType: 'runtime', name: 'common', version: '1.0.0' });
@@ -72,7 +72,7 @@ it('reports a missing project or missing lockfile in JSON without resolving pack
     command: 'sync',
     diagnostics: [{ code: 'PROJECT_MANIFEST_REQUIRED' }],
   });
-  put('uapkg.json', { ...project, shards: { common: '^1' } });
+  put('uapkg.json', { ...project, dependencies: { common: '^1' } });
   expect(JSON.parse(await fixtureCli(game, ['sync', '--json'], 1))).toMatchObject({
     status: 'error',
     command: 'sync',
@@ -83,7 +83,7 @@ it('reports a missing project or missing lockfile in JSON without resolving pack
 });
 
 it('preserves an occupied navigation directory and refuses to resolve a changed manifest', async () => {
-  put('uapkg.json', { ...project, shards: { common: 'local:Shards/Common' } });
+  put('uapkg.json', { ...project, dependencies: { common: 'local:Shards/Common' } });
   put('Shards/Common/uapkg.json', { kind: 'shard', shardType: 'embedded', name: 'common', version: '1.0.0' });
   put('Shards/Common/include/shard.h', 'namespace UAPKG_EMBEDDED {}\n');
   put('.uapkg/config.json', { install: { shardIndexing: false } });
@@ -96,9 +96,23 @@ it('preserves an occupied navigation directory and refuses to resolve a changed 
   expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'SHARD_INDEX_UNAVAILABLE' }));
   expect(read('Source/UapkgIndex/User.cpp')).toBe('// developer-owned\n');
   const generated = read(bindings);
-  put('uapkg.json', { ...project, shards: { common: '^2' } });
+  put('uapkg.json', { ...project, dependencies: { common: '^2' } });
   const failure = JSON.parse(await fixtureCli(game, ['sync', '--json'], 1));
   expect(failure).toMatchObject({ status: 'error', diagnostics: [{ code: 'SHARD_SYNC_FAILED' }] });
   expect(read(bindings)).toBe(generated);
+  expect(read('uapkg.lock')).toBe(lock);
+});
+
+it('requires install after the first unclassified dependency is added by hand', async () => {
+  put('uapkg.json', project);
+  await fixtureCli(game, ['install']);
+  const lock = read('uapkg.lock');
+  await fixtureCli(game, ['sync']);
+  put('uapkg.json', { ...project, dependencies: { counter: '^1' } });
+  const failure = JSON.parse(await fixtureCli(game, ['sync', '--json'], 1));
+  expect(failure.diagnostics[0]).toMatchObject({
+    code: 'SHARD_SYNC_FAILED',
+    message: expect.stringContaining('uapkg install'),
+  });
   expect(read('uapkg.lock')).toBe(lock);
 });

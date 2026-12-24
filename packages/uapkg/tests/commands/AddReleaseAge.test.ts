@@ -52,7 +52,6 @@ describe('add with a local registry and project files', () => {
     const code = await new AddCommand(root, {
       spec: 'terrain',
       pin: false,
-      dev: false,
       force: false,
       dryRun: true,
       outputFormat: 'json',
@@ -207,8 +206,8 @@ describe('add with a local registry and project files', () => {
     expect(JSON.parse(await readFile(manifestPath, 'utf8'))).toEqual(manifest);
   });
 
-  it('writes the selected caret to the dev declaration and override, reporting the compatible newer major', async () => {
-    const { code, output } = await add({ dev: true, pin: true });
+  it('writes the selected caret to the declaration and override, reporting the compatible newer major', async () => {
+    const { code, output } = await add({ pin: true });
     expect(code, output).toBe(0);
     expect(JSON.parse(output)).toMatchObject({
       status: 'ok',
@@ -221,7 +220,7 @@ describe('add with a local registry and project files', () => {
     });
     const declaration = { version: '^1.4.9', registry: 'studio' };
     expect(JSON.parse(await readFile(join(project, 'uapkg.json'), 'utf8'))).toMatchObject({
-      devDependencies: { terrain: declaration },
+      dependencies: { terrain: declaration },
       overrides: { terrain: declaration },
     });
     expect(JSON.parse(await readFile(join(project, 'uapkg.lock'), 'utf8')).packages).toMatchObject({

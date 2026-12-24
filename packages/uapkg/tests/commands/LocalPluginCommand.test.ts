@@ -239,7 +239,7 @@ it('directs a cold plugin link to install missing shard bindings and sources, ev
   vi.spyOn(root.packageManifest, 'preparePluginOperation').mockResolvedValue(ok(resolved));
   const report = vi.spyOn(root.json, 'emitSuccess');
   await rm(join(workspace, 'uapkg.lock'));
-  await write(join(checkout, 'uapkg.json'), { ...plugin, shards: { common: '^1' } });
+  await write(join(checkout, 'uapkg.json'), { ...plugin, dependencies: { common: '^1' } });
   const before = await readdir(checkout);
   const run = async (dryRun = false) => {
     expect(

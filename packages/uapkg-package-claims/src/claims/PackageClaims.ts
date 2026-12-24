@@ -49,11 +49,9 @@ export function normalizePackageClaims(rawManifest: unknown): Result<PackageClai
       name: manifest.name,
       version: manifest.version,
       ...(manifest.kind === 'shard' ? { kind: manifest.kind } : {}),
-      ...(manifest.shards ? { shards: normalizeBucket(manifest.shards) } : {}),
       ...experimentClaims(manifest),
       private: manifest.private ?? false,
       dependencies: normalizeBucket(manifest.dependencies),
-      devDependencies: normalizeBucket(manifest.devDependencies),
       peerDependencies: normalizeBucket(manifest.peerDependencies),
     }),
   );

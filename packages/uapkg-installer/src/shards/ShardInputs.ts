@@ -11,16 +11,14 @@ import {
 import type { InstallerOptions } from '#installer/contracts/InstallerTypes.ts';
 
 function dependencies(manifest: Manifest) {
-  const { name, version, kind, dependencies, devDependencies, peerDependencies, shards } = manifest;
+  const { name, version, kind, dependencies, peerDependencies } = manifest;
   return {
     name,
     version,
     kind,
     ...experimentClaims(manifest),
     dependencies,
-    devDependencies,
     peerDependencies,
-    shards,
     ...(manifest.kind === 'shard' && { shardType: manifest.shardType, build: effectiveShardBuild(manifest) }),
     ...(manifest.kind === 'project' && {
       overrides: manifest.overrides,

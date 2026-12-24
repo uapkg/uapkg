@@ -73,7 +73,7 @@ export type RegistryToolsExternalRegistryDeniedDiagnostic = DiagnosticBase<
     readonly version: string;
     readonly dependency: string;
     readonly registryName: string;
-    readonly bucket: 'dependencies' | 'devDependencies' | 'peerDependencies' | 'shards';
+    readonly bucket: 'dependencies' | 'peerDependencies';
   }
 >;
 
@@ -86,7 +86,7 @@ export type RegistryToolsExternalRegistryNotAllowedDiagnostic = DiagnosticBase<
     readonly dependency: string;
     readonly registryName: string;
     readonly allowList: readonly string[];
-    readonly bucket: 'dependencies' | 'devDependencies' | 'peerDependencies' | 'shards';
+    readonly bucket: 'dependencies' | 'peerDependencies';
   }
 >;
 

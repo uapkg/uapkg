@@ -28,7 +28,6 @@ export async function resolvePackageRegistry(
   }
   for (const declarations of [
     manifest.dependencies,
-    manifest.devDependencies,
     manifest.peerDependencies,
     manifest.kind === 'project' ? manifest.overrides : undefined,
   ]) {

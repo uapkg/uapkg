@@ -158,17 +158,16 @@ describe('Git install and local project state', () => {
       join(member, 'uapkg.json'),
       JSON.stringify({ kind: 'plugin', name: 'inventory', version: '1.0.0' }),
     );
-    await fixtureCli(game, ['add', 'mesh@catalog:', '--dev', '--workspace', 'inventory']);
+    await fixtureCli(game, ['add', 'mesh@catalog:', '--workspace', 'inventory']);
     await fixtureCli(member, ['add', '@scope/legacy@catalog:legacy']);
     const manifest = JSON.parse(await readFile(join(member, 'uapkg.json'), 'utf8'));
-    expect(manifest.shards).toEqual({ '@scope/legacy': 'catalog:legacy' });
-    expect(manifest.devDependencies).toEqual({ mesh: 'catalog:' });
+    expect(manifest.dependencies).toEqual({ '@scope/legacy': 'catalog:legacy', mesh: 'catalog:' });
     await fixtureCli(member, ['install', '--frozen']);
-    expect(await readFile(join(game, 'Game.uproject'), 'utf8')).toBe('{}');
+    expect(JSON.parse(await readFile(join(game, 'Game.uproject'), 'utf8'))).toEqual({});
     expect(await readFile(join(game, 'Plugins/uapkg/mesh/asset.txt'), 'utf8')).toBe('old');
     const lock = JSON.parse(await readFile(join(game, 'uapkg.lock'), 'utf8'));
     const owner = lock.workspaces.members.inventory;
-    expect(owner.devDependencies).toEqual({ mesh: '1.0.0' });
+    expect(owner.dependencies).toEqual({ mesh: '1.0.0' });
     expect(lock.shards[owner.shards['@scope/legacy']].git.commit).toBe(git(repo, 'rev-parse', 'HEAD'));
   }, 60000);
   it('overrides a registry shard with a Git checkout and verifies the commit on frozen installs', async () => {
@@ -181,7 +180,7 @@ describe('Git install and local project state', () => {
         kind: 'project',
         name: 'game',
         version: '1.0.0',
-        shards: { common: '^1' },
+        dependencies: { common: '^1' },
         overrides: { common: { git: url, branch: 'engine', subdirectory: 'Common', path: 'ThirdParty/Shared' } },
       }),
     );
@@ -211,7 +210,7 @@ describe('Git install and local project state', () => {
         name: 'suite',
         version: '1.0.0',
         build: { privateShards: ['runtime'] },
-        shards: { runtime: '^1' },
+        dependencies: { runtime: '^1' },
       }),
     );
     await writeFile(join(game, 'Game.uproject'), '{}');
@@ -221,7 +220,7 @@ describe('Git install and local project state', () => {
         kind: 'project',
         name: 'game',
         version: '1.0.0',
-        shards: { suite: 'local:Suite', runtime: '^1' },
+        dependencies: { suite: 'local:Suite', runtime: '^1' },
         overrides: { runtime: { git: url, branch: 'engine', subdirectory: 'Runtime', path: target } },
       }),
     );
@@ -266,7 +265,7 @@ describe('Git install and local project state', () => {
     await mkdir(game);
     await writeFile(join(game, 'Game.uproject'), '{}');
     await writeFile(join(game, 'uapkg.json'), JSON.stringify({ kind: 'project', name: 'game', version: '1.0.0' }));
-    await fixtureCli(game, ['add', url, '--shard', '--subdirectory', 'Common', '--branch', 'engine']);
+    await fixtureCli(game, ['add', url, '--subdirectory', 'Common', '--branch', 'engine']);
     const lock = JSON.parse(await readFile(join(game, 'uapkg.lock'), 'utf8'));
     const id = lock.rootShards.common;
     expect(id).toMatch(/^[a-f0-9]{64}$/);
@@ -280,7 +279,7 @@ describe('Git install and local project state', () => {
         kind: 'plugin',
         name: 'inventory',
         version: '1.0.0',
-        shards: { common: { git: url, subdirectory: 'Common', commit: lock.shards[id].git.commit } },
+        dependencies: { common: { git: url, subdirectory: 'Common', commit: lock.shards[id].git.commit } },
       }),
     );
     await fixtureCli(game, ['add', './Plugins/Inventory']);
@@ -304,9 +303,9 @@ describe('Git install and local project state', () => {
     for (const file of ['Game.uproject', 'uapkg.json', 'uapkg.lock']) await cp(join(game, file), join(other, file));
     await fixtureCli(other, ['install', '--frozen']);
     expect(await readFile(join(other, relativeHeader), 'utf8')).toBe(original);
-    await fixtureCli(game, ['remove', '--shard', 'common']);
+    await fixtureCli(game, ['remove', 'common']);
     expect(await readFile(header, 'utf8')).toContain('local edit');
-    await fixtureCli(other, ['remove', '--shard', 'common']);
+    await fixtureCli(other, ['remove', 'common']);
     await expect(readFile(join(other, relativeHeader))).rejects.toMatchObject({
       code: 'ENOENT',
     });
@@ -317,7 +316,7 @@ describe('Git install and local project state', () => {
     await mkdir(game);
     await writeFile(join(game, 'Game.uproject'), '{}');
     await writeFile(join(game, 'uapkg.json'), JSON.stringify({ kind: 'project', name: 'game', version: '1.0.0' }));
-    await fixtureCli(game, ['add', url, '--shard', '--subdirectory', 'Legacy', '--branch', 'engine', '--pin']);
+    await fixtureCli(game, ['add', url, '--subdirectory', 'Legacy', '--branch', 'engine', '--pin']);
     const lock = JSON.parse(await readFile(join(game, 'uapkg.lock'), 'utf8'));
     const id = lock.rootShards['@scope/legacy'];
     expect(lock.shards[id].override).toBe('@scope/legacy');
@@ -394,9 +393,7 @@ describe('Git install and local project state', () => {
     const unrelated = join(project, 'Plugins', 'mesh');
     await mkdir(unrelated, { recursive: true });
     await writeFile(join(unrelated, 'Personal.uplugin'), '{}');
-    await run(
-      new AddCommand(host(project), { ...options, spec: url, dev: false, pin: false, name: 'mesh', subdirectory }),
-    );
+    await run(new AddCommand(host(project), { ...options, spec: url, pin: false, name: 'mesh', subdirectory }));
     const lockPath = join(project, 'uapkg.lock');
     const original = await readFile(lockPath, 'utf8');
     expect(JSON.parse(original).packages.mesh.git.commit).toBe(first);
@@ -457,7 +454,6 @@ describe('Git install and local project state', () => {
       ...options,
       spec: url,
       subdirectory: 'Plugins/Mesh',
-      dev: false,
       pin: false,
     }).execute();
     expect(result, String(out.mock.lastCall?.[0])).toBe(0);
@@ -497,7 +493,6 @@ describe('Git install and local project state', () => {
         spec: url,
         name: 'other',
         subdirectory: 'other',
-        dev: false,
         pin: false,
       }).execute(),
     ).toBe(1);

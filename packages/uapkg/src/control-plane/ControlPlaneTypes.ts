@@ -125,28 +125,24 @@ export interface ObservedArtifactIntegrity {
   readonly sizeBytes: number;
 }
 
+interface SubmittedDependency {
+  readonly version: string;
+  readonly registry?: string;
+  readonly git?: string;
+  readonly branch?: string;
+  readonly commit?: string;
+  readonly subdirectory?: string;
+  readonly alias?: string;
+}
+
 /** Normalized packaged-manifest claims submitted with a publish request. */
 export interface SubmittedPackageClaims {
   readonly kind?: 'plugin' | 'shard';
-  readonly shards?: Readonly<
-    Record<
-      string,
-      {
-        readonly version: string;
-        readonly registry?: string;
-        readonly git?: string;
-        readonly branch?: string;
-        readonly commit?: string;
-        readonly subdirectory?: string;
-      }
-    >
-  >;
   readonly name: string;
   readonly version: string;
   readonly private: boolean;
-  readonly dependencies: Readonly<Record<string, { readonly version: string; readonly registry?: string }>>;
-  readonly devDependencies: Readonly<Record<string, { readonly version: string; readonly registry?: string }>>;
-  readonly peerDependencies: Readonly<Record<string, { readonly version: string; readonly registry?: string }>>;
+  readonly dependencies: Readonly<Record<string, SubmittedDependency>>;
+  readonly peerDependencies: Readonly<Record<string, SubmittedDependency>>;
 }
 
 /** The six route-derived registry operations (PS-REQ-001). */

@@ -95,7 +95,7 @@ export function resolveApi(
     };
     const dependency = (name: string, t: ShardToken) => {
       if (!Object.hasOwn(node.shards, name))
-        return error(t, 'Unknown shard "' + name + '". Declare it in shards in uapkg.json.');
+        return error(t, 'Unknown shard "' + name + '". Declare it under "dependencies" in uapkg.json.');
       const id = node.shards[name];
       const key = token(id);
       if (exposed && !api.publicNames.has(name))

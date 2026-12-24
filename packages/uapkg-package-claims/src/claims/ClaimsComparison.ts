@@ -12,11 +12,9 @@ export const MANDATORY_CLAIM_KEYS = [
   'name',
   'version',
   'kind',
-  'shards',
   'experimental',
   'private',
   'dependencies',
-  'devDependencies',
   'peerDependencies',
 ] as const;
 
@@ -49,11 +47,9 @@ function buildComparisonView(claims: PackageClaims, sharedOptionalKeys: Readonly
     name: claims.name,
     version: claims.version,
     kind: claims.kind ?? 'plugin',
-    shards: claims.shards ?? {},
     experimental: experimentClaims(claims).experimental ?? {},
     private: claims.private,
     dependencies: claims.dependencies,
-    devDependencies: claims.devDependencies,
     peerDependencies: claims.peerDependencies,
   };
   for (const key of sharedOptionalKeys) {
@@ -118,11 +114,9 @@ export function claimsFromRegistryVersion(
     name,
     version,
     kind,
-    ...(entry.shards ? { shards: normalizeRegistryBucket(entry.shards) } : {}),
     ...experimentClaims(entry),
     private: entry.private,
     dependencies: normalizeRegistryBucket(entry.dependencies),
-    devDependencies: normalizeRegistryBucket(entry.devDependencies),
     peerDependencies: normalizeRegistryBucket(entry.peerDependencies),
   };
 }

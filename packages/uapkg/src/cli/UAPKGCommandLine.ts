@@ -74,7 +74,6 @@ export interface InitCommandLine extends BaseCommandLine {
 }
 
 export interface AddCommandLine extends WorkspaceOption, BaseCommandLine, PatchPolicyOptions {
-  shard?: boolean;
   public?: boolean;
   branch?: string;
   commit?: string;
@@ -85,7 +84,6 @@ export interface AddCommandLine extends WorkspaceOption, BaseCommandLine, PatchP
   source: string;
   force: boolean;
   pin: boolean;
-  dev: boolean;
   registry?: string;
   dryRun: boolean;
   ignoreReleaseAge: boolean;
@@ -103,7 +101,6 @@ export interface InstallCommandLine extends BaseCommandLine, PatchPolicyOptions 
 }
 
 export interface UpdateCommandLine extends WorkspaceOptions, BaseCommandLine, PatchPolicyOptions {
-  shard?: boolean;
   ignoreScripts?: boolean;
   command: 'update';
   specs: string[];
@@ -179,7 +176,6 @@ export interface RunCommandLine extends WorkspaceOptions, BaseCommandLine {
 
 export interface RemoveCommandLine extends WorkspaceOption, BaseCommandLine, PatchPolicyOptions {
   dryRun?: boolean;
-  shard?: boolean;
   ignoreScripts?: boolean;
   command: 'remove';
   packageName: string;
@@ -312,7 +308,6 @@ export interface CommonCommandLineOptions {
 }
 
 export interface AddCommandLineOptions extends WorkspaceOption, CommonCommandLineOptions, PatchPolicyOptions {
-  shard?: boolean;
   public?: boolean;
   branch?: string;
   commit?: string;
@@ -321,7 +316,6 @@ export interface AddCommandLineOptions extends WorkspaceOption, CommonCommandLin
   ignoreScripts?: boolean;
   force?: boolean;
   pin?: boolean;
-  dev?: boolean;
   registry?: string;
   dryRun?: boolean;
   ignoreReleaseAge?: boolean;
@@ -338,7 +332,6 @@ export interface InstallOrUpdateCommandLineOptions extends CommonCommandLineOpti
 }
 
 export interface UpdateFactoryOptions extends WorkspaceOptions, InstallOrUpdateCommandLineOptions {
-  shard?: boolean;
   specs?: string[];
   recursive?: boolean;
 }
@@ -368,7 +361,6 @@ export interface RunFactoryOptions extends WorkspaceOptions, CommonCommandLineOp
 
 export interface RemoveFactoryOptions extends WorkspaceOption, CommonCommandLineOptions, PatchPolicyOptions {
   dryRun?: boolean;
-  shard?: boolean;
   ignoreScripts?: boolean;
   ignoreReleaseAge?: boolean;
   outputFormat?: UAPKGOutputFormat;
@@ -461,7 +453,6 @@ export class UAPKGCommandLineFactory {
     return {
       command: 'add',
       ...selectedWorkspaces(options),
-      ...(options.shard ? { shard: true } : {}),
       ...(options.public ? { public: true } : {}),
       ignorePatchFailures: options.ignorePatchFailures === true,
       allowUnusedPatches: options.allowUnusedPatches === true,
@@ -474,7 +465,6 @@ export class UAPKGCommandLineFactory {
       ...(options.name !== undefined ? { name: options.name } : {}),
       force: options.force === true,
       pin: options.pin === true,
-      dev: options.dev === true,
       registry: options.registry,
       dryRun: options.dryRun === true,
       ignoreReleaseAge: options.ignoreReleaseAge === true,
@@ -501,7 +491,6 @@ export class UAPKGCommandLineFactory {
     return {
       command: 'update',
       ...selectedWorkspaces(options),
-      ...(options.shard ? { shard: true } : {}),
       ignorePatchFailures: options.ignorePatchFailures === true,
       allowUnusedPatches: options.allowUnusedPatches === true,
       ...(options.ignoreScripts ? { ignoreScripts: true } : {}),
@@ -565,7 +554,6 @@ export class UAPKGCommandLineFactory {
       command: 'remove',
       ...selectedWorkspaces(options),
       ...(options.dryRun ? { dryRun: true } : {}),
-      ...(options.shard ? { shard: true } : {}),
       ignorePatchFailures: options.ignorePatchFailures === true,
       allowUnusedPatches: options.allowUnusedPatches === true,
       ...(options.ignoreScripts ? { ignoreScripts: true } : {}),

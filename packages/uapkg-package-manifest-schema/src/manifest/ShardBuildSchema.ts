@@ -4,12 +4,12 @@ import { z } from 'zod';
 
 // These names enter generated C# rules. Generated modules are reached only through shard edges.
 const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const moduleName = z
+export const moduleName = z
   .string()
   .regex(identifier, 'Expected an Unreal module identifier.')
   .refine(
-    (name) => !/^(?:UapkgRt_|UapkgIndex_|UapkgShardRuntime$|UapkgShardRules$|UapkgGuard$)/i.test(name),
-    'uapkg manages generated modules automatically. Declare runtime dependencies in shards.',
+    (name) => !/^(?:UapkgDev_|UapkgRt_|UapkgIndex_|UapkgShardRuntime$|UapkgShardRules$|UapkgGuard$)/i.test(name),
+    'uapkg manages generated modules automatically. List runtime shards under "dependencies".',
   );
 
 // Avoid accepting free-form preprocessor tokens, quoting or command-line options.

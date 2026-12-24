@@ -84,7 +84,7 @@ export async function matchesReplacementPlugin(path: string, expected: Replaceme
 }
 
 export function declaredLocalPath(name: string, manifest?: Manifest) {
-  for (const bucket of [manifest?.dependencies, manifest?.devDependencies, manifest?.peerDependencies]) {
+  for (const bucket of [manifest?.dependencies, manifest?.peerDependencies]) {
     if (bucket && Object.hasOwn(bucket, name) && bucket[name]?.local) return bucket[name].local;
   }
 }
@@ -170,6 +170,11 @@ export async function identifyCheckout(target: LocalPluginTarget, checkout: stri
     const policy = new SemverSelectionPolicy();
     for (const bucket of [manifest.dependencies, manifest.peerDependencies]) {
       for (const [dependency, requirement] of Object.entries(bucket ?? {})) {
+        if (Object.hasOwn(entry.shards ?? {}, dependency)) {
+          if (bucket === manifest.peerDependencies)
+            throw new Error('Plugin peer ' + dependency + ' in ' + local + ' resolves to a shard.');
+          continue;
+        }
         const child = Object.hasOwn(lockfile.packages, dependency) ? lockedPlugin(lockfile, dependency) : undefined;
         const override = activeOverride(target.manifest, dependency, child);
         if (!child || !(await sameRequirement(game, source, child, requirement, entry.registry, override, policy))) {
@@ -200,7 +205,8 @@ export async function checkPluginShards(
         manifest.name +
         ' differ from uapkg.lock. Match the resolved opt-ins or declare the checkout with local: and run uapkg install.',
     );
-  for (const [name, requirement] of Object.entries(manifest.shards ?? {})) {
+  for (const [name, requirement] of Object.entries(manifest.dependencies ?? {})) {
+    if (manifest.kind !== 'shard' && !Object.hasOwn(entry.shards ?? {}, name)) continue;
     const id = entry.shards?.[PackageNameSchema.parse(name)];
     const shard = id && lock.shards?.[id];
     if (

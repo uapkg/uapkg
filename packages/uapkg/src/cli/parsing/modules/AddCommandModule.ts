@@ -26,11 +26,6 @@ export class AddCommandModule implements UAPKGCommandModule {
             describe: 'Package folder inside the Git repository',
           })
           .option('name', { type: 'string', requiresArg: true, describe: 'Package name for a plain Unreal Git plugin' })
-          .option('shard', {
-            type: 'boolean',
-            default: false,
-            describe: 'Require a shard. Optional for registry packages and local folders, required for Git shards',
-          })
           .option('public', {
             type: 'boolean',
             default: false,
@@ -46,7 +41,6 @@ export class AddCommandModule implements UAPKGCommandModule {
             default: false,
             describe: 'Add or replace the project override for this dependency',
           })
-          .option('dev', { type: 'boolean', default: false, describe: 'Add to devDependencies' })
           .option('registry', {
             type: 'string',
             requiresArg: true,
@@ -68,7 +62,6 @@ export class AddCommandModule implements UAPKGCommandModule {
           this.factory.createAdd(String(argv.source), {
             workspace: argv.workspace,
             cwd: process.cwd(),
-            shard: argv.shard,
             public: argv.public,
             branch: argv.branch,
             commit: argv.commit,
@@ -79,7 +72,6 @@ export class AddCommandModule implements UAPKGCommandModule {
             allowUnusedPatches: argv['allow-unused-patches'],
             force: argv.force === true,
             pin: argv.pin,
-            dev: argv.dev,
             registry: typeof argv.registry === 'string' ? argv.registry : undefined,
             dryRun: argv['dry-run'],
             ignoreReleaseAge: argv['ignore-release-age'],

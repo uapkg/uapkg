@@ -66,7 +66,7 @@ export function expandWorkspaceManifest<T extends Manifest>(
   }
   const owner = original.kind === 'project' ? '' : members.get(original.name)?.path;
   const result = { ...original };
-  for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'shards'] as const) {
+  for (const field of ['dependencies', 'peerDependencies'] as const) {
     const declarations = original[field];
     if (!declarations) continue;
     const expanded = { ...declarations };
@@ -80,8 +80,13 @@ export function expandWorkspaceManifest<T extends Manifest>(
       let dependency = source;
       if (source.workspace !== undefined) {
         const target = members.get(name);
-        const kind = field === 'shards' ? 'shard' : 'plugin';
-        if (!target) throw new Error(`${original.name} requires missing workspace ${kind} "${name}".`);
+        if (!target) throw new Error(`${original.name} requires missing workspace package "${name}".`);
+        const kind =
+          original.kind === 'shard' || declaration.alias
+            ? 'shard'
+            : field === 'peerDependencies'
+              ? 'plugin'
+              : target.original.kind;
         if (target.original.kind !== kind) {
           throw new Error(`${original.name} requires workspace ${kind} "${name}", found a ${target.original.kind}.`);
         }

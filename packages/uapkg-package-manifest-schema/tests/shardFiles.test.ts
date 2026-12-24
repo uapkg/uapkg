@@ -69,7 +69,9 @@ it('accepts engine dependencies on local and published shards while retaining so
     expect(ManifestSchema.safeParse({ ...shard, kind, build }).success).toBe(false);
   expect(PublishedShardManifestSchema.parse({ ...shard, build })).toEqual({ ...shard, build });
   for (const child of ['local:./Other', 'link:./Other', 'workspace:*', 'catalog:'])
-    expect(PublishedShardManifestSchema.safeParse({ ...shard, build, shards: { other: child } }).success).toBe(false);
+    expect(PublishedShardManifestSchema.safeParse({ ...shard, build, dependencies: { other: child } }).success).toBe(
+      false,
+    );
   expect(PublishedShardManifestSchema.safeParse(shard).success).toBe(true);
 });
 

@@ -76,20 +76,66 @@ Add a shard with one of these commands from the folder containing your manifest.
 ```sh
 uapkg add ../Common
 uapkg add common@^2
-uapkg add --shard https://example.com/team/common.git --branch main
+uapkg add https://example.com/team/common.git --branch main
 ```
 
 For a registry package, `add` reads the top-level `kind` alongside `name`, `packageSource`
 and `versions`. Set `"kind": "shard"` once for the entire package. All versions share
 that kind. Records with `"kind": "plugin"` or no `kind` describe plugins, even when
 their versions depend on shards. A bare `uapkg add common` saves a caret range in
-`shards` for the selected shard version.
+`dependencies` for the selected shard version.
 
-For a local folder, `add` reads the checkout's `uapkg.json`. For either a registry
-package or a local folder, passing `--shard` explicitly rejects plugins. Git URLs
-still need `--shard` for shards and accept a branch or full commit and an optional
-subdirectory. Explicit local sources are read directly. Projects pointing to the same
-checkout see the same source edits.
+For a local folder or Git URL, `add` reads the checkout's `uapkg.json`. Git URLs
+accept a branch or full commit and an optional subdirectory. Explicit local sources
+are read directly. Projects pointing to the same checkout see the same source edits.
+
+### Shipping tests and optional code
+
+Keep tests with the rest of the package source. A plugin can ship ordinary `.cpp`
+files in `Source/Inventory/Private/` and a shard can ship them in `src/`.
+Declare the libraries they need in `dependencies`. Consumers install these packages
+too. Use Unreal's build rules to decide which code a target uses.
+
+For example, to use an `atc` shard in a plugin's automation tests, add it with
+`uapkg add atc` and select it in `Inventory.Build.cs`.
+
+```csharp
+if (Target.WithAutomationTests)
+{
+    Uapkg.AddShard(this, "atc", ConditionalAddModuleDirectory);
+}
+```
+
+Guard the include and test code together in the test translation unit.
+
+```cpp
+#if WITH_DEV_AUTOMATION_TESTS
+#include "uapkg/atc.h"
+// Register the tests here.
+#endif
+```
+
+For shard-to-shard dependencies, use `build.conditions` with
+`withDevAutomationTests` and `privateShards`. For an Editor-only Unreal module,
+use the appropriate module type and target checks. A build condition controls
+compilation and linking. It does not remove a package from the install graph.
+Test the packaged plugin in both Editor and cooked Shipping to catch unguarded uses.
+
+### Plugin peers and version conflicts
+
+Projects and plugins can declare `peerDependencies` for **native plugins**.
+For example, a plugin can declare `"peerDependencies": { "tools": "^1.0.0" }`.
+uapkg selects a compatible plugin if the host has not declared one and records
+the dependency in the lockfile. A compatible host version satisfies the same
+requirement. Incompatible ranges fail during resolution unless the project
+explicitly overrides them. This applies to registry, Git and local packages.
+
+A peer is a required constraint on the one plugin version shared by the project.
+It cannot make a test-only plugin optional or permit two incompatible plugin
+versions. Use `dependencies` for every shard. Different consumers can resolve
+different versions of the same shard.
+
+### Select shards for an Unreal module
 
 In the consuming module's `.Build.cs` constructor, select the direct shards that
 module uses. Place the call after your other module dependencies.
@@ -124,7 +170,7 @@ Keep shard types out of public module interfaces.
 A [workspace](workspaces.md) can contain plugin and shard packages. Each member
 explicitly declares the shards it uses. For example, a plugin can reference a
 project-owned shard with `"pricing": "workspace:^"` and a centrally chosen range
-with `"counter": "catalog:legacy"` in its `shards` map. The same
+with `"counter": "catalog:legacy"` in its `dependencies` map. The same
 `Uapkg.AddShard` call works for either source. The project manifest owns
 `Source/` modules. Membership never grants access to the project's other shards.
 
@@ -181,7 +227,7 @@ For a shorter name, set `alias` in the manifest that declares the dependency.
 
 ```json
 {
-  "shards": {
+  "dependencies": {
     "@acme/common": { "version": "^2.0.0", "alias": "core" },
     "acme": "^1.0.0"
   }
@@ -224,7 +270,7 @@ A shard named `pricing` can declare another shard in its own manifest.
   "shardType": "embedded",
   "name": "pricing",
   "version": "1.0.0",
-  "shards": { "common": "^2.0.0" },
+  "dependencies": { "common": "^2.0.0" },
   "build": { "publicShards": ["common"] }
 }
 ```
@@ -420,10 +466,10 @@ generated bindings. The same words are valid package names under `pkg` or `org`.
 
 Suppose two incompatible versions of a testing framework need one test registry.
 Keep the framework code in each version's ordinary `include/` and `src/`. Declare
-`"shards": { "common": "^1.0.0" }` and add "common" to `build.privateShards` in both framework versions. When both resolve
+`"dependencies": { "common": "^1.0.0" }` and add "common" to `build.privateShards` in both framework versions. When both resolve
 to the same release from the same registry, they share the test registry object.
 Another framework requiring Common v2 gets separate storage. To develop with
-sibling checkouts, use `"shards": { "common": "local:../Common" }`.
+sibling checkouts, use `"dependencies": { "common": "local:../Common" }`.
 
 For a runtime version of Common, create these three files in `Common/`.
 Every consumer of the same resolved instance reaches the same storage.
@@ -483,7 +529,7 @@ void RecordPass() {
 ```
 
 If a library needs both behaviors, give the embedded API and its runtime
-separate manifests. The embedded package declares the runtime in `shards`.
+separate manifests. The embedded package declares the runtime in `dependencies`.
 This lets API versions change independently of the version that owns the state.
 Callers share state only if they resolve to the same runtime instance.
 
@@ -498,7 +544,7 @@ unit, and an inline static can have separate copies in different DLLs.
 
 ### Embed a shard in a runtime
 
-Either type can depend on either type. Declare direct dependencies in `shards`.
+Either type can depend on either type. Declare direct dependencies in `dependencies`.
 For example, a registry runtime can use an embedded counter to assign keys.
 
 ```json
@@ -507,7 +553,7 @@ For example, a registry runtime can use an embedded counter to assign keys.
   "shardType": "runtime",
   "name": "registry",
   "version": "1.0.0",
-  "shards": { "counter": "^3.0.0" },
+  "dependencies": { "counter": "^3.0.0" },
   "build": { "privateShards": ["counter"] }
 }
 ```
@@ -547,7 +593,7 @@ details. For example, another runtime shard can expose `FJsonObject`, use
   "shardType": "runtime",
   "name": "reporting",
   "version": "1.0.0",
-  "shards": { "common": "local:../Common" },
+  "dependencies": { "common": "local:../Common" },
   "build": {
     "privateShards": ["common"],
     "publicDependencyModuleNames": ["Json"],
@@ -661,14 +707,14 @@ same consumer. Put project-wide flags in the owning Unreal module instead.
 ### Declare shard visibility
 
 When authoring an embedded or runtime shard, list every direct dependency in
-`shards` with its source and in `build` with its visibility. The CLI maintains
+`dependencies` with its source and in `build` with its visibility. The CLI maintains
 both entries. A new dependency defaults to `privateShards`. Use `--public` to
 expose one in a header. Project and plugin authors keep using `Uapkg.AddShard`
 or `Uapkg.AddShards` in their module rules.
 
 ```shell
-uapkg add --shard @acme/inventory --public
-uapkg add --shard logging
+uapkg add @acme/inventory --public
+uapkg add logging
 ```
 
 For Shop, the resulting manifest could look like this.
@@ -679,7 +725,7 @@ For Shop, the resulting manifest could look like this.
   "shardType": "runtime",
   "name": "shop",
   "version": "1.0.0",
-  "shards": { "@acme/inventory": "^2.0.0", "logging": "^1.0.0" },
+  "dependencies": { "@acme/inventory": "^2.0.0", "logging": "^1.0.0" },
   "build": {
     "publicShards": ["@acme/inventory"],
     "privateShards": ["logging"]
@@ -688,7 +734,7 @@ For Shop, the resulting manifest could look like this.
 ```
 
 Use package names in both lists, even when a dependency has a C++ alias.
-Updating a version preserves visibility. Explicitly passing `--public` promotes existing private declarations and retains their target filters. `uapkg remove --shard logging`
+Updating a version preserves visibility. Explicitly passing `--public` promotes existing private declarations and retains their target filters. `uapkg remove logging`
 removes its source and all matching visibility entries, including conditional
 ones. It keeps any other settings in those conditions.
 
@@ -727,7 +773,7 @@ uses it internally elsewhere. Its Inspector dependency exists only in Editor.
 
 ```json
 {
-  "shards": { "@acme/inventory": "^2.0.0", "inspector": "^1.0.0" },
+  "dependencies": { "@acme/inventory": "^2.0.0", "inspector": "^1.0.0" },
   "build": {
     "conditions": [
       {
@@ -1206,8 +1252,8 @@ and build directly from a checkout. A consuming plugin requires a host
 with these generated rules available when Unreal compiles its build files.
 
 Run `uapkg list --json` for the locked graph and `uapkg why common` for the paths to each version.
-Use `uapkg update --shard pricing --recursive` to refresh a dependency and its children,
-or `uapkg remove --shard pricing` to remove the direct requirement.
+Use `uapkg update pricing --recursive` to refresh a dependency and its children,
+or `uapkg remove pricing` to remove the direct requirement.
 Use `--dry-run --json` to preview these changes.
 
 Registry and Git shards are stored once per resolved source in each project.

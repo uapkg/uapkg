@@ -1,6 +1,6 @@
 import { ExperimentalSchema, PackageNameSchema, PackageVersionSchema } from '@uapkg/common-schema';
 import { z } from 'zod';
-import { DependencySchema, ShardDependencySchema } from '#package-manifest-schema/manifest/DependencySchema.ts';
+import { DependencySchema, PeerDependencySchema } from '#package-manifest-schema/manifest/DependencySchema.ts';
 import {
   IntegrationEntrySchema,
   LifecycleSchema,
@@ -36,9 +36,11 @@ export const BaseManifestSchema = z.looseObject({
   private: z.boolean().optional(),
   publish: PublishSchema.optional(),
   dependencies,
-  devDependencies: dependencies,
-  peerDependencies: dependencies,
-  shards: z.record(dependencyName, ShardDependencySchema).optional(),
+  // The manifest otherwise preserves unknown fields. Never silently skip package requirements.
+  shards: z.never().optional(),
+  devDependencies: z.never({ error: 'Declare packages in "dependencies".' }).optional(),
+  devModules: z.never({ error: 'Declare module requirements in Unreal build rules.' }).optional(),
+  peerDependencies: z.record(dependencyName, PeerDependencySchema).optional(),
 });
 
 export type BaseManifest = z.infer<typeof BaseManifestSchema>;

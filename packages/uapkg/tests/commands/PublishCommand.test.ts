@@ -322,7 +322,6 @@ describe('PublishCommand (artifact-first)', () => {
             version: '1.2.3',
             private: false,
             dependencies: { 'core-utils': { version: '^1.0.0' } },
-            devDependencies: {},
             peerDependencies: {},
           },
         },

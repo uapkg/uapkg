@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { BaseManifestSchema, dependencyName } from '#package-manifest-schema/manifest/BaseManifestSchema.ts';
-import { DependencySchema } from '#package-manifest-schema/manifest/DependencySchema.ts';
+import { DependencySchema, PeerDependencySchema } from '#package-manifest-schema/manifest/DependencySchema.ts';
 
 /** Project-wide dependency overrides cannot be supplied by a plugin artifact. */
 export const PluginOverridesSchema = z.object({
@@ -37,8 +37,15 @@ export const PluginManifestSchema = BaseManifestSchema.extend({
   catalog: z.never({ error: 'Define the default catalog only in the root project manifest.' }).optional(),
   catalogs: z.never({ error: 'Define named catalogs only in the root project manifest.' }).optional(),
   dependencies: pluginDependencies,
-  devDependencies: pluginDependencies,
-  peerDependencies: pluginDependencies,
+  peerDependencies: z
+    .record(
+      dependencyName,
+      PeerDependencySchema.refine(
+        (source) => !source.local || !source.path,
+        'Only the root project can set an install path for a local dependency.',
+      ),
+    )
+    .optional(),
   uapkgVersion: z.never().optional(),
 });
 

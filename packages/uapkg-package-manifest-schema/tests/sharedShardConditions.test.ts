@@ -148,7 +148,7 @@ it.each(['runtime', 'embedded'])('reserves the generated UapkgGuard module in %s
 });
 
 it.each(['runtime', 'embedded'])('allows nonoverlapping visibility changes in %s shards', (shardType) => {
-  const source = { ...shard, shardType, shards: { '@org/common': '^1' } };
+  const source = { ...shard, shardType, dependencies: { '@org/common': '^1' } };
   const pub = { withEditor: true, publicShards: ['@org/common'] };
   const priv = { withEditor: false, privateShards: ['@org/common'] };
   for (const schema of schemas) {

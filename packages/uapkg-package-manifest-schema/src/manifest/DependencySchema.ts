@@ -77,7 +77,7 @@ const registryDeclaration = z
   .refine((value) => !Object.hasOwn(value, 'git'), 'Git declarations cannot be combined with registry version fields.');
 
 export const DependencyLongSchema = registryDeclaration.safeExtend({
-  alias: z.never({ error: 'Use a C++ alias only in a shards entry.' }).optional(),
+  alias: z.never({ error: 'Only shard dependencies support C++ aliases.' }).optional(),
 });
 
 export const DependencyShortSchema = VersionRangeSchema;
@@ -145,20 +145,21 @@ const publishedSource = z
   );
 export const PublishedDependencyDeclarationSchema = publishedSource.pipe(PinnedSourceSchema);
 
-export const DependencyDeclarationSchema = z.union(
+function dependencyError({ input }: { input: unknown }) {
+  return isSource(input, 'local')
+    ? localSourceError
+    : isSource(input, 'link')
+      ? 'Use link only in project overrides.'
+      : isSource(input, 'workspace')
+        ? 'Use workspace:* or a workspace version range.'
+        : isSource(input, 'catalog')
+          ? 'Use catalog: or a named catalog such as catalog:legacy.'
+          : undefined;
+}
+
+const peerDeclaration = z.union(
   [...portable, LocalDependencySchema, WorkspaceDependencySchema, CatalogDependencySchema],
-  {
-    error: ({ input }) =>
-      isSource(input, 'local')
-        ? localSourceError
-        : isSource(input, 'link')
-          ? 'Use link only in project overrides.'
-          : isSource(input, 'workspace')
-            ? 'Use workspace:* or a workspace version range.'
-            : isSource(input, 'catalog')
-              ? 'Use catalog: or a named catalog such as catalog:legacy.'
-              : undefined,
-  },
+  { error: dependencyError },
 );
 
 // An alias belongs to the consuming edge, never a catalog, override or plugin dependency.
@@ -166,13 +167,16 @@ const aliasedPortable = [
   registryDeclaration.safeExtend({ alias: ShardAliasSchema }),
   GitDependencySchema.safeExtend({ alias: ShardAliasSchema }),
 ] as const;
-const shardDeclaration = z.union([
-  DependencyDeclarationSchema,
-  ...aliasedPortable,
-  z.strictObject({ local: CheckoutPathSchema, alias: ShardAliasSchema }),
-  z.strictObject({ version: z.union([WorkspaceDependencySchema, CatalogDependencySchema]), alias: ShardAliasSchema }),
-]);
-export type DependencyDeclaration = z.infer<typeof shardDeclaration>;
+export const DependencyDeclarationSchema = z.union(
+  [
+    ...peerDeclaration.options,
+    ...aliasedPortable,
+    z.strictObject({ local: CheckoutPathSchema, alias: ShardAliasSchema }),
+    z.strictObject({ version: z.union([WorkspaceDependencySchema, CatalogDependencySchema]), alias: ShardAliasSchema }),
+  ],
+  { error: dependencyError },
+);
+export type DependencyDeclaration = z.infer<typeof DependencyDeclarationSchema>;
 
 export interface Dependency {
   readonly version: z.infer<typeof VersionRangeSchema>;
@@ -192,14 +196,22 @@ export interface Dependency {
   readonly subdirectory?: z.infer<typeof InstallPathSchema>;
 }
 
-export const DependencySchema = DependencyDeclarationSchema.transform((input) => normalizeDependencyDeclaration(input));
-export const ShardDependencySchema = shardDeclaration
-  .transform(normalizeDependencyDeclaration)
-  .refine((source) => !source.path, 'Shards have no install path override.');
-export const PublishedShardDependencySchema = publishedSource
+export const PeerDependencySchema = peerDeclaration.transform(normalizeDependencyDeclaration);
+export const DependencySchema = DependencyDeclarationSchema.transform(normalizeDependencyDeclaration).refine(
+  (source) => !(source.path && source.alias),
+  'A shard alias cannot include a plugin install path.',
+);
+export const ShardDependencySchema = DependencySchema.refine(
+  (source) => !source.path,
+  'Shards have no install path override.',
+);
+export const PublishedPackageDependencySchema = publishedSource
   .pipe(z.union([...portable, ...aliasedPortable]))
-  .transform(normalizeDependencyDeclaration)
-  .refine((source) => !source.path, 'Shards have no install path override.');
+  .transform(normalizeDependencyDeclaration);
+export const PublishedShardDependencySchema = PublishedPackageDependencySchema.refine(
+  (source) => !source.path,
+  'Shards have no install path override.',
+);
 
 /**
  * Convert either dependency declaration style into canonical full form.

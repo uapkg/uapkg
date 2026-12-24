@@ -87,9 +87,7 @@ it('runs a single member pack against the project context and leaves the source 
   put(join(project, 'uapkg.json'), { ...read(project), catalog: { render: git, test: registry } });
   const original = {
     ...read(crafting),
-    dependencies: { inventory: 'workspace:^', render: 'catalog:' },
-    devDependencies: { test: 'catalog:' },
-    shards: { '@team/math': 'catalog:old' },
+    dependencies: { inventory: 'workspace:^', render: 'catalog:', test: 'catalog:', '@team/math': 'catalog:old' },
   };
   put(join(crafting, 'uapkg.json'), original);
   await fixtureCli(project, ['pack', '--workspace', 'crafting', '--ignore-scripts']);
@@ -97,9 +95,12 @@ it('runs a single member pack against the project context and leaves the source 
   expect(claims).toMatchObject({
     ok: true,
     value: {
-      dependencies: { inventory: { version: '^1.0.0' }, render: { version: '*', ...git } },
-      devDependencies: { test: registry },
-      shards: { '@team/math': { version: '^1.0.0' } },
+      dependencies: {
+        inventory: { version: '^1.0.0' },
+        render: { version: '*', ...git },
+        '@team/math': { version: '^1.0.0' },
+        test: registry,
+      },
     },
   });
   expect(read(crafting)).toEqual(original);
@@ -133,7 +134,7 @@ it('edits only the selected member, with root locking, member reports and explic
   await command(project, ['add', 'inventory', '--workspace', 'crafting']);
   expect(read(crafting).dependencies).toEqual({ inventory: 'workspace:*' });
   await command(cwd, ['add', '@team/math@catalog:old']);
-  expect(read(crafting).shards).toEqual({ '@team/math': 'catalog:old' });
+  expect(read(crafting).dependencies).toEqual({ inventory: 'workspace:*', '@team/math': 'catalog:old' });
   expect(read(project)).toEqual(initial);
   expect(read(project, 'uapkg.lock').lockfileVersion).toBe(5);
   expect(read(project, 'Game.uproject').Plugins ?? []).toEqual([]);
@@ -145,7 +146,7 @@ it('edits only the selected member, with root locking, member reports and explic
   expect(installed.data.shards).toContainEqual(expect.objectContaining({ workspace: '@team/math' }));
   expect(await fixtureCli(cwd, ['list'])).toContain('inventory@1.0.0  [workspace Plugins/Game/Inventory]');
   const listed = await command(project, ['list', '--workspace', 'crafting']);
-  expect(listed.data.declared).toEqual(['inventory']);
+  expect(listed.data.declared.sort()).toEqual(['@team/math', 'inventory']);
   expect(Object.keys(listed.data.packages)).toEqual(['inventory']);
   expect(Object.keys(listed.data.rootShards)).toEqual(['@team/math']);
   expect(
@@ -154,16 +155,16 @@ it('edits only the selected member, with root locking, member reports and explic
   await command(project, ['why', 'inventory', '--workspace', 'crafting']);
   await command(project, ['outdated', '--workspaces']);
   await command(project, ['update', '--workspaces']);
-  await command(cwd, ['update', '--shard', '@team/math']);
-  await command(cwd, ['update', '--shard', '@team/math@2.0.0'], 1);
-  expect(read(crafting).shards).toEqual({ '@team/math': 'catalog:old' });
+  await command(cwd, ['update', '@team/math']);
+  await command(cwd, ['update', '@team/math@2.0.0'], 1);
+  expect(read(crafting).dependencies).toEqual({ inventory: 'workspace:*', '@team/math': 'catalog:old' });
   await command(cwd, ['remove', 'inventory']);
-  expect(read(crafting).dependencies).toBeUndefined();
+  expect(read(crafting).dependencies).toEqual({ '@team/math': 'catalog:old' });
   expect(existsSync(join(inventory, 'Inventory.uplugin'))).toBe(true);
   await command(cwd, ['add', 'inventory@workspace:~']);
   expect(read(crafting).dependencies.inventory).toBe('workspace:~');
   await command(cwd, ['add', '@team/math@catalog:']);
-  expect(read(crafting).shards['@team/math']).toBe('catalog:');
+  expect(read(crafting).dependencies['@team/math']).toBe('catalog:');
   await command(cwd, ['add', 'inventory@workspace:^2'], 1);
   await command(cwd, ['add', 'unknown@workspace:*'], 1);
   expect(read(crafting).dependencies.inventory).toBe('workspace:~');

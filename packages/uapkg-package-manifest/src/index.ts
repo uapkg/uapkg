@@ -25,7 +25,6 @@ export {
   type WorkspaceContext,
   type WorkspaceMember,
 } from '#package-manifest/workspaces/Workspace.ts';
-export { DevDependencyPolicy } from '#package-manifest/core/DevDependencyPolicy.ts';
 export { InstallPathResolver, type ResolvedInstallPath } from '#package-manifest/core/InstallPathResolver.ts';
 export { shardPackageExclusions } from '#package-manifest/core/ShardPaths.ts';
 export { checkShardNamespaces, shardAliases, shardNamespace } from '#package-manifest/core/ShardNamespaces.ts';

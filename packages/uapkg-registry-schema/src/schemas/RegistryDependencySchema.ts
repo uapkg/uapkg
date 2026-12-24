@@ -13,8 +13,7 @@ import { z } from 'zod';
 /**
  * A dependency entry stored inside a registry version.
  *
- * Both `version` (range) and `registry` (logical name) are required
- * so that multi-registry resolution can work.
+ * A registry name is optional and defaults to the declaring registry.
  */
 export const RegistryDependencyLongSchema = z
   .object({
@@ -36,13 +35,13 @@ export const RegistryGitDependencySchema = z
   .strict()
   .refine((value) => !(value.branch && value.commit), 'Specify a branch or commit, not both.');
 
-export const RegistryDependencyDeclarationSchema = z.union([
+const peerDeclaration = z.union([
   RegistryDependencyShortSchema,
   RegistryGitDependencySchema,
   RegistryDependencyLongSchema,
 ]);
 
-const registryShardDeclaration = z.union([
+export const RegistryDependencyDeclarationSchema = z.union([
   RegistryDependencyShortSchema,
   RegistryGitDependencySchema.safeExtend({ alias: ShardAliasSchema.optional() }),
   RegistryDependencyLongSchema.safeExtend({ alias: ShardAliasSchema.optional() }),
@@ -58,8 +57,8 @@ export interface RegistryDependency {
   readonly subdirectory?: z.infer<typeof InstallPathSchema>;
 }
 
-export type RegistryDependencyDeclaration = z.infer<typeof registryShardDeclaration>;
-export const RegistryShardDependencySchema = registryShardDeclaration.transform(normalizeRegistryDependencyDeclaration);
+export type RegistryDependencyDeclaration = z.infer<typeof RegistryDependencyDeclarationSchema>;
+export const RegistryPeerDependencySchema = peerDeclaration.transform(normalizeRegistryDependencyDeclaration);
 
 export const RegistryDependencySchema = RegistryDependencyDeclarationSchema.transform((input) =>
   normalizeRegistryDependencyDeclaration(input),

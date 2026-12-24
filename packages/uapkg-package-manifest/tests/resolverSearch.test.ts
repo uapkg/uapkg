@@ -78,6 +78,47 @@ function selected(result: Awaited<ReturnType<typeof resolve>>) {
   return Object.fromEntries([...result.value.nodes.values()].map((node) => [node.name, node.version]));
 }
 
+describe('plugin peers in registry releases', () => {
+  const tools = { '1.0.0': entry(), '4.0.0': entry() };
+  const plugin = (range: string) => ({ ...entry(), peerDependencies: { tools: range } });
+
+  it('installs a missing transitive peer once and preserves both paths on a frozen install', async () => {
+    const f = fixture({
+      front: { '1.0.0': entry({ middle: '^1' }) },
+      middle: { '1.0.0': plugin('^1') },
+      other: { '1.0.0': plugin('*') },
+      tools,
+    });
+    const deps = { front: '*', other: '*' };
+    const result = await resolve(f, deps);
+    expect(selected(result)).toEqual({ front: '1.0.0', middle: '1.0.0', other: '1.0.0', tools: '1.0.0' });
+    if (!result.ok) throw new Error('Expected a solution');
+    const previousLockfile = LockfileSchema.parse(new LockfileSync().buildLockfile(result.value));
+    expect(previousLockfile.packages).toMatchObject({
+      middle: { dependencies: { tools: '1.0.0' } },
+      other: { dependencies: { tools: '1.0.0' } },
+    });
+    expect(selected(await resolve(f, deps, { previousLockfile, frozen: true }))).toEqual(selected(result));
+  });
+
+  it('backtracks on peer conflicts and fails when no candidate can use the host version', async () => {
+    const f = fixture({ client: { '1.0.0': plugin('^4'), '2.0.0': plugin('^1') }, tools });
+    expect(selected(await resolve(f, { client: '*', tools: '^4' }))).toEqual({ client: '1.0.0', tools: '4.0.0' });
+    expect(await resolve(f, { client: '^2', tools: '^4' })).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'VERSION_CONFLICT' }],
+    });
+  });
+
+  it('rejects a transitive peer that resolves to a shard', async () => {
+    const f = fixture({ client: { '1.0.0': plugin('^1') }, tools }, { tools: 'shard' });
+    expect(await resolve(f, { client: '*' })).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'PACKAGE_KIND_MISMATCH', data: { packageName: 'tools' } }],
+    });
+  });
+});
+
 describe('registry package kind', () => {
   const project = { kind: 'project', name: 'game', version: '0.1.0' };
   const versions = { '1.0.0': entry(), '2.0.0': entry() };
@@ -85,32 +126,33 @@ describe('registry package kind', () => {
   it.each([undefined, 'plugin'] as const)('resolves kind %s only as a plugin', async (kind) => {
     const f = fixture({ mesh: versions }, kind ? { mesh: kind } : {});
     expect(selected(await resolve(f, { mesh: '^1' }))).toEqual({ mesh: '1.0.0' });
-    const manifest = ManifestSchema.parse({ ...project, shards: { mesh: '^1' } });
+    const manifest = ManifestSchema.parse({
+      ...project,
+      kind: 'shard',
+      shardType: 'embedded',
+      build: { privateShards: ['mesh'] },
+      dependencies: { mesh: '^1' },
+    });
     expect(await new Resolver(f.core).resolve(manifest)).toMatchObject({
       ok: false,
       diagnostics: [
         {
           code: 'PACKAGE_KIND_MISMATCH',
-          data: { packageName: 'mesh', actualKind: 'plugin', chain: ['game', 'mesh'] },
-          hint: expect.stringContaining('"dependencies"'),
+          data: { packageName: 'mesh', actualKind: 'plugin' },
+          hint: expect.stringContaining('only on other shards'),
         },
       ],
     });
   });
 
-  it('rejects a shard in plugin dependencies even when the previous lock pins a matching version', async () => {
+  it('rejects shard peers and rejects a plugin pin for a shard in frozen mode', async () => {
     const f = fixture({ common: versions }, { common: 'shard' });
-    const previousLockfile = lock({ common: '1.0.0' });
-    expect(await resolve(f, { common: '^1' }, { previousLockfile, frozen: true })).toMatchObject({
-      ok: false,
-      diagnostics: [
-        {
-          code: 'PACKAGE_KIND_MISMATCH',
-          data: { packageName: 'common', actualKind: 'shard' },
-          hint: expect.stringContaining('"shards"'),
-        },
-      ],
-    });
+    expect(
+      await new Resolver(f.core).resolve(ManifestSchema.parse({ ...project, peerDependencies: { common: '^1' } })),
+    ).toMatchObject({ ok: false, diagnostics: [{ code: 'PACKAGE_KIND_MISMATCH' }] });
+    expect(
+      await resolve(f, { common: '^1' }, { previousLockfile: lock({ common: '1.0.0' }), frozen: true }),
+    ).toMatchObject({ ok: false });
   });
 
   it.each(['plugin', 'shard'] as const)(
@@ -120,7 +162,7 @@ describe('registry package kind', () => {
       const record = await f.read('common');
       if (!record.ok) throw new Error('Expected registry fixture');
       f.read.mockClear();
-      const bucket = kind === 'shard' ? 'shards' : 'dependencies';
+      const bucket = 'dependencies';
       const manifest = ManifestSchema.parse({ ...project, [bucket]: { common: '^1' } });
       const resolver = new Resolver(f.core);
       const prefetchedPackage = { name: 'common', registry: 'default', manifest: record.value };
@@ -296,7 +338,7 @@ describe('authoritative plugin overrides', () => {
   });
 
   it('does not promote a transitive shard override to a plugin root', async () => {
-    const terrain = { ...release(), shards: { common: '^1' } };
+    const terrain = { ...release(), dependencies: { common: '^1' } };
     const f = fixture(
       {
         terrain: { '1.0.0': terrain },
@@ -355,7 +397,7 @@ describe('flat graph cooldown search', () => {
       name: 'game',
       version: '0.1.0',
       dependencies: { alpha: '^1.0.0' },
-      devDependencies: { alpha: '>=1.5.0 <2.0.0' },
+      peerDependencies: { alpha: '>=1.5.0 <2.0.0' },
     });
     const result = await new Resolver(f.core).resolve(manifest, { nowMs: now * 1000 });
     expect(selected(result)).toEqual({ alpha: '1.8.0' });

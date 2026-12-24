@@ -118,7 +118,7 @@ namespace UAPKG_RUNTIME {
         experimental: node.experimental,
         shardType: node.shardType,
         version: node.version,
-        shards: requirements(node.directory, node.shards),
+        dependencies: requirements(node.directory, node.shards),
         build: node.build,
       }),
     );
@@ -141,7 +141,7 @@ namespace UAPKG_RUNTIME {
         kind: 'plugin',
         version: '1.0.0',
         experimental: shards.registry ? { runtimeShardReflection: true } : undefined,
-        shards: requirements(directory, shards),
+        dependencies: requirements(directory, shards),
       }),
     );
     const module = name + 'Counter';
@@ -306,11 +306,10 @@ static FGameCheck GameCheck;
       name: 'shard-probe',
       kind: 'project',
       version: '1.0.0',
-      dependencies,
       workspaces: ['Plugins/*', 'Vendor/via-modern', 'Vendor/registry'],
       catalog: { counter: '^2' },
       catalogs: { legacy: { counter: '^1' } },
-      shards: { counter: 'catalog:legacy', registry: 'workspace:*' },
+      dependencies: { ...dependencies, registry: 'workspace:*', counter: 'catalog:legacy' },
       overrides: { 'counter@1.0.0': 'link:./Vendor/counter-v1', 'counter@^2': 'link:./Vendor/counter-v2' },
     }),
   );

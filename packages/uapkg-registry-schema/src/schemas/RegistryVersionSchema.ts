@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { RegistryAssetSchema } from '#registry-schema/schemas/RegistryAssetSchema.ts';
 import {
   RegistryDependencySchema,
-  RegistryShardDependencySchema,
+  RegistryPeerDependencySchema,
 } from '#registry-schema/schemas/RegistryDependencySchema.ts';
 
 /**
@@ -38,9 +38,7 @@ export const RegistryVersionSchema = z.object({
   experimental: ExperimentalSchema.optional(),
   releaseFiles: ReleaseFilesSchema,
   dependencies: z.record(PackageNameSchema, RegistryDependencySchema).optional(),
-  devDependencies: z.record(PackageNameSchema, RegistryDependencySchema).optional(),
-  peerDependencies: z.record(PackageNameSchema, RegistryDependencySchema).optional(),
-  shards: z.record(PackageNameSchema, RegistryShardDependencySchema).optional(),
+  peerDependencies: z.record(PackageNameSchema, RegistryPeerDependencySchema).optional(),
 });
 
 export type RegistryVersion = z.infer<typeof RegistryVersionSchema>;

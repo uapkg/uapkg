@@ -212,7 +212,7 @@ export async function inspectShardDestinations(
           const root = await realpath(workspace);
           const directory = resolve(root, checkout.local);
           await checkPluginShards(root, directory, checkout.manifest, entry, lock, manifest);
-          const requirements = checkout.manifest.shards ?? {};
+          const requirements = checkout.manifest.dependencies ?? {};
           const shards = Object.fromEntries(
             Object.entries(entry.shards ?? {}).filter(([name]) => Object.hasOwn(requirements, name)),
           );
@@ -490,7 +490,7 @@ export async function collectShardBindings(
     consumers.push({
       directory: workspace,
       shards: lock.rootShards,
-      cppAliases: shardAliases(options.manifest?.shards),
+      cppAliases: shardAliases(options.manifest?.dependencies),
     });
   const plugins = new Map(installed.map((item) => [item.packageName, item.installedPath]));
   for (const [name, entry] of Object.entries(lock.packages)) {

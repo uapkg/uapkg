@@ -7,7 +7,6 @@ import { InstallCommand } from '#cli/commands/InstallCommand.ts';
 import { releaseAgeOverrideCommand, type PatchPolicyOptions } from '#cli/commands/PackageOperation.ts';
 
 export interface RemoveCommandOptions extends PatchPolicyOptions {
-  readonly shard?: boolean;
   readonly ignoreScripts?: boolean;
   readonly packageName: string;
   readonly outputFormat: 'text' | 'json';
@@ -41,7 +40,7 @@ export class RemoveCommand implements Command {
       return 1;
     }
 
-    const staged = new DependencyMutator().removeDependency(result.value, this.options.packageName, this.options.shard);
+    const staged = new DependencyMutator().removeDependency(result.value, this.options.packageName);
     const diagnostics = [
       ...result.diagnostics,
       ...(!staged.removed ? [createDependencyNotFoundDiagnostic(this.options.packageName)] : []),

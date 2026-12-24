@@ -11,7 +11,7 @@ import { OutdatedChecker } from '../src/core/OutdatedChecker.ts';
 const name = PackageNameSchema.parse('@team/common');
 function release(shards = {}) {
   return {
-    shards,
+    dependencies: shards,
     meta: { publishedAt: 1700000000 },
     releaseFiles: {
       package: { url: 'https://example.test/common.tgz', integrity: { hash: 'sha256:' + 'c'.repeat(64), size: 1 } },
@@ -44,8 +44,7 @@ function fixture() {
       kind: 'project',
       name: 'game',
       version: '1.0.0',
-      dependencies: { mesh: '^1' },
-      shards: { legacy: '^1', pricing: '^1' },
+      dependencies: { mesh: '^1', legacy: '^1', pricing: '^1' },
       overrides,
     });
     const result = await new Resolver(core).resolve(project, { previousLockfile, frozen });
@@ -99,7 +98,7 @@ describe('shard project overrides', () => {
         name: 'game',
         kind: 'project',
         version: '1.0.0',
-        shards: { [name]: '^2', legacy: '^1' },
+        dependencies: { [name]: '^2', legacy: '^1' },
         overrides: { [name + '@1.0.0']: '2.1.0', ...(pinned && { [name + '@^2']: '^2' }) },
       });
       const resolved = await new Resolver(core).resolve(project);
@@ -132,11 +131,11 @@ describe('shard project overrides', () => {
         name: 'game',
         kind: 'project',
         version: '1.0.0',
-        shards: { [name]: '2.0.0' },
+        dependencies: { [name]: '2.0.0' },
         overrides: { [name]: range },
       });
       const resolved = await new Resolver(core).resolve(project, {
-        shardTargets: [name],
+        updateTargets: [name],
         requiredVersions: { [name]: '2.0.0' },
       });
       if (!resolved.ok) throw new Error(JSON.stringify(resolved.diagnostics));

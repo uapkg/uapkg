@@ -50,7 +50,7 @@ function fixture() {
     name: 'common',
     version: '3.1.0',
     build: { privateShards: ['counter'] },
-    shards: { counter: 'catalog:legacy' },
+    dependencies: { counter: 'catalog:legacy' },
   });
   write('Shards/Common/include/shard.h', 'namespace UAPKG_EMBEDDED {}');
   const cwd = join(root, 'Plugins/Inventory');
@@ -69,10 +69,15 @@ it('packs a deterministic portable manifest without rewriting any source declara
   const source = {
     ...defaults,
     description: 'Ember 🔥',
-    dependencies: { '@game/recipes': 'catalog:', mesh: 'catalog:', ordinary: { version: '^1', extra: 'keep' } },
-    devDependencies: { test: 'catalog:' },
+    dependencies: {
+      '@game/recipes': 'catalog:',
+      mesh: 'catalog:',
+      ordinary: { version: '^1', extra: 'keep' },
+      common: 'workspace:*',
+      counter: 'catalog:legacy',
+      test: 'catalog:',
+    },
     peerDependencies: { '@game/recipes': 'workspace:^2.1.0' },
-    shards: { common: 'workspace:*', counter: 'catalog:legacy' },
   };
   write('Plugins/Inventory/uapkg.json', source);
   const preview = await pack({ cwd, dryRun: true, outFile });
@@ -83,10 +88,15 @@ it('packs a deterministic portable manifest without rewriting any source declara
   const first = readFileSync(outFile);
   expect(await unpack()).toEqual({
     ...source,
-    dependencies: { ...source.dependencies, '@game/recipes': '~2.2.0', mesh: external },
-    devDependencies: { test: registry },
+    dependencies: {
+      ...source.dependencies,
+      test: registry,
+      '@game/recipes': '~2.2.0',
+      mesh: external,
+      common: '3.1.0',
+      counter: '^1',
+    },
     peerDependencies: { '@game/recipes': '^2.1.0' },
-    shards: { common: '3.1.0', counter: '^1' },
   });
   expect(readFileSync(outFile + '.integrity', 'utf8')).toBe(
     'size-' + first.length + '\nsha256-' + createHash('sha256').update(first).digest('hex') + '\n',
@@ -100,7 +110,7 @@ it('rewrites named catalog declarations inside a workspace shard', async () => {
   const { root, outFile, unpack } = fixture();
   const result = await pack({ cwd: join(root, 'Shards/Common'), outFile });
   expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
-  expect((await unpack()).shards).toEqual({ counter: '^1' });
+  expect((await unpack()).dependencies).toEqual({ counter: '^1' });
 });
 
 it('preserves shared module declarations when publishing a workspace runtime with workspace and catalog edges', async () => {
@@ -115,7 +125,7 @@ it('preserves shared module declarations when publishing a workspace runtime wit
       publicDependencyModuleNames: ['Json'],
       privateDependencyModuleNames: ['Projects'],
     },
-    shards: { common: 'workspace:^', counter: 'catalog:legacy' },
+    dependencies: { common: 'workspace:^', counter: 'catalog:legacy' },
   };
   write('Shards/Common/include/shard.h', 'namespace UAPKG_RUNTIME {}');
   write('Shards/Common/src/State.cpp', '// embedded implementation');
@@ -125,7 +135,7 @@ it('preserves shared module declarations when publishing a workspace runtime wit
   const cwd = join(root, 'Shards/Suite');
   const result = await pack({ cwd, outFile });
   expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
-  expect(await unpack()).toEqual({ ...source, shards: { common: '^3.1.0', counter: '^1' } });
+  expect(await unpack()).toEqual({ ...source, dependencies: { common: '^3.1.0', counter: '^1' } });
   expect(JSON.parse(readFileSync(join(cwd, 'uapkg.json'), 'utf8'))).toEqual(source);
 });
 
@@ -136,15 +146,15 @@ it('publishes aliases on portable shard declarations without editing the workspa
     counter: { version: 'catalog:legacy', alias: 'Legacy' },
     mesh: { version: 'catalog:', alias: 'Meshes' },
   };
-  write('Plugins/Inventory/uapkg.json', { ...defaults, shards });
+  write('Plugins/Inventory/uapkg.json', { ...defaults, dependencies: shards });
   const result = await pack({ cwd, outFile });
   expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
-  expect((await unpack()).shards).toEqual({
+  expect((await unpack()).dependencies).toEqual({
     common: { version: '3.1.0', alias: 'Common' },
     counter: { version: '^1', alias: 'Legacy' },
     mesh: { ...external, alias: 'Meshes' },
   });
-  expect(JSON.parse(readFileSync(join(cwd, 'uapkg.json'), 'utf8')).shards).toEqual(shards);
+  expect(JSON.parse(readFileSync(join(cwd, 'uapkg.json'), 'utf8')).dependencies).toEqual(shards);
 });
 
 it.each(['plugin', 'shard'])('identifies invalid and conflicting C++ aliases before packing a %s', async (kind) => {
@@ -158,14 +168,14 @@ it.each(['plugin', 'shard'])('identifies invalid and conflicting C++ aliases bef
       ...defaults,
       kind,
       name,
-      shards,
+      dependencies: shards,
       ...(kind === 'shard' && { shardType: 'embedded', build: { privateShards: Object.keys(shards) } }),
     });
     return pack({ cwd, outFile });
   };
   const invalid = await check('class');
   expect(invalid.ok).toBe(false);
-  expect(JSON.stringify(invalid.diagnostics)).toContain('shards.utils.alias');
+  expect(JSON.stringify(invalid.diagnostics)).toContain('dependencies.utils.alias');
   const collision = await check('math');
   expect(collision).toMatchObject({ ok: false, diagnostics: [{ code: 'MANIFEST_INVALID' }] });
   const details = JSON.stringify(collision.diagnostics);
@@ -177,7 +187,7 @@ it.each(['plugin', 'shard'])('identifies invalid and conflicting C++ aliases bef
 it('keeps nested workspace packages out of the parent archive', async () => {
   const { root, cwd, outFile, write, unpack } = fixture();
   write('uapkg.json', { kind: 'project', name: 'game', version: '1.0.0', workspaces: ['Plugins/**'] });
-  write('Plugins/Inventory/uapkg.json', { ...defaults, shards: { common: 'workspace:~' } });
+  write('Plugins/Inventory/uapkg.json', { ...defaults, dependencies: { common: 'workspace:~' } });
   write('Plugins/Inventory/Common/uapkg.json', {
     kind: 'shard',
     shardType: 'embedded',
@@ -187,7 +197,7 @@ it('keeps nested workspace packages out of the parent archive', async () => {
   write('Plugins/Inventory/Common/include/shard.h', 'namespace UAPKG_EMBEDDED {}');
   const result = await pack({ cwd, outFile });
   expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
-  expect((await unpack()).shards).toEqual({ common: '~1.2.3' });
+  expect((await unpack()).dependencies).toEqual({ common: '~1.2.3' });
   expect(existsSync(join(root, 'out/Common'))).toBe(false);
 });
 
@@ -223,7 +233,7 @@ it('pins prepack Node in the project, runs in the member and expands the post-ho
     export default context => {
       fs.writeFileSync(join(context.workspaceRoot, 'observed.json'), JSON.stringify({...context, cwd:process.cwd()}));
       const manifest = JSON.parse(fs.readFileSync('uapkg.json','utf8'));
-      manifest.shards = {common: 'workspace:^'};
+      manifest.dependencies.common = 'workspace:^';
       fs.writeFileSync('uapkg.json', JSON.stringify(manifest));
     };`,
   );
@@ -241,8 +251,11 @@ it('pins prepack Node in the project, runs in the member and expands the post-ho
   expect(observed.workspaceRoot).toBe(realpathSync(root));
   for (const key of ['packageRoot', 'workDir', 'cwd']) expect(realpathSync(observed[key])).toBe(realpathSync(cwd));
   expect(existsSync(join(cwd, 'uapkg.lock'))).toBe(false);
-  expect(await unpack()).toMatchObject({ dependencies: { mesh: external }, shards: { common: '^3.1.0' } });
-  expect(JSON.parse(readFileSync(join(cwd, 'uapkg.json'), 'utf8')).shards).toEqual({ common: 'workspace:^' });
+  expect(await unpack()).toMatchObject({ dependencies: { mesh: external, common: '^3.1.0' } });
+  expect(JSON.parse(readFileSync(join(cwd, 'uapkg.json'), 'utf8')).dependencies).toEqual({
+    mesh: 'catalog:',
+    common: 'workspace:^',
+  });
 });
 
 it('checks workspaces before and after prepack, with no hook in dry runs', async () => {

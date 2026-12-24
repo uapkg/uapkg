@@ -9,7 +9,7 @@ import {
   createVersionNotFoundDiagnostic,
   fail,
 } from '@uapkg/diagnostics';
-import type { LockDependency } from '@uapkg/package-manifest-schema';
+import type { Dependency, LockDependency } from '@uapkg/package-manifest-schema';
 import { DEFAULT_REGISTRY_ALIAS } from '@uapkg/common-schema';
 import {
   exactDeclaredVersion,
@@ -23,10 +23,10 @@ import {
 import semver from 'semver';
 import { OverrideSelection } from '#package-manifest/resolver/OverrideSelection.ts';
 import type { LocalPackage } from '#package-manifest/resolver/LocalPackage.ts';
-import { readRegistryPackage } from '#package-manifest/resolver/RegistryPackage.ts';
+import { dependencyRequirements, DependencySources } from '#package-manifest/resolver/DependencySources.ts';
 import { catalogInputKey } from '#package-manifest/resolver/WorkspaceLock.ts';
 import type { ResolverOptions } from '#package-manifest/contracts/ManifestTypes.ts';
-import { acquireGitSource, type GitSourceSnapshot } from '#package-manifest/git/GitSource.ts';
+import type { GitSourceSnapshot } from '#package-manifest/git/GitSource.ts';
 
 export interface GitRequirement {
   readonly url: string;
@@ -37,6 +37,10 @@ export interface GitRequirement {
 }
 
 export interface Requirement {
+  /** Declarations are classified before applying overrides or intersecting plugin ranges. */
+  readonly declaration?: Dependency;
+  readonly peer?: boolean;
+  readonly shardOnly?: boolean;
   readonly name: string;
   /** Owning development root. Absent for project-scoped requirements. */
   readonly member?: string;
@@ -67,6 +71,7 @@ export interface PackageDemand {
 }
 
 export interface SearchSolution {
+  readonly shardEdges: Map<string, Record<string, Dependency>>;
   readonly assignments: ReadonlyMap<string, string>;
   readonly demands: ReadonlyMap<string, PackageDemand>;
   readonly edges: ReadonlyMap<string, readonly string[]>;
@@ -119,13 +124,14 @@ export class ResolutionSearch {
   public repairBudget = Number.POSITIVE_INFINITY;
 
   constructor(
-    private readonly registryCore: RegistryCore,
+    registryCore: RegistryCore,
     readonly roots: readonly Requirement[],
     private readonly options: ResolverOptions,
     private readonly minimumAgeMs: number,
     private readonly nowMs: number,
     readonly locals: ReadonlyMap<string, LocalPackage> = new Map(),
     private readonly overrides = new OverrideSelection(options.overrides),
+    private readonly sources = new DependencySources(registryCore, options),
   ) {
     for (const [name, entry] of Object.entries(options.previousLockfile?.packages ?? {})) {
       if (entry.local === locals.get(name)?.local) this.previous.set(packageIdentity(entry.registry, name), entry);
@@ -141,7 +147,7 @@ export class ResolutionSearch {
     };
     for (const item of roots) if (item.direct) record(item.name, item.member, item.catalog);
     for (const { manifest } of options.workspaces?.members ?? []) {
-      for (const bucket of [manifest.dependencies, manifest.peerDependencies, manifest.devDependencies])
+      for (const bucket of [manifest.dependencies, manifest.peerDependencies])
         for (const [name, dep] of Object.entries(bucket ?? {})) record(name, manifest.name, dep.catalog);
     }
   }
@@ -205,7 +211,9 @@ export class ResolutionSearch {
             involved,
           };
         }
-        return { solution: { assignments, demands: closure.demands, edges: closure.edges } };
+        return {
+          solution: { assignments, demands: closure.demands, edges: closure.edges, shardEdges: closure.shardEdges },
+        };
       }
       let firstFailure: readonly Diagnostic[] | undefined;
       const involved = new Set<string>();
@@ -261,8 +269,8 @@ export class ResolutionSearch {
         private: true,
         releaseFiles: { package: { integrity: { hash: integrity, size: 0 } } },
         dependencies: manifest.dependencies,
+        peerDependencies: manifest.peerDependencies,
         experimental: manifest.experimental,
-        shards: manifest.shards,
       };
       const result: Result<PackageRegistryManifest> = {
         ok: true,
@@ -277,7 +285,7 @@ export class ResolutionSearch {
       this.manifests.set(demand.key, result);
       return result;
     }
-    const result = readRegistryPackage(this.registryCore, demand.registry, demand.name, this.options.prefetchedPackage);
+    const result = this.sources.registry(demand.registry, demand.name);
     this.manifests.set(demand.key, result);
     return result;
   }
@@ -308,15 +316,16 @@ export class ResolutionSearch {
         }),
       ]);
     try {
-      const snapshot = await acquireGitSource(
+      const snapshot = await this.sources.git(
         {
           url: source.url,
           branch: source.branch,
           subdirectory: source.subdirectory,
           commit: useLock ? old.commit : source.commit,
         },
-        useLock ? { expectedIntegrity: previous!.integrity } : undefined,
+        useLock ? previous!.integrity : undefined,
       );
+      if (!('descriptorName' in snapshot)) return fail([createPackageKindMismatchDiagnostic(demand.name, 'shard')]);
       if (snapshot.manifest && snapshot.manifest.name !== demand.name)
         return fail([
           createDiagnostic(
@@ -333,8 +342,8 @@ export class ResolutionSearch {
         private: false,
         releaseFiles: { package: { url: source.url, integrity: { hash: snapshot.integrity, size: 0 } } },
         dependencies: snapshot.manifest?.dependencies ?? {},
+        peerDependencies: snapshot.manifest?.peerDependencies,
         experimental: snapshot.manifest?.experimental,
-        shards: snapshot.manifest?.shards,
       };
       return {
         ok: true,
@@ -394,7 +403,7 @@ export class ResolutionSearch {
 
   private requiredVersion(demand: PackageDemand): string | undefined {
     const versions = this.options.requiredVersions;
-    if (this.options.shardTargets || !versions || !Object.hasOwn(versions, demand.name)) return;
+    if (!versions || !Object.hasOwn(versions, demand.name)) return;
     const version = versions[demand.name]!;
     // Respect the typed exact version within a compatible override range. A
     // conflicting project override wins over both the manifest and CLI range.
@@ -566,6 +575,7 @@ export class ResolutionSearch {
 
   private async closure(assignments: ReadonlyMap<string, string>): Promise<
     | {
+        shardEdges: Map<string, Record<string, Dependency>>;
         demands: ReadonlyMap<string, PackageDemand>;
         edges: ReadonlyMap<string, readonly string[]>;
       }
@@ -575,12 +585,63 @@ export class ResolutionSearch {
     const requirements = new Map<string, Map<string, Requirement>>();
     const edges = new Map<string, Set<string>>();
     const expanded = new Set<string>();
+    const shardEdges = new Map<string, Record<string, Dependency>>();
     const queue = [...this.roots];
     for (let index = 0; index < queue.length; index++) {
       const item = queue[index]!;
       // Plain ranges never silently acquire a workspace source. A plugin
       // cannot have a registry and a workspace provider in the same project.
       const local = this.locals.get(item.name);
+      if (item.declaration) {
+        const dep = item.declaration;
+        const parent = item.parent ? demands.get(item.parent) : undefined;
+        const involved = () => (parent ? this.parents(parent, demands) : new Set<string>());
+        let shard: boolean;
+        try {
+          // An unconditional source replacement can be used without access to the original.
+          const override = this.overrides.hasSelectors(item.name) ? undefined : this.overrides.select(item.name)?.value;
+          const source = override && !override.linkOnly && !dep.local ? override : dep;
+          shard = await this.sources.isShard(
+            item.name,
+            source,
+            source.registry ?? item.registry,
+            !!local,
+            parent?.name,
+          );
+        } catch (error) {
+          return {
+            diagnostics: [
+              createDiagnostic(
+                'GIT_SOURCE_FAILED',
+                'error',
+                'Could not acquire Git source for "' + item.name + '": ' + String(error),
+                { packageName: item.name },
+              ),
+            ],
+            involved: involved(),
+          };
+        }
+        if (!shard && item.shardOnly)
+          return { diagnostics: [createPackageKindMismatchDiagnostic(item.name, 'plugin')], involved: involved() };
+        if (shard && item.peer)
+          return { diagnostics: [createPackageKindMismatchDiagnostic(item.name, 'shard')], involved: involved() };
+        if ((shard && dep.path) || (!shard && dep.alias)) {
+          const reason = shard
+            ? 'Shards have no install path. Use a project override for ' + item.name + '.'
+            : 'C++ aliases are only available for shards. Remove alias from ' + item.name + '.';
+          return {
+            diagnostics: [createDiagnostic('SOURCE_RESOLUTION_FAILED', 'error', reason, { reason })],
+            involved: involved(),
+          };
+        }
+        if (shard) {
+          const owner = item.parent ?? '';
+          const edges = shardEdges.get(owner) ?? Object.create(null);
+          edges[item.name] = dep;
+          shardEdges.set(owner, edges);
+          continue;
+        }
+      }
       if (local?.member && !item.local) {
         const parent = item.parent && demands.get(item.parent);
         const involved = new Set(parent ? this.parents(parent, demands) : []);
@@ -669,15 +730,12 @@ export class ResolutionSearch {
       const entry = versionEntries(manifest.value)[version];
       if (!entry)
         return { diagnostics: [this.conflict(demand, manifest.value)], involved: this.parents(demand, demands) };
-      const peerDependencies = local?.manifest.peerDependencies;
       const member = local?.member ? demand.name : requirement.member;
-      for (const [name, dep] of [
-        ...Object.entries(entry.dependencies ?? {}),
-        ...Object.entries(peerDependencies ?? {}),
-        ...Object.entries(local?.member ? (local.manifest.devDependencies ?? {}) : {}),
-      ].sort(([left], [right]) => left.localeCompare(right, 'en'))) {
+      for (const { name, dep, peer } of dependencyRequirements(entry)) {
         queue.push({
           name,
+          declaration: dep,
+          peer,
           registry:
             dep.registry ?? (local?.member && dep.git ? this.options.gitDefaultRegistry : undefined) ?? registry,
           range: dep.version,
@@ -768,7 +826,7 @@ export class ResolutionSearch {
         };
       }
     }
-    return { demands, edges: new Map([...edges].map(([key, children]) => [key, [...children].sort()])) };
+    return { demands, shardEdges, edges: new Map([...edges].map(([key, children]) => [key, [...children].sort()])) };
   }
 
   private priority(demand: PackageDemand): number {
@@ -819,7 +877,7 @@ export class ResolutionSearch {
           break;
         }
         for (const entry of Object.values(versionEntries(manifest.value))) {
-          for (const [name, dep] of Object.entries(entry.dependencies ?? {})) {
+          for (const { name, dep } of dependencyRequirements(entry)) {
             const registry = dep.registry ?? current.registry;
             queue.push({ key: packageIdentity(registry, name), registry, name });
           }

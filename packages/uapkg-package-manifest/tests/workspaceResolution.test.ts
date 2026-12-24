@@ -26,12 +26,11 @@ const declaration = {
   workspaces: ['Plugins/Game/*', 'Shards/*'],
   catalog: { counter: '^2', tool: '^1', unused: '^4', inventory: 'workspace:^' },
   catalogs: { legacy: { counter: '^1' } },
-  dependencies: { inventory: 'catalog:', external: 'local:./External' },
-  shards: { counter: 'catalog:' },
+  dependencies: { inventory: 'catalog:', external: 'local:./External', counter: 'catalog:' },
 };
 const inventory = {
-  shards: { counter: 'catalog:', strategy: 'workspace:*' },
-  devDependencies: { tool: 'catalog:' },
+  dependencies: { counter: 'catalog:', strategy: 'workspace:*' },
+  peerDependencies: { tool: 'catalog:' },
 };
 function pkg(name: string, fields: object) {
   return { name, version: '1.0.0', kind: 'plugin', ...fields };
@@ -55,21 +54,19 @@ beforeEach(async () => {
   releases = { counter: ['1.0.0', '2.0.0'], tool: ['1.0.0'], debugger: ['1.0.0'], engine: ['1.0.0'] };
   await member('inventory', 'Plugins/Game/Inventory', inventory);
   await member('optional', 'Plugins/Game/Optional', {
-    dependencies: { inventory: 'workspace:*' },
-    shards: { counter: 'catalog:' },
-    devDependencies: { debugger: '^1' },
+    dependencies: { inventory: 'workspace:*', debugger: '^1', counter: 'catalog:' },
   });
-  await member('external', 'External', { devDependencies: { forbidden: '^1' } });
+  await member('external', 'External', {});
   await member(
     'strategy',
     'Shards/Strategy',
-    { build: { privateShards: ['counter'] }, shards: { counter: 'catalog:legacy' } },
+    { build: { privateShards: ['counter'] }, dependencies: { counter: 'catalog:legacy' } },
     'shard',
   );
   await member(
     'dormant',
     'Shards/Dormant',
-    { build: { privateShards: ['counter'] }, shards: { counter: 'catalog:' } },
+    { build: { privateShards: ['counter'] }, dependencies: { counter: 'catalog:' } },
     'shard',
   );
 });
@@ -91,7 +88,7 @@ const core = {
                 version,
                 {
                   meta: { publishedAt: 1700000000 },
-                  ...(name === 'debugger' ? { shards: { engine: '^1' } } : {}),
+                  ...(name === 'debugger' ? { dependencies: { engine: '^1' } } : {}),
                   releaseFiles: {
                     package: {
                       url: 'https://example.test/package.tgz',
@@ -121,7 +118,7 @@ async function frozenIssues(lock: Lockfile, input: unknown = declaration) {
   );
 }
 
-it('resolves member and dev roots without adding optional plugins or private shard roots to the project', async () => {
+it('resolves member roots and their dependencies without adding optional plugins or private shard roots to the project', async () => {
   const { lock, graph: resolved } = await graph();
   expect(lock.lockfileVersion).toBe(5);
   expect(resolved.roots.map((node) => node.name).sort()).toEqual(['external', 'inventory']);
@@ -132,8 +129,7 @@ it('resolves member and dev roots without adding optional plugins or private sha
   expect(members.optional).toMatchObject({
     kind: 'plugin',
     path: 'Plugins/Game/Optional',
-    devDependencies: { debugger: '1.0.0' },
-    dependencies: { inventory: '1.0.0' },
+    dependencies: { inventory: '1.0.0', debugger: '1.0.0' },
   });
   expect(members.inventory?.shards?.strategy).toBe(members.strategy?.shardId);
   expect(members.inventory?.shards?.counter).toBe(id);
@@ -143,7 +139,7 @@ it('resolves member and dev roots without adding optional plugins or private sha
   expect(catalogs.default?.unused).toBeUndefined();
   expect(catalogs.legacy?.counter?.version).toBe('1.0.0');
   const incomplete = structuredClone(lock);
-  delete incomplete.workspaces!.members.optional!.devDependencies;
+  delete incomplete.workspaces!.members.optional!.dependencies;
   expect(LockfileSchema.safeParse(incomplete).success).toBe(false);
   expect(LockfileSchema.safeParse({ ...lock, lockfileVersion: 4 }).success).toBe(false);
   expect(LockfileSchema.safeParse({ ...lock, workspaces: undefined }).success).toBe(false);
@@ -164,18 +160,18 @@ it('keeps a single catalog pin across targeted updates, including dormant member
   const context = await prepareWorkspace(root, manifest, lock);
   const status = await new OutdatedChecker(core).check(context.manifest, lock, context, 'dormant');
   expect(status).toMatchObject({ ok: true, value: [{ member: 'dormant', current: '2.0.0', latest: '2.1.0' }] });
-  const { lock: next } = await graph({ previousLockfile: lock, member: 'optional', shardTargets: ['counter'] });
+  const { lock: next } = await graph({ previousLockfile: lock, member: 'optional', updateTargets: ['counter'] });
   expect(next.workspaces?.catalogs.default?.counter?.version).toBe('2.1.0');
   expect(next.workspaces?.catalogs.legacy?.counter?.version).toBe('1.0.0');
   const id = next.rootShards![PackageNameSchema.parse('counter')];
   for (const name of ['dormant', 'inventory', 'optional'])
     expect(next.workspaces!.members[name]?.shards?.counter).toBe(id);
-  const { lock: updated } = await graph({ previousLockfile: next, member: 'strategy', shardTargets: ['counter'] });
+  const { lock: updated } = await graph({ previousLockfile: next, member: 'strategy', updateTargets: ['counter'] });
   expect(updated.workspaces?.catalogs.legacy?.counter?.version).toBe('1.1.0');
   expect(await frozenIssues(updated)).toEqual([]);
 });
 
-it('updates workspace plugin dev dependencies without updating unrelated members', async () => {
+it('updates workspace plugin dependencies without updating unrelated members', async () => {
   const { lock } = await graph();
   releases.tool!.push('1.1.0');
   releases.debugger!.push('1.1.0');
@@ -201,7 +197,7 @@ it('reports a directly consumed workspace shard only once and checks member peer
     {},
     {
       ...declaration,
-      shards: { ...declaration.shards, strategy: 'workspace:*' },
+      dependencies: { ...declaration.dependencies, strategy: 'workspace:*' },
     },
   );
   const why = new WhyGraph().explain(resolved, PackageNameSchema.parse('strategy'));
@@ -240,7 +236,7 @@ it('keeps qualified override inputs separate for different member requirements',
   releases.tool!.push('2.0.0', '3.0.0');
   await member('inventory', 'Plugins/Game/Inventory', {
     dependencies: { tool: '^1' },
-    devDependencies: { tool: '^2' },
+    peerDependencies: { tool: '^2' },
   });
   const input = { ...declaration, overrides: { 'tool@^1': '3.0.0', 'tool@^2': '3.0.0' } };
   const { lock } = await graph({}, input);
@@ -251,7 +247,7 @@ it('keeps qualified override inputs separate for different member requirements',
   expect(await frozenIssues(lock, input)).toEqual([]);
 });
 
-it('validates consumed catalog ranges, membership and development metadata while permitting source edits', async () => {
+it('validates consumed catalog ranges, membership and peer metadata while permitting source edits', async () => {
   const { lock } = await graph();
   await writeFile(join(root, 'Shards/Strategy/include/shard.h'), '#pragma once\n// edited\n');
   expect(await frozenIssues(lock, { ...declaration, catalog: { ...declaration.catalog, unused: '^5' } })).toEqual([]);
@@ -259,7 +255,7 @@ it('validates consumed catalog ranges, membership and development metadata while
   expect(await frozenIssues(lock, changed)).toContainEqual(
     expect.objectContaining({ code: 'LOCKFILE_WORKSPACE_MISMATCH' }),
   );
-  await member('inventory', 'Plugins/Game/Inventory', { ...inventory, devDependencies: { tool: '~1' } });
+  await member('inventory', 'Plugins/Game/Inventory', { ...inventory, peerDependencies: { tool: '~1' } });
   expect(await frozenIssues(lock)).toContainEqual(expect.objectContaining({ code: 'LOCKFILE_WORKSPACE_MISMATCH' }));
   await member('inventory', 'Plugins/Game/Inventory', inventory);
   await member('extra', 'Plugins/Game/Extra', {});

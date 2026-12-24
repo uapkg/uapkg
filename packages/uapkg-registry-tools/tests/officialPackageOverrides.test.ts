@@ -49,8 +49,8 @@ it('rejects overrides in an extracted submission independently of the declared m
     for (const fields of [
       { kind: 'project' },
       { kind: 'plugin', dependencies: { tool: 'local:../Tool' } },
-      { kind: 'plugin', shards: { tool: { version: '*', registry: 'other' } } },
-      { kind: 'shard', shardType: 'embedded', shards: { tool: { git: 'https://example.test/tool.git' } } },
+      { kind: 'plugin', dependencies: { tool: { version: '*', registry: 'other' } } },
+      { kind: 'shard', shardType: 'embedded', dependencies: { tool: { git: 'https://example.test/tool.git' } } },
     ]) {
       await writeFile(file, JSON.stringify({ name, version, ...fields }));
       expect(

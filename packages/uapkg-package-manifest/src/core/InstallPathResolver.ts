@@ -28,7 +28,7 @@ export class InstallPathResolver {
     if (manifest?.kind !== 'project') return undefined;
     if (manifest.overrides && Object.hasOwn(manifest.overrides, selector) && manifest.overrides[selector]?.path)
       return manifest.overrides[selector].path;
-    for (const bucket of [manifest.dependencies, manifest.devDependencies, manifest.peerDependencies]) {
+    for (const bucket of [manifest.dependencies, manifest.peerDependencies]) {
       if (bucket && Object.hasOwn(bucket, name) && bucket[name]?.path) return bucket[name].path;
     }
     return undefined;

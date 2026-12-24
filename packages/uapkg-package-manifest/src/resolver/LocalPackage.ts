@@ -5,7 +5,6 @@ import { AssetHashSchema, experimentClaims } from '@uapkg/common-schema';
 import { effectiveShardBuild, SHARD_MANAGED_PATHS, type Manifest } from '@uapkg/package-manifest-schema';
 import type { WorkspaceContext } from '#package-manifest/workspaces/Workspace.ts';
 import { ManifestReader } from '#package-manifest/io/ManifestReader.ts';
-import { DevDependencyPolicy } from '#package-manifest/core/DevDependencyPolicy.ts';
 import { inspectShardSource } from '#package-manifest/git/GitSource.ts';
 
 function contains(parent: string, child: string) {
@@ -25,7 +24,7 @@ export async function readLocalPackage(
   workspace: string,
   directory: string,
   name: string,
-  kind: 'plugin' | 'shard',
+  expected: 'plugin' | 'shard' | 'auto',
   workspaces?: WorkspaceContext,
 ) {
   // A navigation link may resolve all the way back to an otherwise valid local checkout.
@@ -54,16 +53,17 @@ export async function readLocalPackage(
           .join('\n'),
       );
     manifest = result.value;
-    for (const bucket of [manifest.dependencies, manifest.peerDependencies, manifest.shards]) {
+    for (const bucket of [manifest.dependencies, manifest.peerDependencies]) {
       if (Object.values(bucket ?? {}).some((dep) => dep.catalog !== undefined || dep.workspace !== undefined))
         throw new Error(
           'Only workspace members can use workspace: or catalog: references. Check ' + local + '/uapkg.json.',
         );
     }
   }
-  if (manifest.name !== name || manifest.kind !== kind)
+  const kind = manifest.kind;
+  if (manifest.name !== name || kind === 'project' || (expected !== 'auto' && kind !== expected))
     throw new Error(
-      'Expected ' + kind + ' "' + name + '" at ' + local + ', found ' + manifest.kind + ' "' + manifest.name + '".',
+      'Expected ' + expected + ' "' + name + '" at ' + local + ', found ' + manifest.kind + ' "' + manifest.name + '".',
     );
   let descriptor: string | undefined;
   let descriptorContent: string | undefined;
@@ -83,9 +83,7 @@ export async function readLocalPackage(
     version: manifest.version,
     ...experimentClaims(manifest),
     dependencies: manifest.dependencies,
-    ...(member ? { devDependencies: manifest.devDependencies } : {}),
     peerDependencies: manifest.peerDependencies,
-    shards: manifest.shards,
     ...(manifest.kind === 'shard' && { shardType: manifest.shardType, build: effectiveShardBuild(manifest) }),
     descriptor,
     descriptorContent,
@@ -104,28 +102,38 @@ export async function readLocalPackage(
 export type LocalPackage = Awaited<ReturnType<typeof readLocalPackage>>;
 
 /** Only follow filesystem declarations reached through developer-owned manifests. */
-export async function localPlugins(workspace: string, root: Manifest, workspaces?: WorkspaceContext) {
+export async function localPlugins(
+  workspace: string,
+  root: Manifest,
+  workspaces?: WorkspaceContext,
+  checkouts = new Map<string, LocalPackage>(),
+) {
   const plugins = new Map<string, LocalPackage>();
-  const policy = new DevDependencyPolicy();
   async function add(name: string, directory: string) {
     const other = plugins.get(name);
     if (other && directory === resolve(workspace, other.local)) return;
-    const source = await readLocalPackage(workspace, directory, name, 'plugin', workspaces);
+    const key = JSON.stringify([name, directory]);
+    if (checkouts.has(key)) return;
+    const source = await readLocalPackage(workspace, directory, name, 'auto', workspaces);
+    if (source.manifest.kind === 'shard') {
+      checkouts.set(key, source);
+      return;
+    }
     if (other && other.local !== source.local)
       throw new Error('Conflicting local sources for ' + name + ': ' + other.local + ' and ' + source.local);
     if (other) return;
     plugins.set(name, source);
-    await visit(source.manifest, resolve(workspace, source.local), !!source.member);
+    await visit(source.manifest, resolve(workspace, source.local));
   }
-  async function visit(manifest: Manifest, directory: string, developmentRoot: boolean) {
-    for (const { map } of policy.pickBuckets(manifest, developmentRoot)) {
-      for (const [name, dep] of Object.entries(map)) {
+  async function visit(manifest: Manifest, directory: string) {
+    for (const map of [manifest.dependencies, manifest.peerDependencies]) {
+      for (const [name, dep] of Object.entries(map ?? {})) {
         if (!dep.local) continue;
         await add(name, resolve(directory, dep.local));
       }
     }
   }
-  await visit(workspaces?.manifest ?? root, workspace, true);
+  if (root.kind !== 'shard') await visit(workspaces?.manifest ?? root, workspace);
   for (const member of workspaces?.members ?? []) {
     if (member.manifest.kind === 'plugin' && plugins.get(member.manifest.name)?.local !== member.path)
       await add(member.manifest.name, resolve(workspace, member.path));

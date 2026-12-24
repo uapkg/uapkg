@@ -1,3 +1,4 @@
+import { dependencyRequirements, DependencySources } from '#package-manifest/resolver/DependencySources.ts';
 import { authorizePluginGraph } from '#package-manifest/resolver/ExperimentalDependencies.ts';
 import { DEFAULT_PACKAGE_MINIMUM_RELEASE_AGE, parseReleaseAgeMilliseconds } from '@uapkg/common';
 import { experimentClaims, DEFAULT_REGISTRY_ALIAS } from '@uapkg/common-schema';
@@ -13,7 +14,6 @@ import {
   ExperimentError,
   experimentWarnings,
   ignoredSettingsWarnings,
-  type Dependency,
   type Manifest,
 } from '@uapkg/package-manifest-schema';
 import { releaseAgeRemainingSeconds, SemverSelectionPolicy, type RegistryCore } from '@uapkg/registry-core';
@@ -29,7 +29,6 @@ import { localPlugins } from '#package-manifest/resolver/LocalPackage.ts';
 import { isWorkspace, prepareWorkspace } from '#package-manifest/workspaces/Workspace.ts';
 import { workspaceLock } from '#package-manifest/resolver/WorkspaceLock.ts';
 import { resolveShards, ShardKindMismatch } from '#package-manifest/resolver/ShardResolver.ts';
-import { DevDependencyPolicy } from '#package-manifest/core/DevDependencyPolicy.ts';
 import {
   ResolutionSearch,
   versionEntries,
@@ -39,8 +38,6 @@ import {
 } from '#package-manifest/resolver/ResolutionSearch.ts';
 
 export class Resolver {
-  private readonly devPolicy = new DevDependencyPolicy();
-
   constructor(private readonly registryCore: RegistryCore) {}
 
   async resolve(manifest: Manifest, supplied: ResolverOptions = {}): Promise<Result<ResolvedGraph>> {
@@ -57,7 +54,8 @@ export class Resolver {
         overrides: supplied.overrides ?? (manifest.kind === 'project' ? manifest.overrides : undefined),
       };
       const overrides = new OverrideSelection(options.overrides);
-      const graph = await this.resolvePlugins(manifest, options, overrides);
+      const sources = new DependencySources(this.registryCore, options);
+      const graph = await this.resolvePlugins(manifest, options, overrides, sources);
       const diagnostics = [...(supplied.workspaces ? [] : context.diagnostics), ...graph.diagnostics];
       if (!graph.ok) return fail(diagnostics);
       const pluginPaths = authorizePluginGraph(
@@ -66,7 +64,7 @@ export class Resolver {
         workspaces?.members.map((m) => m.manifest.name) ?? [],
       );
       const shardGraph = await resolveShards(
-        this.registryCore,
+        sources,
         manifest,
         graph.value,
         options,
@@ -91,8 +89,14 @@ export class Resolver {
     manifest: Manifest,
     options: ResolverOptions,
     overrides: OverrideSelection,
+    sources: DependencySources,
   ): Promise<Result<ResolvedGraph>> {
-    const locals = await localPlugins(options.workspace ?? process.cwd(), manifest, options.workspaces);
+    const locals = await localPlugins(
+      options.workspace ?? process.cwd(),
+      manifest,
+      options.workspaces,
+      sources.checkouts,
+    );
     for (const [name, local] of locals)
       if (overrides.select(name, local.manifest.version))
         throw new Error('Local plugin "' + name + '" cannot also have a project override.');
@@ -118,41 +122,36 @@ export class Resolver {
         createDiagnostic('PARSE_ERROR', 'error', reason, { reason }, 'Check the system date and time, then try again.'),
       ]);
     }
-    const rootDeps = new Map<string, Dependency[]>();
-    for (const bucket of this.devPolicy.pickBuckets(manifest, true)) {
-      for (const [name, dep] of Object.entries(bucket.map)) rootDeps.set(name, [...(rootDeps.get(name) ?? []), dep]);
-    }
     // Overrides only act on declared edges. A selector alone cannot introduce a
     // plugin root, since its name may refer to a transitive shard instead.
-    const roots: Requirement[] = [...rootDeps]
-      .sort(([left], [right]) => left.localeCompare(right, 'en'))
-      .flatMap(([name, dependencies]) =>
-        dependencies.map((dep) => {
-          const source = dep.git ? dep : undefined;
-          return {
-            name,
-            registry: dep.registry ?? (source ? options.gitDefaultRegistry : undefined) ?? DEFAULT_REGISTRY_ALIAS,
-            range: dep.version,
-            catalog: dep.catalog,
-            ...(dep.local ? { semver: false, local: true } : {}),
-            ...(source?.git
-              ? {
-                  source: {
-                    url: source.git,
-                    branch: source.branch,
-                    commit: source.commit,
-                    subdirectory: source.subdirectory,
-                    path: manifest.kind === 'project' ? source.path : undefined,
-                  },
-                  semver: false,
-                }
-              : {}),
-            root: name,
-            newTree: options.newRoots?.includes(name) ?? false,
-            direct: true,
-          };
-        }),
-      );
+    const roots: Requirement[] = dependencyRequirements(manifest).map(({ name, dep, peer }) => {
+      const source = dep.git ? dep : undefined;
+      return {
+        name,
+        declaration: dep,
+        shardOnly: manifest.kind === 'shard',
+        peer,
+        registry: dep.registry ?? (source ? options.gitDefaultRegistry : undefined) ?? DEFAULT_REGISTRY_ALIAS,
+        range: dep.version,
+        catalog: dep.catalog,
+        ...(dep.local ? { semver: false, local: true } : {}),
+        ...(source?.git
+          ? {
+              source: {
+                url: source.git,
+                branch: source.branch,
+                commit: source.commit,
+                subdirectory: source.subdirectory,
+                path: manifest.kind === 'project' ? source.path : undefined,
+              },
+              semver: false,
+            }
+          : {}),
+        root: name,
+        newTree: options.newRoots?.includes(name) ?? false,
+        direct: true,
+      };
+    });
     // Resolve dormant plugin members too. These synthetic anchors must never be
     // treated as direct project declarations by lifecycle or reporting code.
     for (const [name, local] of locals) {
@@ -168,7 +167,16 @@ export class Resolver {
         semver: false,
       });
     }
-    const search = new ResolutionSearch(this.registryCore, roots, options, minimumAgeMs, nowMs, locals, overrides);
+    const search = new ResolutionSearch(
+      this.registryCore,
+      roots,
+      options,
+      minimumAgeMs,
+      nowMs,
+      locals,
+      overrides,
+      sources,
+    );
     if (
       options.previousLockfile &&
       options.updateTargets === undefined &&
@@ -391,7 +399,7 @@ export class Resolver {
         integrity: entry.releaseFiles.package.integrity.hash,
         ...(search.locals.has(demand.name) ? { local: search.locals.get(demand.name)!.local } : {}),
         ...experimentClaims(entry),
-        ...(entry.shards ? { shards: entry.shards } : {}),
+        ...(solution.shardEdges.has(demand.key) ? { shards: solution.shardEdges.get(demand.key) } : {}),
         ...(entry.gitTree === undefined ? {} : { gitTree: entry.gitTree }),
         ...(demand.source && snapshot
           ? {
@@ -420,6 +428,6 @@ export class Resolver {
     const roots = [...solution.demands.values()]
       .filter((demand) => demand.requirements.some((item) => item.direct && !item.parent))
       .map((demand) => identities.get(demand.key)!);
-    return ok({ nodes, roots, heldBack }, diagnostics);
+    return ok({ nodes, roots, heldBack, rootShardDependencies: solution.shardEdges.get('') }, diagnostics);
   }
 }

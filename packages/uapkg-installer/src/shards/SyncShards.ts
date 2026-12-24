@@ -41,14 +41,15 @@ export async function syncShards(
     const state = await projectStateDirectory(root, 'read');
     const directory = join(state, 'shards');
     const hasBindings = await stateDirectoryExists(directory, false);
-    if (
-      !hasBindings &&
-      !lock.rootShards &&
-      !Object.values(lock.packages).some((p) => p.shards) &&
-      !manifest.shards &&
-      !workspaces.members.some((member) => member.manifest.shards)
-    )
-      return;
+    if (!hasBindings && !lock.rootShards && !Object.values(lock.packages).some((p) => p.shards) && !lock.shards) {
+      // With no shard graph, a new declaration could be the first shard.
+      // Sync is offline and cannot classify an unknown package.
+      const owners = [manifest, ...workspaces.members.map((member) => member.manifest)];
+      const unresolved = owners.some((owner) =>
+        Object.keys(owner.dependencies ?? {}).some((name) => !Object.hasOwn(lock.packages, name)),
+      );
+      if (!unresolved) return;
+    }
     if (!hasBindings || (await regular(join(directory, 'inputs.sha256'))).trim() !== inputs)
       throw new Error('Shard bindings are missing or your dependency declarations or lockfile have changed.');
 

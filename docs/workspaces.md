@@ -25,8 +25,7 @@ Put this manifest next to the game's `.uproject` file.
   "catalogs": {
     "legacy": { "counter": "^1.0.0" }
   },
-  "dependencies": { "inventory": "workspace:*" },
-  "shards": { "counter": "catalog:legacy" }
+  "dependencies": { "inventory": "workspace:*", "counter": "catalog:legacy" }
 }
 ```
 
@@ -38,8 +37,7 @@ Create a plugin manifest at `Plugins/Game/Inventory/uapkg.json`, next to
   "kind": "plugin",
   "name": "inventory",
   "version": "1.4.0",
-  "dependencies": { "serialization": "catalog:" },
-  "shards": { "counter": "catalog:", "pricing": "catalog:" },
+  "dependencies": { "serialization": "catalog:", "counter": "catalog:", "pricing": "catalog:" },
   "scripts": { "test": "node scripts/test.js" }
 }
 ```
@@ -52,7 +50,8 @@ The shard at `Shards/Pricing/uapkg.json` can opt into the same version of Counte
   "shardType": "embedded",
   "name": "pricing",
   "version": "1.2.3",
-  "shards": { "counter": "catalog:" }
+  "dependencies": { "counter": "catalog:" },
+  "build": { "privateShards": ["counter"] }
 }
 ```
 
@@ -74,8 +73,7 @@ and module build rules.
   manifests and duplicate names are errors.
 - Membership stays inside the project. Discovery skips directory links and
   junctions. Declare an external checkout with `local:../Shared/Inventory`.
-  A local plugin contributes its normal dependencies and shards. Only workspace
-  plugins and the project contribute their development dependencies.
+  uapkg resolves the dependencies of both local packages and workspace members.
 - The root manifest owns all modules in the project's `Source/` directory.
   Game, Editor, Server and Client modules need no additional manifests.
 - Discovery skips `Plugins/uapkg/`, the shard cache, managed custom destinations,
@@ -100,8 +98,8 @@ overrides. Catalogs reject local files, links, install paths and references to
 other catalogs. Only referenced entries are resolved.
 
 Both protocols work in the dependency maps allowed by the package kind.
-Plugins can declare `dependencies`, `devDependencies`, `peerDependencies` and
-`shards`. Shards can depend only on shards. There is no implicit inheritance
+Projects and plugins can mix plugins and shards in `dependencies`.
+Shards can depend only on shards. Peer dependencies must be plugins. There is no implicit inheritance
 of dependencies from the project.
 
 ## Install and enable plugins
@@ -117,8 +115,12 @@ workspace plugin a direct project dependency, add it to the project's
 `dependencies`. Unreal module dependencies and plugin descriptor requirements
 still apply. A package used only by members can run a permission-approved
 postinstall hook. Its project integration stays inactive unless the package
-also belongs to the host dependency graph. Keep ordinary and development
-dependencies separate when an integration should stay local to a member.
+also belongs to the host dependency graph.
+
+A plugin peer constrains the single version available to the workspace. For example,
+if one member needs `"peerDependencies": { "tools": "^1" }` and the host needs
+`"tools": "^4"`, resolving the workspace fails even if the member is disabled.
+Use compatible ranges or keep incompatible tools in separate projects.
 
 Commit the root and member manifests and root lockfile. Workspaces and catalogs
 use lockfile format 5. It records portable member paths, versions, metadata
@@ -139,7 +141,7 @@ Run these examples from the project directory.
 uapkg add inventory
 uapkg add pricing@workspace:^ --workspace inventory
 uapkg add counter@catalog:legacy --workspace inventory
-uapkg remove counter --shard --workspace inventory
+uapkg remove counter --workspace inventory
 uapkg list --workspaces --json
 uapkg why counter --workspace inventory
 uapkg outdated --workspaces

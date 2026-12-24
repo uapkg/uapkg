@@ -95,7 +95,7 @@ describe('Git source snapshots', () => {
           kind: 'shard',
           shardType: name === 'runtime' || name === 'incomplete' ? 'runtime' : 'embedded',
           version: '2.0.0',
-          shards: { common },
+          dependencies: { common },
           build: {
             privateShards: ['common'],
             ...((name === 'runtime' || name === 'incomplete') && { publicDependencyModuleNames: ['Json'] }),
@@ -170,7 +170,11 @@ describe('Git source snapshots', () => {
   it('verifies pinned Git shards separately from plugin snapshots and refuses remote local sources', async () => {
     const source = { url, commit, subdirectory: 'shards/counter' };
     const shard = await acquireGitSource(source, { cacheRoot, kind: 'shard' });
-    expect(shard.manifest).toMatchObject({ name: 'counter', kind: 'shard', shards: { common: { version: '^1' } } });
+    expect(shard.manifest).toMatchObject({
+      name: 'counter',
+      kind: 'shard',
+      dependencies: { common: { version: '^1' } },
+    });
     expect(await acquireGitSource(source, { cacheRoot, kind: 'shard', expectedIntegrity: shard.integrity })).toEqual(
       shard,
     );
@@ -189,7 +193,7 @@ describe('Git source snapshots', () => {
     expect(snapshot.manifest).toMatchObject({
       name: 'runtime',
       build: { publicDependencyModuleNames: ['Json'] },
-      shards: { common: { version: '^1' } },
+      dependencies: { common: { version: '^1' } },
     });
     expect(await inspectShardSource(snapshot.snapshotDir, snapshot.manifest)).toEqual(['src/State.cpp']);
     expect(await acquireGitSource(source, { cacheRoot, kind: 'shard', expectedIntegrity: snapshot.integrity })).toEqual(

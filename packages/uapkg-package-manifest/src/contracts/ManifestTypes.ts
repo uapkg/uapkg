@@ -38,7 +38,6 @@ export interface ResolverOptions {
   readonly member?: string;
   readonly allMembers?: boolean;
   readonly workspace?: string;
-  readonly shardTargets?: readonly string[];
   /** Verified registry record already read to determine the dependency kind for an add. */
   readonly prefetchedPackage?: {
     readonly registry: string;
@@ -107,6 +106,7 @@ export interface ManifestInstallOptions extends ResolverOptions {
 
 /** The result of dependency resolution. */
 export interface ResolvedGraph {
+  readonly rootShardDependencies?: Record<string, Dependency>;
   readonly experimental?: Manifest['experimental'];
   /** Project-owned member roots and catalog pins, distinct from enabling a plugin. */
   readonly workspaces?: Lockfile['workspaces'];

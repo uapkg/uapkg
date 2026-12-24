@@ -20,15 +20,13 @@ import {
   explicitMinimumVersion,
   releaseAgeEligible,
   SemverSelectionPolicy,
-  type RegistryCore,
   type RegistryVersion,
 } from '@uapkg/registry-core';
 import type { ResolvedGraph, ResolverOptions } from '#package-manifest/contracts/ManifestTypes.ts';
 import { checkShardNamespaces, shardAliases } from '#package-manifest/core/ShardNamespaces.ts';
-import { acquireGitSource, type GitShardSnapshot } from '#package-manifest/git/GitSource.ts';
-import { readLocalPackage, type LocalPackage } from '#package-manifest/resolver/LocalPackage.ts';
+import { readLocalPackage } from '#package-manifest/resolver/LocalPackage.ts';
 import { type OverrideSelection, overrideWarning } from '#package-manifest/resolver/OverrideSelection.ts';
-import { readRegistryPackage } from '#package-manifest/resolver/RegistryPackage.ts';
+import type { DependencySources } from '#package-manifest/resolver/DependencySources.ts';
 import { catalogInputKey } from '#package-manifest/resolver/WorkspaceLock.ts';
 
 interface Source {
@@ -46,7 +44,7 @@ export class ShardKindMismatch extends Error {
 
 /** Resolve each edge independently. The locked identity includes provenance, not the path through the graph. */
 export async function resolveShards(
-  core: RegistryCore,
+  sources: DependencySources,
   manifest: Manifest,
   graph: ResolvedGraph,
   options: ResolverOptions,
@@ -62,14 +60,13 @@ export async function resolveShards(
   const policy = new SemverSelectionPolicy();
   const minimumAge = parseReleaseAgeMilliseconds(options.minimumReleaseAge ?? DEFAULT_PACKAGE_MINIMUM_RELEASE_AGE)!;
   const now = options.nowMs ?? Date.now();
-  const refreshAll = options.updateTargets?.length === 0 || options.shardTargets?.length === 0;
-  const targets = options.shardTargets;
+  const refreshAll = options.updateTargets?.length === 0;
+  const targets = options.updateTargets;
   const active = new Set<string>();
   const members = options.workspaces?.members ?? [];
   const memberByPath = new Map(members.map((member) => [member.path, member.manifest.name]));
   // Validate a shared checkout once per solve, even when many members use it.
-  const checkouts = new Map<string, LocalPackage>();
-  const gitSnapshots = new Map<string, GitShardSnapshot>();
+  const checkouts = sources.checkouts;
   const gitSelectors = new Map<string, Set<string>>();
   const selectedOwner = (owner: string) => (options.allMembers ? owner !== '' : owner === (options.member ?? ''));
   const catalogSources = new Map<string, Source>();
@@ -78,7 +75,7 @@ export async function resolveShards(
   // scope before traversing, so the first consumer cannot dictate the result.
   for (const owner of [manifest, ...members.map((member) => member.manifest)]) {
     if (!selectedOwner(owner === manifest ? '' : owner.name)) continue;
-    for (const [name, dep] of Object.entries(owner.shards ?? {}))
+    for (const [name, dep] of Object.entries(owner.dependencies ?? {}))
       if (dep.catalog !== undefined && (refreshAll || targets?.includes(name)))
         catalogRefresh.add(catalogInputKey(dep.catalog, name));
   }
@@ -101,8 +98,8 @@ export async function resolveShards(
       if (!local) {
         local = await readLocalPackage(workspace, path, name, 'shard', options.workspaces);
         checkouts.set(key, local);
-        diagnostics.push(...ignoredSettingsWarnings(local.manifest));
       }
+      diagnostics.push(...ignoredSettingsWarnings(local.manifest));
       return {
         entry: LockShardSchema.parse({
           name,
@@ -112,7 +109,7 @@ export async function resolveShards(
           local: local.local,
           integrity: local.integrity,
         }),
-        children: local.manifest.shards,
+        children: local.manifest.dependencies,
       };
     }
     if (dep.git) {
@@ -138,13 +135,10 @@ export async function resolveShards(
         subdirectory: dep.subdirectory,
       };
       const expectedIntegrity = pin ? prior?.integrity : undefined;
-      const key = JSON.stringify([request, expectedIntegrity]);
-      let snapshot = gitSnapshots.get(key);
-      if (!snapshot) {
-        snapshot = await acquireGitSource(request, { kind: 'shard', expectedIntegrity });
-        gitSnapshots.set(key, snapshot);
-        diagnostics.push(...ignoredSettingsWarnings(snapshot.manifest));
-      }
+      const snapshot = await sources.git(request, expectedIntegrity);
+      if ('descriptorName' in snapshot)
+        throw new ShardKindMismatch(createPackageKindMismatchDiagnostic(name, 'plugin', pathNames(chain)));
+      diagnostics.push(...ignoredSettingsWarnings(snapshot.manifest));
       if (snapshot.manifest.name !== name)
         throw new Error('Git package declares ' + snapshot.manifest.name + ' instead of ' + name + '.');
       return {
@@ -161,13 +155,13 @@ export async function resolveShards(
             ...(dep.subdirectory ? { subdirectory: dep.subdirectory } : {}),
           },
         }),
-        children: snapshot.manifest.shards,
+        children: snapshot.manifest.dependencies,
       };
     }
     const key = JSON.stringify([registry, name]);
     let releases = versions.get(key);
     if (!releases) {
-      const record = await readRegistryPackage(core, registry, name, options.prefetchedPackage);
+      const record = await sources.registry(registry, name);
       if (!record.ok) throw new Error(record.diagnostics.map((d) => d.message).join('\n'));
       if (record.value.kind !== 'shard')
         throw new ShardKindMismatch(createPackageKindMismatchDiagnostic(name, 'plugin', pathNames(chain)));
@@ -209,7 +203,7 @@ export async function resolveShards(
         ...experimentClaims(release),
         ...(release.gitTree ? { gitTree: release.gitTree } : {}),
       }),
-      children: release.shards,
+      children: release.dependencies,
     };
   }
 
@@ -412,7 +406,7 @@ export async function resolveShards(
   }
   for (const plugin of plugins) if (updatePlugin(plugin.name)) await visitPlugin(plugin);
   const rootShards = await visit(
-    manifest.shards,
+    graph.rootShardDependencies,
     workspace,
     DEFAULT_REGISTRY_ALIAS,
     previous?.rootShards,

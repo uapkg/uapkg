@@ -134,6 +134,5 @@ describe('readPackageClaimsFromArchive', () => {
     if (!result.ok) return;
     expect(result.value.private).toBe(true);
     expect(result.value.dependencies.foo).toEqual({ version: '^1.0.0' });
-    expect(result.value.devDependencies).toEqual({});
   });
 });

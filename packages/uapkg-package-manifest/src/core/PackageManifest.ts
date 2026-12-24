@@ -396,7 +396,7 @@ export class PackageManifest {
       const owner = selectedMember?.original ?? manifest;
       const declarations: Record<string, Dependency> | undefined = owner[bucket];
       const shardEdges = selectedMember ? lockfile.workspaces?.members[owner.name]?.shards : lockfile.rootShards;
-      const entry = bucket === 'shards' ? lockfile.shards?.[shardEdges?.[name] ?? ''] : lockfile.packages[name];
+      const entry = shardEdges?.[name] ? lockfile.shards?.[shardEdges[name]] : lockfile.packages[name];
       // Save the original request. Saving a replacement here could select a different override on the next install.
       const selectedVersion =
         entry?.overrideInputs?.[

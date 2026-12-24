@@ -1053,13 +1053,13 @@ it('validates linked shard requirements against the pinned consumer edge, includ
     shards: { [id]: { ...entry, name: 'common' }, [other]: { ...entry, name: 'common', version: '2.0.0' } },
   });
   const check = async (shards: Record<string, unknown>) => {
-    await writeFile(join(checkout, 'uapkg.json'), JSON.stringify({ ...plugin, shards }));
+    await writeFile(join(checkout, 'uapkg.json'), JSON.stringify({ ...plugin, dependencies: shards }));
     return links.inspect({ ...target(), lockfile: graph }, checkout);
   };
   expect(await check({ common: '^1' })).toMatchObject({ descriptor: 'Mesh' });
+  await expect(check({ missing: '*' })).rejects.toThrow(/missing from uapkg.lock.*\n.*local:/);
   for (const value of [
     { common: '^2' },
-    { missing: '*' },
     { common: { version: '^1', registry: 'private' } },
     { common: { git: 'https://example.com/shard.git' } },
     { common: 'local:../common' },
@@ -1088,7 +1088,7 @@ it('accepts a branch that resolved to the same locked shard commit as another co
   const check = async (branch: string) => {
     await writeFile(
       join(checkout, 'uapkg.json'),
-      JSON.stringify({ ...plugin, shards: { common: { git: url, branch } } }),
+      JSON.stringify({ ...plugin, dependencies: { common: { git: url, branch } } }),
     );
     return links.inspect({ ...target(), lockfile: graph }, checkout);
   };

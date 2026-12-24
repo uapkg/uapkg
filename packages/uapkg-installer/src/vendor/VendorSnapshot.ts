@@ -141,7 +141,7 @@ export async function vendorSnapshot(root: string, options: VendorOptions) {
       'Project manifests or uapkg.lock differ from .uapkg/vendor.json. Run uapkg install to refresh the snapshot.',
     );
   if (lock.rootShards)
-    consumers.push({ directory: root, shards: lock.rootShards, cppAliases: shardAliases(manifest.shards) });
+    consumers.push({ directory: root, shards: lock.rootShards, cppAliases: shardAliases(manifest.dependencies) });
   async function patch(entry: LockDependency) {
     if (!entry.patch) return;
     const { path, digest } = entry.patch;

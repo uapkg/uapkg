@@ -51,7 +51,7 @@ function source() {
   put('Shards/Price/uapkg.json', { kind: 'shard', shardType: 'embedded', name: 'price', version: '1.0.0' });
   put('Shards/Price/include/shard.h', '#pragma once\nnamespace UAPKG_EMBEDDED {}\n');
   put('Shards/Price/src/Price.cpp', '#include "../include/shard.h"\n');
-  put('uapkg.json', { ...manifest, shards: { price: 'local:Shards/Price' } });
+  put('uapkg.json', { ...manifest, dependencies: { price: 'local:Shards/Price' } });
 }
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'uapkg-vendor-cli-'));
@@ -95,7 +95,7 @@ it('updates, removes and switches the snapshot without claiming unexpected files
   put('uapkg.json', manifest);
   await run(['add', './Shards/Price']);
   await run(['vendor', 'verify']);
-  await run(['update', '--shard', 'price']);
+  await run(['update', 'price']);
   await run(['vendor', 'verify']);
   const enabled = JSON.parse(read('uapkg.json'));
   put('uapkg.json', { ...enabled, vendor: false });
@@ -105,7 +105,7 @@ it('updates, removes and switches the snapshot without claiming unexpected files
   expect(existsSync(join(game, '.uapkg/state/shards/bindings.json'))).toBe(true);
   put('uapkg.json', enabled);
   await run(['install']);
-  await run(['remove', '--shard', 'price']);
+  await run(['remove', 'price']);
   expect((await run(['vendor', 'verify'])).data.shards).toBe(0);
   expect(existsSync(join(game, native))).toBe(false);
   put(inventory, '{"mine":true}');
@@ -118,7 +118,7 @@ it('relocates workspace runtimes selected through a catalog, then regenerates on
   put('uapkg.json', {
     ...manifest,
     workspaces: ['Shards/*'],
-    shards: { price: 'workspace:*' },
+    dependencies: { price: 'workspace:*' },
     catalogs: { current: { counter: 'workspace:^1' } },
   });
   put('Shards/Price/uapkg.json', {
@@ -126,7 +126,7 @@ it('relocates workspace runtimes selected through a catalog, then regenerates on
     shardType: 'runtime',
     name: 'price',
     version: '1.0.0',
-    shards: { counter: 'catalog:current' },
+    dependencies: { counter: 'catalog:current' },
     build: { privateShards: ['counter'], dynamicallyLoadedModuleNames: ['ImageWrapper'] },
   });
   put('Shards/Counter/uapkg.json', {
@@ -243,7 +243,7 @@ it('keeps runtime navigation on authored sources while switching native binding 
     for (const unit of units) expect(read(runtime + '/' + unit)).toContain(location);
     expect(existsSync(join(game, runtime, '.uapkg-generated'))).toBe(true);
   }
-  await run(['remove', '--shard', 'price']);
+  await run(['remove', 'price']);
   await run(['vendor', 'verify']);
   expect(existsSync(join(game, runtime))).toBe(false);
   expect(read('Shards/Price/src/State.cpp')).toBe('// implementation');
@@ -301,7 +301,7 @@ it('reports Git exclusions and byte conversions and leaves project Git files int
     ]),
   );
   const old = read(inventory);
-  put('uapkg.json', { ...manifest, shards: { price: 'local:Shards/Price' }, dependencies: { missing: '^1' } });
+  put('uapkg.json', { ...manifest, dependencies: { price: 'local:Shards/Price', missing: '^1' } });
   await run(['vendor', 'verify'], 1);
   expect(read(inventory)).toBe(old);
 });

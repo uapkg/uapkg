@@ -4,6 +4,7 @@ import {
   normalizeDependencyDeclaration,
   PublishedDependencyDeclarationSchema,
   PublishedShardDependencySchema,
+  PublishedPackageDependencySchema,
 } from '#package-manifest-schema/manifest/DependencySchema.ts';
 import { PluginManifestSchema } from '#package-manifest-schema/manifest/PluginManifestSchema.ts';
 import { ProjectManifestSchema } from '#package-manifest-schema/manifest/ProjectManifestSchema.ts';
@@ -18,15 +19,13 @@ export const ManifestSchema = z.discriminatedUnion('kind', [
 export type Manifest = z.infer<typeof ManifestSchema>;
 
 const publishedSource = PublishedDependencyDeclarationSchema.transform(normalizeDependencyDeclaration);
-const publishedDependencies = z.record(PackageNameSchema, publishedSource).optional();
+const publishedDependencies = z.record(PackageNameSchema, PublishedPackageDependencySchema).optional();
 const publishedShards = z.record(PackageNameSchema, PublishedShardDependencySchema).optional();
 
 /** A remote plugin cannot enlist a checkout on the consumer's machine. */
 export const PublishedPluginManifestSchema = PluginManifestSchema.extend({
   dependencies: publishedDependencies,
-  devDependencies: publishedDependencies,
-  peerDependencies: publishedDependencies,
-  shards: publishedShards,
+  peerDependencies: z.record(PackageNameSchema, publishedSource).optional(),
 });
 export const PublishedShardManifestSchema = shardManifestWith(publishedShards);
 

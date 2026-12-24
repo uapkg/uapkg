@@ -35,7 +35,7 @@ function portableMemberManifest(
   // Discovery already validated these exact bytes. Change the archive's parsed copy only.
   const output = parsed as PackManifest;
   let changed = false;
-  for (const bucket of ['dependencies', 'devDependencies', 'peerDependencies', 'shards'] as const) {
+  for (const bucket of ['dependencies', 'peerDependencies'] as const) {
     for (const [name, source] of Object.entries(member.original[bucket] ?? {})) {
       if (source.workspace === undefined && source.catalog === undefined) continue;
       output[bucket]![name] = toDependencyDeclaration(expanded[bucket]![name]!);
@@ -71,8 +71,9 @@ export class PackManifestReader {
         return fail([createManifestInvalidDiagnostic(manifestPath, issues)]);
       }
 
-      const { name, shards } = validated.data;
-      if (shards) checkShardNamespaces(name, Object.keys(shards), shardAliases(shards));
+      const { name, dependencies } = validated.data;
+      const declared = dependencies ?? {};
+      checkShardNamespaces(name, Object.keys(declared), shardAliases(declared));
       return ok({ manifest: validated.data, workspace, contents: Buffer.from(source) }, workspace?.diagnostics);
     } catch (error) {
       return fail([

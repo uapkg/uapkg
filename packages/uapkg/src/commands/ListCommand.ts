@@ -120,7 +120,7 @@ export class ListCommand implements Command {
 
   private async view(lock: Lockfile, manifest: Manifest, member?: WorkspaceMember) {
     const owner = member?.original ?? manifest;
-    const declared = Object.keys({ ...owner.dependencies, ...owner.devDependencies, ...owner.peerDependencies });
+    const declared = Object.keys({ ...owner.dependencies, ...owner.peerDependencies });
     const lockfile = member ? memberGraph(lock, member, declared) : lock;
     const packages: Record<string, LockDependency> = lockfile.packages;
 
@@ -169,6 +169,7 @@ export class ListCommand implements Command {
 
     process.stdout.write(member ? `${member.original.name} (${member.path})\n` : `${this.root.cwd}\n`);
     for (const name of declared) {
+      if (Object.hasOwn(lockfile.rootShards ?? {}, name)) continue;
       const locked = Object.hasOwn(packages, name) ? packages[name] : undefined;
       if (!locked) {
         process.stdout.write(`  ${name} (not in lockfile)\n`);

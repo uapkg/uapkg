@@ -168,8 +168,9 @@ function buildRegistryCore(
                   },
                 },
               },
-              ...(fixture.recordDependencies ? { dependencies: fixture.recordDependencies } : {}),
-              ...(fixture.recordShards ? { shards: fixture.recordShards } : {}),
+              ...(fixture.recordDependencies || fixture.recordShards
+                ? { dependencies: { ...fixture.recordDependencies, ...fixture.recordShards } }
+                : {}),
             };
           }
           if (Object.keys(versions).length === 0) {
@@ -287,7 +288,7 @@ it(
         kind: 'plugin',
         name: 'mesh',
         version,
-        shards: { pricing: version },
+        dependencies: { pricing: version },
       },
       { 'Mesh.uplugin': '{}' },
     );
@@ -324,8 +325,8 @@ it(
       dependencies: {
         mesh: { version, path: 'Plugins/CustomMesh' },
         mechanics: { git: mechanics.git.url, commit: mechanics.git.commit },
+        counter: { git: counter.git.url, commit: counter.git.commit },
       },
-      shards: { counter: { git: counter.git.url, commit: counter.git.commit } },
       overrides: { pricing: { version, path: 'Vendor/Pricing' } },
       patchedDependencies: { 'pricing@1.0.0': 'pricing.patch' },
     };
@@ -1247,20 +1248,25 @@ describe('verification-gated partial installation', () => {
     expect((await last).done).toBe(true);
   });
 
-  it('installs and removes a scoped dev dependency without touching a flat project plugin', async () => {
+  it('installs and removes a scoped dependency without touching a flat project plugin', async () => {
     const name = '@studio/mesh';
     const version = '1.0.0';
-    const artifact = await makeArtifact(name, version, { name, version, kind: 'plugin' });
+    const artifact = await makeArtifact(
+      name,
+      version,
+      { name, version, kind: 'plugin' },
+      { 'StudioMesh.uplugin': '{}' },
+    );
     const installer = new Installer({
       registryCore: buildRegistryCore(new Map([[fixtureKey(name, version), { artifact }]]), 'testshortid'),
       config: buildConfig(),
     });
-    const manifestRoot = await makeTempDir('uapkg-scoped-dev-');
+    const manifestRoot = await makeTempDir('uapkg-scoped-');
     const manifest = ProjectManifestSchema.parse({
       name: 'game',
       kind: 'project',
       version,
-      devDependencies: { [name]: '*' },
+      dependencies: { [name]: '*' },
     });
     const lockfile = buildLockfile({ [name]: { version, sha256: artifact.sha256 } });
     const options = { manifestRoot, manifest, rootDependencies: [name] };

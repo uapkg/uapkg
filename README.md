@@ -176,8 +176,7 @@ preserve generated files and stop if they would overwrite a local edit.
 
 Declare a source checkout with `local:`. The path is relative to the manifest that declares it.
 Each plugin has its own `uapkg.json` and one root `.uplugin` file. Only explicitly declared
-packages participate. Install includes development dependencies from the project and its
-workspace plugins. Development dependencies of other local or downloaded packages are skipped.
+packages participate. Install follows their declared dependencies, including plugin peers.
 
 ```json
 {
@@ -186,9 +185,9 @@ workspace plugins. Development dependencies of other local or downloaded package
   "version": "1.0.0",
   "dependencies": {
     "inventory": "local:./Plugins/Inventory",
-    "crafting": { "local": "../Shared/Crafting", "path": "Plugins/Team/Crafting" }
-  },
-  "shards": { "common": "local:../Shared/Common" }
+    "crafting": { "local": "../Shared/Crafting", "path": "Plugins/Team/Crafting" },
+    "common": "local:../Shared/Common"
+  }
 }
 ```
 
@@ -220,9 +219,14 @@ Before [unloading a consumer plugin](docs/shards.md#unloading-a-consumer-plugin)
 stop its workers, unregister its callbacks and release its resources.
 
 Run `uapkg add common` for a published shard or `uapkg add ../Shared/Common`
-for a local one. For registry packages,
-`add` reads the package's `kind` and writes shards to `shards`. An omitted `kind` means
-`plugin`. Pass `--shard` to require a shard or to add one from a Git URL.
+for a local one. Declare plugins and shards together in `dependencies`. The CLI reads
+the package kind from the registry or checkout. Registry entries without a `kind`
+describe plugins.
+
+To [ship tests with a package](docs/shards.md#shipping-tests-and-optional-code), use
+ordinary Unreal source files and target conditions. All declared packages participate
+in version resolution, even when a target excludes their code.
+
 Use `uapkg list --shards` to see the resolved versions and `uapkg why common --runtime`
 to see which packages share each runtime. Both reports work offline after installation.
 Shards can use existing Unreal types. Declaring reflected types in a runtime shard
@@ -262,7 +266,7 @@ its own manifest. Project modules under `Source/` use the root manifest.
 }
 ```
 
-Use `"shards": { "counter": "catalog:" }` in any member that wants this range.
+Use `"dependencies": { "counter": "catalog:" }` in any member that wants this range.
 Membership leaves the project's plugin enablement settings alone. One install
 resolves all members and writes one project lockfile.
 
@@ -274,7 +278,7 @@ uapkg pack --workspace inventory
 ```
 
 See [Workspaces and catalogs](docs/workspaces.md) for named catalogs, member
-selection, development dependencies and the declarations that ship in an archive.
+selection and the declarations that ship in an archive.
 
 ### Override a plugin or shard
 

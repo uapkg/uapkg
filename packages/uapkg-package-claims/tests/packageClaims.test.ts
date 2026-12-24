@@ -10,7 +10,6 @@ describe('package claims schemas', () => {
       version: '1.2.3',
       private: false,
       dependencies: { engine: { version: '^5.4.0' } },
-      devDependencies: {},
       peerDependencies: {},
     });
     expect(parsed.success).toBe(true);
@@ -24,7 +23,6 @@ describe('package claims schemas', () => {
         version: '1.2.3',
         private: false,
         dependencies: {},
-        devDependencies: {},
         peerDependencies: {},
       }).success,
     ).toBe(false);
@@ -38,7 +36,6 @@ describe('package claims schemas', () => {
         version: '1.2.3',
         private: false,
         dependencies: {},
-        devDependencies: {},
         peerDependencies: {},
         futureClaim: true,
       }).success,
@@ -62,7 +59,7 @@ describe('package claims schemas', () => {
 
 describe('normalizePackageClaims', () => {
   it('rejects workspace-only protocols in every published dependency field', () => {
-    for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'shards']) {
+    for (const field of ['dependencies', 'peerDependencies']) {
       for (const source of ['workspace:*', 'catalog:', 'catalog:legacy']) {
         const result = normalizePackageClaims({ name: 'gameplay', version: '1.0.0', [field]: { mesh: source } });
         expect(result).toMatchObject({ ok: false, diagnostics: [{ code: 'CLAIMS_MANIFEST_INVALID' }] });
@@ -79,7 +76,6 @@ describe('normalizePackageClaims', () => {
       version: '1.2.3',
       private: false,
       dependencies: {},
-      devDependencies: {},
       peerDependencies: {},
     });
   });

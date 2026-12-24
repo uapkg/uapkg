@@ -15,7 +15,7 @@ const plugin = {
   kind: 'plugin',
   name: 'optional',
   version: '1.0.0',
-  devDependencies: { editor: 'local:../../../Editor' },
+  dependencies: { editor: 'local:../../../Editor' },
 };
 function put(path: string, value: unknown) {
   mkdirSync(dirname(path), { recursive: true });
@@ -72,27 +72,27 @@ it('mounts a workspace plugin outside Unreal search paths only on explicit consu
   await install();
   expect(readFileSync(descriptor)).toEqual(before);
   expect(existsSync(target)).toBe(false);
-  expect(lock().workspaces.members.optional.devDependencies).toEqual({ editor: '1.0.0' });
+  expect(lock().workspaces.members.optional.dependencies).toEqual({ editor: '1.0.0' });
   expect(realpathSync(join(game, 'Plugins', 'uapkg', 'editor'))).toBe(join(root, 'Editor'));
   await fixtureCli(game, ['add', 'optional', '--json']);
   expect(realpathSync(target)).toBe(member);
   await install(['--frozen']);
   await fixtureCli(game, ['remove', 'optional', '--json']);
   expect(existsSync(target)).toBe(false);
-  expect(lock().workspaces.members.optional.devDependencies).toEqual({ editor: '1.0.0' });
+  expect(lock().workspaces.members.optional.dependencies).toEqual({ editor: '1.0.0' });
   put(join(game, 'uapkg.json'), { ...manifest, workspaces: [] });
   await install(['--force']);
   expect(existsSync(join(game, 'Plugins', 'uapkg', 'editor'))).toBe(false);
   expect(JSON.parse(readFileSync(join(member, 'uapkg.json'), 'utf8'))).toEqual(plugin);
   expect(existsSync(join(root, 'Editor', 'Editor.uplugin'))).toBe(true);
 });
-it('accepts source edits but rejects changed workspace dev requirements on frozen installs', async () => {
+it('accepts source edits but rejects changed workspace requirements on frozen installs', async () => {
   await install();
   const original = lock();
   put(join(member, 'uapkg.json'), { ...plugin, scripts: { test: 'exit 0' } });
   put(join(member, 'Source', 'Edited.cpp'), 'local source');
   await install(['--frozen']);
-  put(join(member, 'uapkg.json'), { ...plugin, devDependencies: {} });
+  put(join(member, 'uapkg.json'), { ...plugin, dependencies: {} });
   expect(await install(['--frozen'], 1)).toMatch(/frozen|lockfile/i);
   expect(lock()).toEqual(original);
   await install();

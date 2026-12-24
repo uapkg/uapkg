@@ -26,14 +26,12 @@ export const PackageRegistryManifestSchema = z
   .superRefine((manifest, context) => {
     if (manifest.kind !== 'shard') return;
     for (const [version, entry] of Object.entries(manifest.versions)) {
-      for (const bucket of ['dependencies', 'devDependencies', 'peerDependencies'] as const) {
-        if (Object.keys(entry[bucket] ?? {}).length) {
-          context.addIssue({
-            code: 'custom',
-            path: ['versions', version, bucket],
-            message: 'A shard can depend only on other shards.',
-          });
-        }
+      if (Object.keys(entry.peerDependencies ?? {}).length) {
+        context.addIssue({
+          code: 'custom',
+          path: ['versions', version, 'peerDependencies'],
+          message: 'A shard can depend only on other shards.',
+        });
       }
     }
   });

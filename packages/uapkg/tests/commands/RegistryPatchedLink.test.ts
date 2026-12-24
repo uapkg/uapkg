@@ -121,7 +121,13 @@ async function withRegistryProject(
       });
       await json(join(game, 'uapkg.json'), { ...optIn, name: 'game', kind: 'project', version: '1.0.0' });
       const shards = { common: '^1' };
-      await json(join(checkout, 'uapkg.json'), { ...optIn, kind: 'plugin', name: 'mesh', version: '1.0.0', shards });
+      await json(join(checkout, 'uapkg.json'), {
+        ...optIn,
+        kind: 'plugin',
+        name: 'mesh',
+        version: '1.0.0',
+        dependencies: shards,
+      });
       await json(join(checkout, 'Mesh.uplugin'), { FileVersion: 3 });
       const archive = join(root, 'mesh.tgz');
       await fixtureCli(checkout, ['pack', '--outFile', archive]);
@@ -133,7 +139,7 @@ async function withRegistryProject(
         versions: {
           '1.0.0': {
             ...optIn,
-            shards,
+            dependencies: shards,
             meta: { publishedAt: 1700000000 },
             releaseFiles: {
               package: {
@@ -196,15 +202,16 @@ it('retains authored aliases during shard add and update without pinning aliases
   await withRegistryProject(async (game) => {
     const file = join(game, 'uapkg.json');
     const manifest = async () => JSON.parse(await readFile(file, 'utf8'));
-    await json(file, { ...(await manifest()), shards: { common: { version: '^2', alias: 'LocalCommon' } } });
-    await fixtureCli(game, ['add', 'common@^1', '--shard']);
-    expect((await manifest()).shards.common).toEqual({ version: '^1', alias: 'LocalCommon' });
-    await fixtureCli(game, ['update', 'common@^2', '--shard']);
-    expect((await manifest()).shards.common).toEqual({ version: '^2', alias: 'LocalCommon' });
-    await fixtureCli(game, ['add', 'common@2.0.0', '--shard', '--pin']);
+    await json(file, { ...(await manifest()), dependencies: { common: { version: '^2', alias: 'LocalCommon' } } });
+    await fixtureCli(game, ['add', 'common@^1']);
+    expect((await manifest()).dependencies.common).toEqual({ version: '^1', alias: 'LocalCommon' });
+    await fixtureCli(game, ['update', 'common@^2']);
+    expect((await manifest()).dependencies.common).toEqual({ version: '^2', alias: 'LocalCommon' });
+    await fixtureCli(game, ['add', 'common@2.0.0', '--pin']);
     const pinned = await manifest();
-    expect(pinned.shards.common).toEqual({ version: '2.0.0', alias: 'LocalCommon' });
+    expect(pinned.dependencies.common).toEqual({ version: '2.0.0', alias: 'LocalCommon' });
     expect(pinned.overrides.common).toBe('2.0.0');
+    await fixtureCli(game, ['install', '--frozen']);
   }, true);
 }, 120000);
 
@@ -212,16 +219,14 @@ it('packs, resolves, installs and updates shards through a private registry fixt
   await withRegistryProject(async (game, checkout) => {
     const manifest = async () => JSON.parse(await readFile(join(game, 'uapkg.json'), 'utf8'));
     const before = await manifest();
-    expect(await fixtureCli(game, ['add', 'mesh', '--shard', '--json'], 1)).toContain('PACKAGE_KIND_MISMATCH');
-    expect(await fixtureCli(game, ['add', 'common', '--dev', '--json'], 1)).toContain('Shards do not support');
     await fixtureCli(game, ['add', 'common', '--dry-run', '--json']);
     expect(await manifest()).toEqual(before);
     await fixtureCli(game, ['add', 'common']);
-    expect((await manifest()).shards).toEqual({ common: '^2.0.0' });
+    expect((await manifest()).dependencies).toEqual({ common: '^2.0.0' });
     await fixtureCli(game, ['add', 'common@^1']);
-    expect((await manifest()).shards).toEqual({ common: '^1' });
-    expect((await manifest()).dependencies).toBeUndefined();
-    await fixtureCli(game, ['add', 'common@^1', '--shard']);
+    expect((await manifest()).dependencies).toEqual({ common: '^1' });
+    expect(await manifest()).not.toHaveProperty('shards');
+    await fixtureCli(game, ['add', 'common@^1']);
     const readLock = async () => JSON.parse(await readFile(join(game, 'uapkg.lock'), 'utf8'));
     const lock = await readLock();
     const first = lock.rootShards.common;
@@ -235,14 +240,14 @@ it('packs, resolves, installs and updates shards through a private registry fixt
     if (!source.ok) throw new Error('Fixture registry unavailable.');
     const file = join(getRegistryRepoPath(source.value.shortId), ...getRegistryPackagePathSegments('common'));
     const catalog = JSON.parse(await readFile(file, 'utf8'));
-    catalog.versions['1.0.0'].shards = { common: '^2' };
+    catalog.versions['1.0.0'].dependencies = { common: '^2' };
     await json(file, catalog);
     expect(await fixtureCli(game, ['install', '--json'], 1)).toContain('Cached shard manifest disagrees');
     expect(await readLock()).toEqual(lock);
-    delete catalog.versions['1.0.0'].shards;
+    delete catalog.versions['1.0.0'].dependencies;
     await json(file, catalog);
     await writeFile(header, '// my changes\nnamespace UAPKG_EMBEDDED {}');
-    const updated = JSON.parse(await fixtureCli(game, ['update', 'common@^2', '--shard', '--json']));
+    const updated = JSON.parse(await fixtureCli(game, ['update', 'common@^2', '--json']));
     expect(updated.diagnostics).toContainEqual(expect.objectContaining({ code: 'SHARD_MODIFIED' }));
     const after = await readLock();
     expect(after.shards[after.rootShards.common].version).toBe('2.0.0');
@@ -251,7 +256,7 @@ it('packs, resolves, installs and updates shards through a private registry fixt
     expect(await readFile(header, 'utf8')).toContain('my changes');
     await fixtureCli(game, ['install', '--frozen']);
     await fixtureCli(game, ['add', 'mesh']);
-    expect((await manifest()).dependencies).toEqual({ mesh: '^1.0.0' });
+    expect((await manifest()).dependencies).toEqual({ mesh: '^1.0.0', common: '^2' });
     const linked = await readLock();
     expect(linked.packages.mesh.shards.common).toBe(first);
     expect(linked.rootShards.common).not.toBe(first);
@@ -420,8 +425,7 @@ it('keeps registry shard patches isolated by version and suspends them for a dev
     const save = async (overrides: unknown) => json(join(game, 'uapkg.json'), { ...(await manifest()), overrides });
     await json(join(game, 'uapkg.json'), {
       ...(await manifest()),
-      dependencies: { mesh: '^1' },
-      shards: { common: '^2' },
+      dependencies: { mesh: '^1', common: '^2' },
     });
     await fixtureCli(game, ['install']);
     const before = await lock();
@@ -507,7 +511,7 @@ it('pins, overrides and links a single shard version while preserving the other 
     await fixtureCli(game, ['add', 'common@1.0.0', '--pin']);
     expect((await project()).overrides).toEqual({ common: '1.0.0' });
     await fixtureCli(game, ['install', '--frozen']);
-    await fixtureCli(game, ['remove', '--shard', 'common']);
+    await fixtureCli(game, ['remove', 'common']);
     expect((await project()).overrides).toBeUndefined();
     await fixtureCli(game, ['add', 'mesh']);
     await fixtureCli(game, ['add', 'common@^2']);

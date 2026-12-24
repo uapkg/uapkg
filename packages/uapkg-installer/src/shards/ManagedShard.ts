@@ -17,13 +17,14 @@ export type ShardSettings = Pick<ShardBindingNode, 'local' | 'shardType' | 'cppA
 
 export function shardSettings({ manifest, local }: { manifest: Manifest; local?: string }): ShardSettings {
   if (manifest.kind !== 'shard') throw new Error('Expected a shard manifest.');
+  const build = effectiveShardBuild(manifest);
   return {
     local,
     shardType: manifest.shardType,
     ignoredSettings: ignoredSettingsWarnings(manifest),
     experimental: manifest.experimental,
-    build: effectiveShardBuild(manifest),
-    cppAliases: shardAliases(manifest.shards),
+    build,
+    cppAliases: shardAliases(manifest.dependencies),
   };
 }
 
@@ -39,7 +40,11 @@ export async function pluginShardConsumer(
   if (!result.ok) throw new Error(path + ': ' + result.diagnostics.map((item) => item.message).join(' '));
   if (!sameExperiments(result.value, entry))
     throw new Error('Experimental settings in ' + path + ' differ from uapkg.lock. Run uapkg install.');
-  return { directory, shards, cppAliases: shardAliases(result.value.shards) };
+  return {
+    directory,
+    shards,
+    cppAliases: shardAliases(result.value.dependencies),
+  };
 }
 
 /** Read the actual installed layout, including changes introduced by a saved patch.

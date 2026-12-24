@@ -27,12 +27,7 @@ async function excludedPaths(root: string, manifest: ProjectManifest, previous?:
     const rel = relative(root, resolve(root, path));
     if (rel && !rel.startsWith('..' + sep) && rel !== '..' && !isAbsolute(rel)) paths.add(key(portable(rel)));
   };
-  for (const bucket of [
-    manifest.dependencies,
-    manifest.devDependencies,
-    manifest.peerDependencies,
-    manifest.overrides,
-  ]) {
+  for (const bucket of [manifest.dependencies, manifest.peerDependencies, manifest.overrides]) {
     for (const entry of Object.values(bucket ?? {})) add(entry.path);
   }
   for (const shard of Object.values(previous?.shards ?? {})) if (!shard.local) add(shard.path);

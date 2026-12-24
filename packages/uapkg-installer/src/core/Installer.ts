@@ -55,13 +55,9 @@ import { inspectShardDestinations, installShards } from '#installer/shards/Insta
 import { canRecoverShardIndex } from '#installer/shards/ShardIndexStore.ts';
 import { assertVendorSources, assertVendorMounts } from '#installer/vendor/VendorSources.ts';
 
-/** Traverse the project graph without following the extra development roots of optional members. */
+/** Traverse the project graph without following independent workspace roots. */
 function hostClosure(lock: Lockfile, manifest: NonNullable<InstallerOptions['manifest']>) {
-  const names = new Set([
-    ...Object.keys(manifest.dependencies ?? {}),
-    ...Object.keys(manifest.devDependencies ?? {}),
-    ...Object.keys(manifest.peerDependencies ?? {}),
-  ]);
+  const names = new Set([...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.peerDependencies ?? {})]);
   for (const name of names) {
     const member = lock.workspaces?.members[name as PackageName];
     const dependencies = member

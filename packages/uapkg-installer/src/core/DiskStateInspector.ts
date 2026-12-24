@@ -77,8 +77,7 @@ export class DiskStateInspector {
     const referenced = new Set<string>();
     if (workspaces && sources) {
       for (const owner of [workspaces.manifest, ...Array.from(sources.values(), (pkg) => pkg.manifest)]) {
-        const development = owner === workspaces.manifest || sources.get(owner.name)?.member;
-        for (const bucket of [owner.dependencies, owner.peerDependencies, development && owner.devDependencies]) {
+        for (const bucket of [owner.dependencies, owner.peerDependencies]) {
           if (!bucket) continue;
           for (const [name, declaration] of Object.entries(bucket)) if (declaration.local) referenced.add(name);
         }
@@ -99,14 +98,16 @@ export class DiskStateInspector {
             : await readLocalPackage(manifestRoot, entry.local, pkgName, 'plugin');
           if (!pkg)
             throw new Error(`Local dependency ${pkgName} is missing from the project's local dependency graph.`);
-          const dependencies = pkg.member
-            ? { ...pkg.manifest.dependencies, ...pkg.manifest.devDependencies }
-            : (pkg.manifest.dependencies ?? {});
+          const dependencies = pkg.manifest.dependencies ?? {};
+          const peers = pkg.manifest.peerDependencies ?? {};
           if (
-            Object.keys(dependencies).some((child) => !Object.hasOwn(entry.dependencies ?? {}, child)) ||
+            Object.keys(peers).some((child) => !Object.hasOwn(entry.dependencies ?? {}, child)) ||
+            Object.keys(dependencies).some(
+              (child) => !Object.hasOwn(entry.dependencies ?? {}, child) && !Object.hasOwn(entry.shards ?? {}, child),
+            ) ||
             Object.entries(entry.dependencies ?? {}).some(
               ([child, version]) =>
-                (!Object.hasOwn(dependencies, child) && !Object.hasOwn(pkg.manifest.peerDependencies ?? {}, child)) ||
+                (!Object.hasOwn(dependencies, child) && !Object.hasOwn(peers, child)) ||
                 lockfile.packages[child as PackageName]?.version !== version,
             )
           ) {
@@ -128,7 +129,7 @@ export class DiskStateInspector {
               path: relPath,
               dryRun: true,
             });
-          if (pkg.manifest.shards)
+          if (entry.shards)
             await checkPluginShards(
               await realpath(manifestRoot),
               local.source,

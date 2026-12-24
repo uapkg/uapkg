@@ -24,7 +24,7 @@ const project = {
   kind: 'project',
   name: 'game',
   version: '1.0.0',
-  shards: { legacy: 'local:Shards/Legacy', pricing: 'local:Shards/Pricing' },
+  dependencies: { legacy: 'local:Shards/Legacy', pricing: 'local:Shards/Pricing' },
 };
 const inputs = {
   'Game.uproject': '{"FileVersion":3,"Modules":[{"Name":"Game","Type":"Runtime"}]}',
@@ -59,7 +59,7 @@ function shard(folder: string, name: string, version: string, shards: Record<str
     shardType: 'embedded',
     name,
     version,
-    shards,
+    dependencies: shards,
     ...(Object.keys(shards).length && { build: { publicShards: Object.keys(shards) } }),
   });
   put('Shards/' + folder + '/include/shard.h', '#pragma once\nnamespace UAPKG_EMBEDDED {}\n');
@@ -79,7 +79,7 @@ function runtimeShard(name: string, dependencies: string[] = [], build?: object)
     name,
     version: '1.0.0',
     build: dependencies.length ? { privateShards: dependencies, ...build } : build,
-    shards: Object.fromEntries(dependencies.map((child) => [child, 'local:../' + child])),
+    dependencies: Object.fromEntries(dependencies.map((child) => [child, 'local:../' + child])),
   });
   put(`Shards/${name}/include/shard.h`, '#pragma once\nnamespace UAPKG_RUNTIME { UAPKG_EXPORT int Step(); }\n');
   const calls = dependencies.map((dep) => `deps::pkg::${dep}::Step()`).join(' + ') || '1';
@@ -137,13 +137,13 @@ it('binds multiple aliases to one runtime and keeps package scopes distinct from
     shardType: 'runtime',
     name: 'suite',
     version: '1.0.0',
-    shards,
+    dependencies: shards,
     build: { privateShards: Object.keys(shards) },
   };
   put('Shards/suite/uapkg.json', suite);
   put('uapkg.json', {
     ...project,
-    shards: {
+    dependencies: {
       suite: 'local:Shards/suite',
       acme: 'local:Shards/acme',
       '@acme/common': { local: 'Shards/@acme/common', alias: 'base' },
@@ -171,7 +171,7 @@ it('binds multiple aliases to one runtime and keeps package scopes distinct from
   );
   put('Shards/suite/uapkg.json', {
     ...suite,
-    shards: { ...shards, '@acme/common': { local: '../@acme/common', alias: 'inner' } },
+    dependencies: { ...shards, '@acme/common': { local: '../@acme/common', alias: 'inner' } },
   });
   await install();
   expect(units().filter((unit) => unit.includes(`namespace inner = ::UAPKG_SHARD_NS_${common};`))).toHaveLength(1);
@@ -183,7 +183,7 @@ it.each([true, false])(
   'binds a runtime diamond once, keeping runtime dependencies private (index=%s)',
   async (indexing) => {
     put('.uapkg/config.json', { install: { shardIndexing: indexing } });
-    put('uapkg.json', { ...project, shards: { suite: 'local:Shards/suite', common: 'local:Shards/common' } });
+    put('uapkg.json', { ...project, dependencies: { suite: 'local:Shards/suite', common: 'local:Shards/common' } });
     runtimeShard('common', [], {
       publicDependencyModuleNames: ['Core', 'Json'],
       privateDependencyModuleNames: ['Projects'],
@@ -343,7 +343,7 @@ it('routes nested consumer imports through the embedded graph and pins them in f
 });
 
 it('binds a runtime to nested embedded sources without leaking their graph into host facades', async () => {
-  put('uapkg.json', { ...project, shards: { suite: 'local:Shards/suite' } });
+  put('uapkg.json', { ...project, dependencies: { suite: 'local:Shards/suite' } });
   runtimeShard('suite', ['left', 'right']);
   for (const branch of ['left', 'right']) shard(branch, branch, '1.0.0', { counter: 'local:../counter' });
   shard('counter', 'counter', '3.0.0', { runtime: 'local:../CommonRuntime' });
@@ -408,9 +408,9 @@ it('shares one runtime through two framework versions and removes stale units wh
   expect(split).toHaveLength(2);
   expect(split).toContain(original[0]);
   expect(split.join('')).toContain('Shards/Next/src/State.cpp');
-  await fixtureCli(game, ['remove', '--shard', 'pricing']);
+  await fixtureCli(game, ['remove', 'pricing']);
   expect(units()).toEqual(original);
-  await fixtureCli(game, ['remove', '--shard', 'legacy']);
+  await fixtureCli(game, ['remove', 'legacy']);
   expect(exists(runtime)).toBe(false);
   expect(exists('Shards/CommonRuntime/src/State.cpp')).toBe(true);
   for (const [path, content] of Object.entries(inputs)) expect(read(path)).toBe(content);
@@ -445,7 +445,7 @@ it('isolates distinct checkouts of the same version and changes identities on ve
 });
 
 it('keeps explicit visibility across sync, frozen installs and changes to preprocessor guards', async () => {
-  put('uapkg.json', { ...project, shards: { shop: 'local:Shards/shop' } });
+  put('uapkg.json', { ...project, dependencies: { shop: 'local:Shards/shop' } });
   runtimeShard('shop', ['inventory']);
   runtimeShard('inventory');
   const manifest = 'Shards/shop/uapkg.json';
@@ -511,7 +511,7 @@ it('syncs vendored private and shared units without changing the inventory or re
   expect(read('uapkg.lock')).toBe(lock);
   await fixtureCli(game, ['vendor', 'verify']);
   put('Shards/Legacy/src/OneMore.cpp', '// extra\n');
-  put('uapkg.json', { ...project, vendor: true, shards: {} });
+  put('uapkg.json', { ...project, vendor: true, dependencies: {} });
   await fixtureCli(game, ['sync', '--json'], 1);
   expect(read(path)).toBe(updated);
 });

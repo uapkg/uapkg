@@ -13,7 +13,6 @@ export class RemoveCommandModule implements UAPKGCommandModule {
       (builder) =>
         withWorkspaceOption(withPatchPolicyOptions(builder))
           .positional('package', { type: 'string', demandOption: true, describe: 'Package name to remove' })
-          .option('shard', { type: 'boolean', default: false, describe: 'Target the shards section' })
           .option('ignore-scripts', {
             type: 'boolean',
             default: false,
@@ -31,7 +30,6 @@ export class RemoveCommandModule implements UAPKGCommandModule {
           this.factory.createRemove(String(argv.package), {
             workspace: argv.workspace,
             cwd: process.cwd(),
-            shard: argv.shard,
             dryRun: argv['dry-run'],
             ignoreScripts: argv['ignore-scripts'],
             ignorePatchFailures: argv['ignore-patch-failures'],

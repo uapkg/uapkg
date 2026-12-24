@@ -13,7 +13,7 @@ const git = 'https://example.test/runtime.git';
 const commit = 'a'.repeat(40);
 const integrity = 'sha256:' + 'b'.repeat(64);
 const project = (shards: Record<string, unknown>, overrides = {}) =>
-  ManifestSchema.parse({ kind: 'project', name: 'game', version: '1.0.0', shards, overrides });
+  ManifestSchema.parse({ kind: 'project', name: 'game', version: '1.0.0', dependencies: shards, overrides });
 
 function registry(edges: Record<string, Record<string, unknown>>, enabled: string[] = []) {
   const release = {
@@ -31,7 +31,7 @@ function registry(edges: Record<string, Record<string, unknown>>, enabled: strin
         versions: {
           '1.0.0': {
             ...release,
-            shards: edges[name],
+            dependencies: edges[name],
             ...(enabled.includes(name) && { experimental: { runtimeShardReflection: true } }),
           },
           ...(name === 'common' && { '2.0.0': release }),
@@ -81,7 +81,7 @@ it('verifies the same Git leaf once per solve across a deep graph and retains al
   expect(new LockfileSync().buildLockfile(frozen.value)).toEqual(previousLockfile);
   expect(acquire).toHaveBeenCalledTimes(1);
   expect(acquire).toHaveBeenCalledWith(expect.objectContaining({ branch: 'main', commit }), {
-    kind: 'shard',
+    kind: 'auto',
     expectedIntegrity: integrity,
   });
 });
@@ -108,7 +108,7 @@ it('distinguishes an updated Git edge from an edge requiring the locked integrit
   if (!initial.ok) throw new Error(JSON.stringify(initial.diagnostics));
   const previousLockfile = new LockfileSync().buildLockfile(initial.value);
   acquire.mockClear();
-  const updated = await resolver.resolve(root, { previousLockfile, shardTargets: ['left'], recursive: true });
+  const updated = await resolver.resolve(root, { previousLockfile, updateTargets: ['left'], recursive: true });
   expect(updated.ok).toBe(true);
   expect(acquire.mock.calls.map(([, options]) => options.expectedIntegrity)).toEqual([undefined, integrity]);
 });

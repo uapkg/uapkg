@@ -70,18 +70,20 @@ export class OutdatedChecker {
     for (const manifest of owners) {
       const isMember = manifest !== project;
       const entry = isMember ? lockfile.workspaces?.members[manifest.name] : undefined;
-      const declared = { ...manifest.peerDependencies, ...manifest.dependencies, ...manifest.devDependencies };
+      const declared = { ...manifest.peerDependencies, ...manifest.dependencies };
       const roots = [
-        ...Object.entries(declared).map(([name, decl]) => ({
-          name,
-          locked: Object.hasOwn(lockfile.packages, name) ? lockfile.packages[name as PackageName] : undefined,
-          decl,
-          shard: false,
-        })),
+        ...Object.entries(declared)
+          .filter(([name]) => !Object.hasOwn((isMember ? entry?.shards : lockfile.rootShards) ?? {}, name))
+          .map(([name, decl]) => ({
+            name,
+            locked: Object.hasOwn(lockfile.packages, name) ? lockfile.packages[name as PackageName] : undefined,
+            decl,
+            shard: false,
+          })),
         ...Object.entries((isMember ? entry?.shards : lockfile.rootShards) ?? {}).map(([name, id]) => ({
           name,
           locked: lockfile.shards?.[id],
-          decl: manifest.shards?.[name],
+          decl: declared[name],
           shard: true,
         })),
       ];
@@ -91,9 +93,8 @@ export class OutdatedChecker {
         // original input. Git and multi-bucket declarations use hashed keys instead.
         const multiple =
           !shard &&
-          [manifest.dependencies, manifest.devDependencies, manifest.peerDependencies].filter(
-            (bucket) => bucket && Object.hasOwn(bucket, name),
-          ).length > 1;
+          [manifest.dependencies, manifest.peerDependencies].filter((bucket) => bucket && Object.hasOwn(bucket, name))
+            .length > 1;
         const owner =
           decl.catalog !== undefined
             ? catalogInputKey(decl.catalog, name)

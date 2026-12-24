@@ -25,7 +25,7 @@ describe('package names in manifests', () => {
             ...metadata,
             kind,
             ...(kind === 'shard' && { shardType: 'embedded' }),
-            shards: { [name]: '*' },
+            dependencies: { [name]: '*' },
           }).success,
         ).toBe(false);
       }
@@ -35,12 +35,12 @@ describe('package names in manifests', () => {
         ...metadata,
         kind,
         ...(kind === 'shard' && { shardType: 'embedded', build: { privateShards: ['@my-org/my-tool'] } }),
-        shards: { '@my-org/my-tool': '^1' },
+        dependencies: { '@my-org/my-tool': '^1' },
       }).success,
     ).toBe(true);
   });
   it.each(['project', 'plugin'])('checks all plugin dependency keys on a %s', (kind) => {
-    for (const field of ['dependencies', 'devDependencies', 'peerDependencies']) {
+    for (const field of ['dependencies', 'peerDependencies']) {
       expect(ManifestSchema.safeParse({ ...metadata, kind, [field]: { 'my--pkg': '*' } }).success).toBe(false);
     }
   });
@@ -140,9 +140,9 @@ describe('local sources and shards', () => {
     ]) {
       const entry = { ...source, alias: 'My_common2' };
       const edges = { common: entry };
-      const parsed = ManifestSchema.parse({ ...project, shards: edges });
-      expect(toDependencyDeclaration(parsed.shards!.common!)).toEqual(entry);
-      for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'overrides', 'catalog']) {
+      const parsed = ManifestSchema.parse({ ...project, dependencies: edges });
+      expect(toDependencyDeclaration(parsed.dependencies!.common!)).toEqual(entry);
+      for (const field of ['peerDependencies', 'overrides', 'catalog']) {
         expect(ManifestSchema.safeParse({ ...project, [field]: edges }).success).toBe(false);
       }
     }
@@ -153,7 +153,7 @@ describe('local sources and shards', () => {
       kind: 'shard',
       shardType: 'embedded',
       build: { privateShards: ['common'] },
-      shards: { common: entry },
+      dependencies: { common: entry },
     });
     for (const alias of [
       '',
@@ -217,7 +217,17 @@ describe('local sources and shards', () => {
     expect(toDependencyDeclaration(DependencySchema.parse(mesh))).toEqual(mesh);
     expect(ManifestSchema.safeParse({ ...base, kind: 'project', dependencies: { mesh } }).success).toBe(true);
     expect(ManifestSchema.safeParse({ ...base, kind: 'plugin', dependencies: { mesh } }).success).toBe(false);
-    expect(ManifestSchema.safeParse({ ...base, kind: 'project', shards: { mesh } }).success).toBe(false);
+    const shard = { ...base, kind: 'shard', shardType: 'embedded', build: { privateShards: ['mesh'] } };
+    expect(ManifestSchema.safeParse({ ...shard, dependencies: { mesh } }).success).toBe(false);
+  });
+  it.each(['project', 'plugin', 'shard'])('rejects separate shard and development declarations on a %s', (kind) => {
+    const manifest = { ...base, kind, ...(kind === 'shard' && { shardType: 'runtime' }) };
+    expect(ManifestSchema.safeParse(manifest).success).toBe(true);
+    for (const key of ['shards', 'devDependencies', 'devModules']) {
+      expect(
+        ManifestSchema.safeParse({ ...manifest, [key]: key === 'devModules' ? [] : { common: '^1' } }).success,
+      ).toBe(false);
+    }
   });
   it.each(['plugin', 'shard', 'project'])(
     'supports independent registry, Git and authored local shard sources in a %s',
@@ -226,27 +236,19 @@ describe('local sources and shards', () => {
         ...base,
         kind,
         ...(kind === 'shard' && { shardType: 'embedded', build: { privateShards: ['mesh', 'common', 'other'] } }),
-        shards: { mesh: '^2', common: { git: 'https://example.com/common.git' }, other: 'local:../Other' },
+        dependencies: { mesh: '^2', common: { git: 'https://example.com/common.git' }, other: 'local:../Other' },
       };
-      expect(ManifestSchema.parse(manifest).shards).toEqual({
+      expect(ManifestSchema.parse(manifest).dependencies).toEqual({
         mesh: { version: '^2' },
         common: { git: 'https://example.com/common.git', version: '*' },
         other: { local: '../Other', version: '*' },
       });
       expect(PublishedManifestSchema.safeParse(manifest).success).toBe(false);
-      expect(ManifestSchema.safeParse({ ...manifest, shards: { '../unsafe': '1' } }).success).toBe(false);
+      expect(ManifestSchema.safeParse({ ...manifest, dependencies: { '../unsafe': '1' } }).success).toBe(false);
     },
   );
-  it('rejects plugin requirements, overrides, lifecycle and integration in shards', () => {
-    for (const field of [
-      'dependencies',
-      'devDependencies',
-      'peerDependencies',
-      'overrides',
-      'integration',
-      'lifecycle',
-      'permissions',
-    ]) {
+  it('rejects peer requirements, overrides, lifecycle and integration in shards', () => {
+    for (const field of ['peerDependencies', 'overrides', 'integration', 'lifecycle', 'permissions']) {
       expect(ManifestSchema.safeParse({ ...base, kind: 'shard', shardType: 'embedded', [field]: {} }).success).toBe(
         false,
       );
@@ -257,8 +259,8 @@ describe('local sources and shards', () => {
         kind: 'shard',
         shardType: 'embedded',
         build: { privateShards: ['helper'] },
-        shards: { helper: '^1' },
-      }).shards,
+        dependencies: { helper: '^1' },
+      }).dependencies,
     ).toEqual({
       helper: { version: '^1' },
     });

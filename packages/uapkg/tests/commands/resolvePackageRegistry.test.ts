@@ -11,7 +11,7 @@ describe('resolving an omitted package registry', () => {
     name: 'game',
     version: '1.0.0',
     dependencies: { elsewhere: { version: '*', registry: 'unrelated' } },
-    devDependencies: { effects: { version: '*', registry: 'studio' } },
+    peerDependencies: { effects: { version: '*', registry: 'studio' } },
     overrides: { effects: { version: '*', registry: 'internal' } },
   });
   function catalog() {

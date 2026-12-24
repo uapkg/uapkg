@@ -23,15 +23,15 @@ export function workspaceLock(context: WorkspaceContext, graph: ResolvedGraph): 
   const catalogs: Record<string, Record<string, unknown>> = Object.create(null);
   const plugins = new Map([...graph.nodes.values()].map((node) => [node.name, node]));
   const shards = graph.shardGraph;
-  const buckets = ['dependencies', 'devDependencies', 'peerDependencies', 'shards'] as const;
+  const buckets = ['dependencies', 'peerDependencies'] as const;
   function edges(manifest: Manifest, shardEdges: Record<string, string> | undefined) {
     const edges: Record<string, Record<string, string>> = {};
     for (const bucket of buckets) {
       for (const [name, dependency] of Object.entries<Dependency>(manifest[bucket] ?? {})) {
-        const shardId = bucket === 'shards' ? shardEdges?.[name] : undefined;
-        const version = bucket === 'shards' ? shards?.shards?.[shardId ?? '']?.version : plugins.get(name)?.version;
+        const shardId = shardEdges?.[name];
+        const version = shardId ? shards?.shards?.[shardId]?.version : plugins.get(name)?.version;
         if (!version) throw new Error('Missing workspace dependency ' + name + ' for ' + manifest.name);
-        (edges[bucket] ??= {})[name] = shardId ?? version;
+        (edges[shardId ? 'shards' : bucket] ??= {})[name] = shardId ?? version;
         if (dependency.catalog === undefined) continue;
         const key = dependency.catalog || 'default';
         const entries = (catalogs[key] ??= Object.create(null));

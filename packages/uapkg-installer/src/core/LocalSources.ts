@@ -10,12 +10,7 @@ export async function protectLocalSources(
   ...locks: (Lockfile | null | undefined)[]
 ) {
   const paths = new Set<string>();
-  for (const bucket of [
-    manifest?.dependencies,
-    manifest?.devDependencies,
-    manifest?.peerDependencies,
-    manifest?.shards,
-  ]) {
+  for (const bucket of [manifest?.dependencies, manifest?.peerDependencies]) {
     for (const dependency of Object.values(bucket ?? {})) if (dependency.local) paths.add(dependency.local);
   }
   if (manifest?.kind === 'project') {

@@ -13,7 +13,6 @@ export class UpdateCommandModule implements UAPKGCommandModule {
       (builder) =>
         withWorkspaceOptions(withPatchPolicyOptions(builder))
           .positional('specs', { type: 'string', array: true, describe: 'Package names with optional version ranges' })
-          .option('shard', { type: 'boolean', default: false, describe: 'Target the shards section' })
           .option('ignore-scripts', {
             type: 'boolean',
             default: false,
@@ -43,7 +42,6 @@ export class UpdateCommandModule implements UAPKGCommandModule {
             workspace: argv.workspace,
             workspaces: argv.workspaces,
             cwd: process.cwd(),
-            shard: argv.shard,
             ignoreScripts: argv['ignore-scripts'],
             ignorePatchFailures: argv['ignore-patch-failures'],
             allowUnusedPatches: argv['allow-unused-patches'],

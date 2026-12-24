@@ -18,7 +18,6 @@ import {
 } from '#cli/commands/PackageOperation.ts';
 
 export interface UpdateCommandOptions extends PatchPolicyOptions {
-  readonly shard?: boolean;
   readonly ignoreScripts?: boolean;
   readonly specs: readonly string[];
   readonly force: boolean;
@@ -65,18 +64,14 @@ export class UpdateCommand implements Command {
           );
           continue;
         }
-        if (
-          !this.root.selection.context.members.some(({ original }) =>
-            findDeclaredDependency(original, name, this.options.shard),
-          )
-        ) {
+        if (!this.root.selection.context.members.some(({ original }) => findDeclaredDependency(original, name))) {
           diagnostics.push(createDependencyNotFoundDiagnostic(name, 'error'));
           continue;
         }
         targets.push(name);
         continue;
       }
-      const declared = findDeclaredDependency(stagedManifest, name, this.options.shard);
+      const declared = findDeclaredDependency(stagedManifest, name);
       if (!declared) {
         diagnostics.push(createDependencyNotFoundDiagnostic(name, 'error'));
         continue;
@@ -142,7 +137,7 @@ export class UpdateCommand implements Command {
         originalManifest: manifestResult.value,
         ...(!isDeepStrictEqual(stagedManifest, manifestResult.value) ? { stagedManifest } : {}),
         previousLockfile: lockResult.value,
-        ...(this.options.shard ? { shardTargets: [...new Set(targets)] } : { updateTargets: [...new Set(targets)] }),
+        updateTargets: [...new Set(targets)],
         requiredVersions,
         recursive: this.options.recursive === true,
         nowMs,
@@ -150,7 +145,6 @@ export class UpdateCommand implements Command {
           'update',
           [
             ...this.options.specs,
-            ...(this.options.shard ? ['--shard'] : []),
             ...(this.options.recursive ? ['--recursive'] : []),
             ...(this.options.force ? ['--force'] : []),
             ...(this.options.dryRun ? ['--dry-run'] : []),

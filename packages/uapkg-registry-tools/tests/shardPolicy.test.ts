@@ -70,13 +70,17 @@ it('checks shard ranges against shard releases and applies the registry policy t
         kind,
         registryVersion: RegistryVersionSchema.parse({ ...release, ...edges }),
       });
-    expect((await plan({ shards: { counter: '^2' } }, 'shard')).ok).toBe(true);
-    expect((await plan({ shards: { counter: '^2' }, dependencies: { widget: '^2' } })).ok).toBe(true);
+    expect((await plan({ dependencies: { counter: '^2' } }, 'shard')).ok).toBe(true);
+    expect((await plan({ dependencies: { counter: '^2', widget: '^2' } })).ok).toBe(true);
     expect((await plan({ dependencies: { widget: '^2' } }, 'shard')).ok).toBe(false);
-    expect((await plan({ shards: { widget: '^2' } })).ok).toBe(false);
-    expect((await plan({ dependencies: { counter: '^2' } })).ok).toBe(false);
-    expect((await plan({ shards: { counter: '^1' } })).ok).toBe(false);
-    expect((await plan({ shards: { counter: { version: '^2', registry: 'private' } } })).ok).toBe(false);
+    expect((await plan({ dependencies: { widget: '^2' } })).ok).toBe(true);
+    expect((await plan({ dependencies: { counter: '^2' } })).ok).toBe(true);
+    expect((await plan({ dependencies: { counter: '^1' } })).ok).toBe(false);
+    expect((await plan({ peerDependencies: { widget: '^2' } })).ok).toBe(true);
+    expect((await plan({ peerDependencies: { widget: '^1' } })).ok).toBe(false);
+    expect((await plan({ peerDependencies: { counter: '^2' } })).ok).toBe(false);
+    expect((await plan({ peerDependencies: { missing: '*' } })).ok).toBe(false);
+    expect((await plan({ dependencies: { counter: { version: '^2', registry: 'private' } } })).ok).toBe(false);
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }

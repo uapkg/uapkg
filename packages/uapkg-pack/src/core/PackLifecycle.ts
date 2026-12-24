@@ -61,7 +61,7 @@ export function excludedPackagePaths(
       paths.add(path.posix.normalize(source.path).replace(/\/$/, ''));
     }
   }
-  for (const bucket of [manifest.dependencies, manifest.devDependencies, manifest.peerDependencies]) {
+  for (const bucket of [manifest.dependencies, manifest.peerDependencies]) {
     for (const [name, declaration] of Object.entries(bucket ?? {})) excludeDependency(name, declaration);
   }
   const lock = path.join(root, 'uapkg.lock');

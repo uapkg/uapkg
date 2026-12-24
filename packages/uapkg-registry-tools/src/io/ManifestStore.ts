@@ -121,7 +121,7 @@ export class ManifestStore {
     const versions = Object.fromEntries(
       Object.entries(normalized.versions).map(([version, record]) => {
         const entry = { ...record };
-        for (const bucket of ['dependencies', 'devDependencies', 'peerDependencies', 'shards'] as const) {
+        for (const bucket of ['dependencies', 'peerDependencies'] as const) {
           const deps = entry[bucket];
           if (!deps) continue;
           entry[bucket] = Object.fromEntries(

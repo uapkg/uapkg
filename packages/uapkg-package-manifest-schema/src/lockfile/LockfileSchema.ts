@@ -41,7 +41,6 @@ export const LockedWorkspacesSchema = z.strictObject({
       version: PackageVersionSchema,
       integrity: AssetHashSchema,
       dependencies: pluginEdges.optional(),
-      devDependencies: pluginEdges.optional(),
       peerDependencies: pluginEdges.optional(),
       shards: z.record(packageKey, ShardIdSchema).optional(),
       shardId: ShardIdSchema.optional(),
@@ -140,7 +139,7 @@ export const LockfileSchema = z
         paths.add(member.path);
         const children = new Set<string>();
         const dependencies = member.kind === 'plugin' ? plugin(name)?.dependencies : undefined;
-        for (const bucket of [member.dependencies, member.devDependencies, member.peerDependencies])
+        for (const bucket of [member.dependencies, member.peerDependencies])
           for (const [child, version] of Object.entries(bucket ?? {})) {
             children.add(child);
             if (dependencies?.[child] !== version || plugin(child)?.version !== version)

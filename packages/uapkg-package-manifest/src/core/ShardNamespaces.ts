@@ -30,7 +30,7 @@ export function checkShardNamespaces(owner: string, names: string[], aliases?: R
     if (other) {
       throw new Error(
         `Conflicting shard C++ namespace in "${owner}": "${other}" (${shardNamespace(other, aliases)}) and "${name}" (${path}). ` +
-          `Set a distinct "alias" on one of these entries in the "shards" section of uapkg.json.`,
+          `Set a distinct "alias" on one of these entries in uapkg.json.`,
       );
     }
     leaves.set(path, name);

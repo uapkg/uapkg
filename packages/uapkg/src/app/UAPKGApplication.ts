@@ -233,7 +233,6 @@ export class UAPKGApplication {
 
       case 'add':
         return new AddCommand(root, {
-          shard: commandLine.shard,
           public: commandLine.public,
           spec: commandLine.source,
           branch: commandLine.branch,
@@ -241,7 +240,6 @@ export class UAPKGApplication {
           subdirectory: commandLine.subdirectory,
           name: commandLine.name,
           pin: commandLine.pin,
-          dev: commandLine.dev,
           registry: commandLine.registry,
           ignorePatchFailures: commandLine.ignorePatchFailures,
           allowUnusedPatches: commandLine.allowUnusedPatches,
@@ -254,7 +252,6 @@ export class UAPKGApplication {
 
       case 'update':
         return new UpdateCommand(root, {
-          shard: commandLine.shard,
           specs: commandLine.specs,
           force: commandLine.force,
           dryRun: commandLine.dryRun,
@@ -269,7 +266,6 @@ export class UAPKGApplication {
       case 'remove':
         return new RemoveCommand(root, {
           dryRun: commandLine.dryRun,
-          shard: commandLine.shard,
           packageName: commandLine.packageName,
           ignorePatchFailures: commandLine.ignorePatchFailures,
           allowUnusedPatches: commandLine.allowUnusedPatches,

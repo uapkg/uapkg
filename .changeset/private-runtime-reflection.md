@@ -8,7 +8,7 @@ Runtime shards can declare private Unreal types across headers under `src/reflec
 
 Runtime shards can expose Unreal types under `include/reflection/`. Import selected headers by package name and use readable dependency types in C++ and reflected declarations. Run `uapkg sync` after editing a public runtime header.
 
-Shard authors must list direct dependencies in `build.privateShards` or `build.publicShards`. New additions default to private. Use `uapkg add --shard <name> --public` for a public dependency. Removal cleans up both lists. Use `build.conditions` to switch visibility between targets, guard literal imports in C++, and select entire runtime reflection headers with `reflectionHeaders`. UnrealBuildTool links active public dependencies transitively.
+Shard authors must list direct dependencies in `build.privateShards` or `build.publicShards`. New additions default to private. Use `uapkg add <name> --public` for a public dependency. Removal cleans up both lists. Use `build.conditions` to switch visibility between targets, guard literal imports in C++, and select entire runtime reflection headers with `reflectionHeaders`. UnrealBuildTool links active public dependencies transitively.
 
 Runtime shards can define optional callbacks in `src/lifecycle.cpp`. Use `Startup` and `EngineReady` to initialize shared resources. Signal workers in `EngineStopRequested` and `ShutdownRequested` before releasing resources in `EngineStopping` and `Shutdown`. Final cleanup follows Unreal's native module shutdown order. Use ordinary C++ objects for state owned by each consumer.
 

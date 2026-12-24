@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { dependencyName } from '#package-manifest-schema/manifest/BaseManifestSchema.ts';
+import { ShardDependencySchema } from '#package-manifest-schema/manifest/DependencySchema.ts';
 import { PluginManifestSchema } from '#package-manifest-schema/manifest/PluginManifestSchema.ts';
 import {
   EmbeddedBuildSchema,
@@ -12,8 +14,7 @@ const shard = PluginManifestSchema.extend({
   kind: z.literal('shard'),
   shared: z.never({ error: 'Use shardType and build. Mixed shards are not supported.' }).optional(),
   consumer: z.never({ error: 'Use shardType and build.' }).optional(),
-  dependencies: z.never().optional(),
-  devDependencies: z.never().optional(),
+
   peerDependencies: z.never().optional(),
   integration: z.never().optional(),
   lifecycle: z.never().optional(),
@@ -25,8 +26,16 @@ export function shardManifestWith<T extends z.ZodType>(shards: T) {
     .discriminatedUnion(
       'shardType',
       [
-        shard.extend({ shards, shardType: z.literal('embedded'), build: EmbeddedBuildSchema.optional() }),
-        shard.extend({ shards, shardType: z.literal('runtime'), build: RuntimeBuildInput.optional() }),
+        shard.extend({
+          dependencies: shards,
+          shardType: z.literal('embedded'),
+          build: EmbeddedBuildSchema.optional(),
+        }),
+        shard.extend({
+          dependencies: shards,
+          shardType: z.literal('runtime'),
+          build: RuntimeBuildInput.optional(),
+        }),
       ],
       { error: 'A shard requires shardType "embedded" or "runtime".' },
     )
@@ -37,29 +46,29 @@ export function shardManifestWith<T extends z.ZodType>(shards: T) {
           for (const issue of checked.error.issues)
             ctx.addIssue({ code: 'custom', path: ['build', ...issue.path], message: issue.message });
       }
-      const shards = manifest.shards ?? {};
+      const shards = new Set(Object.keys(manifest.dependencies ?? {}));
       const declared = new Set<string>();
       const build = manifest.build;
       if (build) {
         for (const [index, rule] of [build, ...(build.conditions ?? [])].entries()) {
           for (const field of ['publicShards', 'privateShards'] as const) {
             rule[field]?.forEach((name, i) => {
-              if (!Object.hasOwn(shards, name))
+              if (!shards.has(name))
                 ctx.addIssue({
                   code: 'custom',
                   path: ['build', ...(index ? ['conditions', index - 1] : []), field, i],
-                  message: 'Unknown shard "' + name + '". Declare it in shards first.',
+                  message: 'Unknown shard "' + name + '". Declare it in dependencies first.',
                 });
               declared.add(name);
             });
           }
         }
       }
-      for (const name of Object.keys(shards)) {
+      for (const name of shards) {
         if (!declared.has(name))
           ctx.addIssue({
             code: 'custom',
-            path: ['shards', name],
+            path: ['dependencies', name],
             message:
               'Declare "' +
               name +
@@ -69,7 +78,7 @@ export function shardManifestWith<T extends z.ZodType>(shards: T) {
     });
 }
 
-export const ShardManifestSchema = shardManifestWith(shard.shape.shards);
+export const ShardManifestSchema = shardManifestWith(z.record(dependencyName, ShardDependencySchema).optional());
 
 export type ShardManifest = z.infer<typeof ShardManifestSchema>;
 

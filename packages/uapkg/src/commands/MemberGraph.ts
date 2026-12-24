@@ -8,7 +8,7 @@ export function memberGraph(lock: Lockfile, member: WorkspaceMember, declared: s
   const packages: Record<string, LockDependency> = Object.create(null);
   const shards: Record<string, LockShard> = Object.create(null);
   const ids = new Set(Object.values(rootShards ?? {}));
-  const names = new Set(declared);
+  const names = new Set(declared.filter((name) => !Object.hasOwn(rootShards ?? {}, name)));
   for (const name of names) {
     const entry = Object.hasOwn(sources, name) ? sources[name] : undefined;
     if (!entry) continue;

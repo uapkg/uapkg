@@ -3,11 +3,7 @@ import { relative, resolve, sep, isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parsePackageSpec } from '@uapkg/common';
 import { DEFAULT_REGISTRY_ALIAS, PackageNameSchema, VersionRangeSchema } from '@uapkg/common-schema';
-import {
-  createInvalidPackageSpecDiagnostic,
-  createPackageKindMismatchDiagnostic,
-  type Diagnostic,
-} from '@uapkg/diagnostics';
+import { createInvalidPackageSpecDiagnostic, type Diagnostic } from '@uapkg/diagnostics';
 import { acquireGitSource, DependencyMutator, ManifestReader } from '@uapkg/package-manifest';
 import { exactDeclaredVersion } from '@uapkg/registry-core';
 import { DependencySchema, resolveCatalogDependency, type Dependency } from '@uapkg/package-manifest-schema';
@@ -22,7 +18,6 @@ import {
 import { resolvePackageRegistry } from '#cli/commands/resolvePackageRegistry.ts';
 
 export interface AddCommandOptions extends PatchPolicyOptions {
-  readonly shard?: boolean;
   readonly public?: boolean;
   readonly ignoreScripts?: boolean;
   branch?: string;
@@ -31,7 +26,6 @@ export interface AddCommandOptions extends PatchPolicyOptions {
   name?: string;
   readonly spec: string;
   readonly pin: boolean;
-  readonly dev: boolean;
   readonly registry?: string;
   readonly force: boolean;
   readonly dryRun: boolean;
@@ -59,8 +53,6 @@ export class AddCommand implements Command {
           ),
         ]);
     }
-    if (this.options.shard && this.options.dev)
-      return this.fail([createInvalidPackageSpecDiagnostic(spec, 'Shards do not support --dev')]);
     if (this.root.selection?.member && this.options.pin)
       return this.fail([createInvalidPackageSpecDiagnostic(spec, 'Only the project can set a --pin override.')]);
     // An unscoped package@workspace: reference also looks like an SCP Git URL.
@@ -122,11 +114,9 @@ export class AddCommand implements Command {
     } catch (error) {
       return invalid(error instanceof Error ? error.message : String(error));
     }
-    if (this.options.shard && !shard) return this.fail([createPackageKindMismatchDiagnostic(name, 'plugin')]);
     if (original.kind === 'shard' && !shard) return invalid('A shard can depend only on other shards.');
-    if (shard && this.options.dev) return invalid('Shards do not support --dev');
-    const existing = findDeclaredDependency(original, name, shard);
-    const bucket = shard ? 'shards' : this.options.dev ? 'devDependencies' : (existing?.bucket ?? 'dependencies');
+    const existing = findDeclaredDependency(original, name);
+    const bucket = existing?.bucket ?? 'dependencies';
     const stagedManifest = new DependencyMutator().addDependency(original, name, dependency, {
       bucket,
       public: this.options.public,
@@ -140,7 +130,7 @@ export class AddCommand implements Command {
   }
 
   private async addLocal(): Promise<number> {
-    const { spec, registry, pin, dev } = this.options;
+    const { spec, registry, pin } = this.options;
     const invalid = (reason: string) => this.fail([createInvalidPackageSpecDiagnostic(spec, reason)]);
     if (registry || pin) return invalid('Local dependencies cannot use --registry or --pin.');
     const folder = resolve(this.root.initCwd ?? this.root.cwd, spec.replace(/^local:/, ''));
@@ -150,24 +140,19 @@ export class AddCommand implements Command {
     if (!source.ok) return this.fail(source.diagnostics);
     const { name, kind } = source.value;
     const shard = kind === 'shard';
-    if (
-      kind === 'project' ||
-      (this.options.shard && !shard) ||
-      (original.value.kind === 'shard' && !shard) ||
-      (shard && dev)
-    )
-      return invalid('Expected a local plugin or a shard in its matching dependency section.');
+    if (kind === 'project' || (original.value.kind === 'shard' && !shard))
+      return invalid('Expected a local plugin or shard. A shard can depend only on other shards.');
     const relativePath = relative(this.root.selection?.member?.directory ?? this.root.cwd, folder)
       .split(sep)
       .join('/');
     const path = relativePath && !relativePath.startsWith('../') ? './' + relativePath : relativePath;
-    const existing = findDeclaredDependency(original.value, name, shard);
+    const existing = findDeclaredDependency(original.value, name);
     const declaration = DependencySchema.safeParse({
       local: path,
       ...(existing?.dependency.path ? { path: existing.dependency.path } : {}),
     });
     if (!declaration.success) return invalid('Use a relative path to another package on the same drive.');
-    const bucket = shard ? 'shards' : dev ? 'devDependencies' : (existing?.bucket ?? 'dependencies');
+    const bucket = existing?.bucket ?? 'dependencies';
     const stagedManifest = new DependencyMutator().addDependency(original.value, name, declaration.data, {
       bucket,
       public: this.options.public,
@@ -191,22 +176,17 @@ export class AddCommand implements Command {
     if (!original.ok) return this.fail(original.diagnostics);
     try {
       const request = { url: git, branch, commit, subdirectory };
-      if (original.value.kind === 'shard' && !this.options.shard) return invalid('Use --shard to add another shard.');
-      const source = this.options.shard
-        ? await acquireGitSource(request, { kind: 'shard' })
-        : await acquireGitSource(request);
+      const source = await acquireGitSource(request, { kind: 'auto' });
+      if (original.value.kind === 'shard' && source.manifest?.kind !== 'shard')
+        return invalid('A shard can depend only on other shards.');
       const inferred =
         'descriptorName' in source ? source.descriptorName.replace(/\.uplugin$/i, '').toLowerCase() : undefined;
       const name = PackageNameSchema.safeParse(alias ?? source.manifest?.name ?? inferred);
       if (!name.success) return invalid('Supply a valid package name with --name');
       if (source.manifest && source.manifest.name !== name.data)
         return invalid('Package name must match the package manifest');
-      const existing = findDeclaredDependency(original.value, name.data, this.options.shard);
-      const bucket = this.options.shard
-        ? 'shards'
-        : this.options.dev
-          ? 'devDependencies'
-          : (existing?.bucket ?? 'dependencies');
+      const existing = findDeclaredDependency(original.value, name.data);
+      const bucket = existing?.bucket ?? 'dependencies';
       const stagedManifest = new DependencyMutator().addDependency(
         original.value,
         name.data,
@@ -220,7 +200,7 @@ export class AddCommand implements Command {
         resolution: {
           originalManifest: original.value,
           stagedManifest,
-          ...(this.options.shard ? { shardTargets: [name.data] } : { updateTargets: [name.data] }),
+          updateTargets: [name.data],
         },
       }).execute();
     } catch (error) {
@@ -242,31 +222,22 @@ export class AddCommand implements Command {
     if (!parsedName.success)
       return this.fail([createInvalidPackageSpecDiagnostic(this.options.spec, 'Invalid package name')]);
     const name = parsedName.data;
-    const declaredShard = findDeclaredDependency(original, name, true);
-    const declaredPlugin = findDeclaredDependency(original, name);
-    const prior = (this.options.shard ? declaredShard : (declaredPlugin ?? declaredShard))?.dependency;
+    const declared = findDeclaredDependency(original, name);
+    const prior = declared?.dependency;
     if (spec.range === undefined && this.options.registry === undefined && prior?.catalog !== undefined)
       return this.addReference(name, 'catalog:' + prior.catalog);
-    // An existing shard can supply the registry alias. The selected registry determines the kind.
-    const useShardRegistry = this.options.shard || (declaredShard !== undefined && !declaredPlugin);
-    const registry = await resolvePackageRegistry(
-      this.root,
-      useShardRegistry ? undefined : original,
-      name,
-      this.options.registry ?? (useShardRegistry ? declaredShard?.dependency.registry : undefined),
-    );
+    // An explicit range edits the declared source. A bare name still needs
+    // the usual ambiguity check when two registries offer the same package.
+    const declaredRegistry = prior && spec.range !== undefined ? (prior.registry ?? DEFAULT_REGISTRY_ALIAS) : undefined;
+    const registry = await resolvePackageRegistry(this.root, original, name, this.options.registry ?? declaredRegistry);
     if (!registry.ok) return this.fail(registry.diagnostics);
     const catalog = this.root.registryCore.getOrCreateRegistry(registry.value);
     if (!catalog.ok) return this.fail(catalog.diagnostics);
     const record = await catalog.value.getPackageManifest(name, registry.value);
     if (!record.ok) return this.fail(record.diagnostics);
     const shard = record.value.kind === 'shard';
-    if (this.options.shard && !shard) return this.fail([createPackageKindMismatchDiagnostic(name, 'plugin')]);
     if (!shard && original.kind === 'shard')
       return this.fail([createInvalidPackageSpecDiagnostic(name, 'A shard can depend only on other shards.')]);
-    if (shard && this.options.dev)
-      return this.fail([createInvalidPackageSpecDiagnostic(name, 'Shards do not support --dev')]);
-    const declared = shard ? declaredShard : declaredPlugin;
     const overrides = original.kind === 'project' ? original.overrides : undefined;
     const declaredOverride = overrides && Object.hasOwn(overrides, name) ? overrides[name] : undefined;
     const override = declaredOverride?.linkOnly ? undefined : declaredOverride;
@@ -286,7 +257,7 @@ export class AddCommand implements Command {
       ...(existing?.path !== undefined ? { path: existing.path } : {}),
     };
     const requiredVersion = spec.range === undefined ? undefined : exactDeclaredVersion(spec.range);
-    const bucket = shard ? 'shards' : this.options.dev ? 'devDependencies' : (declared?.bucket ?? 'dependencies');
+    const bucket = declared?.bucket ?? 'dependencies';
     const pin = this.options.pin;
     const mutator = new DependencyMutator();
     let stagedManifest = mutator.addDependency(original, name, dependency, {
@@ -295,9 +266,9 @@ export class AddCommand implements Command {
       public: this.options.public,
     });
     // Every direct requirement for a package must resolve to the selected source.
-    for (const otherBucket of ['dependencies', 'devDependencies', 'peerDependencies'] as const) {
-      const entries = original[otherBucket];
-      if (shard || otherBucket === bucket || !entries || !Object.hasOwn(entries, name)) continue;
+    for (const otherBucket of ['dependencies', 'peerDependencies'] as const) {
+      const entries = stagedManifest[otherBucket];
+      if (otherBucket === bucket || !entries || !Object.hasOwn(entries, name)) continue;
       const other = entries[name];
       if ((other.registry ?? DEFAULT_REGISTRY_ALIAS) !== registry.value) {
         stagedManifest = mutator.addDependency(
@@ -341,7 +312,7 @@ export class AddCommand implements Command {
         ...(!isDeepStrictEqual(stagedManifest, original) ? { stagedManifest } : {}),
         ...(newRoot && spec.range === undefined ? { bareAdd: { name, bucket, pin } } : {}),
         previousLockfile: lockResult.value,
-        ...(shard ? { shardTargets: [name] } : { updateTargets: [name] }),
+        updateTargets: [name],
         newRoots: newRoot ? [name] : [],
         requiredVersions: requiredVersion === undefined ? undefined : { [name]: requiredVersion },
         nowMs,
@@ -350,7 +321,6 @@ export class AddCommand implements Command {
           [
             this.options.spec,
             ...(this.options.public ? ['--public'] : []),
-            ...(this.options.dev ? ['--dev'] : []),
             ...(this.options.pin ? ['--pin'] : []),
             ...(this.options.registry ? ['--registry', this.options.registry] : []),
             ...(this.options.force ? ['--force'] : []),

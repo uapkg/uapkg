@@ -61,7 +61,7 @@ export class AddPackageVersionPlanner {
 
     const version = candidate.data.versions[request.version];
     if (!this.policy.allowGitDependencies) {
-      for (const bucket of ['dependencies', 'devDependencies', 'peerDependencies', 'shards'] as const) {
+      for (const bucket of ['dependencies', 'peerDependencies'] as const) {
         for (const [dependency, dep] of Object.entries(version[bucket] ?? {})) {
           if (!dep.git) continue;
           const diag = createDiagnostic(
@@ -130,7 +130,12 @@ export class AddPackageVersionPlanner {
     bag.mergeArray(ext.diagnostics);
 
     // Only the new version introduces dependency requirements.
-    const dep = await this.dependencyReachability.validate(request.packageName, request.version, version);
+    const dep = await this.dependencyReachability.validate(
+      request.packageName,
+      request.version,
+      version,
+      nextManifest.kind,
+    );
     bag.mergeArray(dep.diagnostics);
 
     const operation = base

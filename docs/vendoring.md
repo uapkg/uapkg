@@ -17,9 +17,7 @@ Set `vendor` in the root project's `uapkg.json`. It defaults to `false`.
   "vendor": true,
   "dependencies": {
     "inventory": "local:./Plugins/Inventory",
-    "serialization": "^1.0.0"
-  },
-  "shards": {
+    "serialization": "^1.0.0",
     "pricing": "^2.0.0"
   }
 }
@@ -30,7 +28,7 @@ including custom paths. Workspace members and local dependencies remain in
 place. Keep all local sources inside the repository and project. Move plugins
 that need a mount under `Plugins/` or configure an in-project Unreal plugin
 search directory. Remove temporary overrides with `uapkg unlink <package>`.
-These checks also apply to transitive and development dependencies.
+These checks also apply to transitive dependencies and plugin peers.
 
 Review the project changes before committing. Check the distribution terms
 of any third-party sources you intend to share.

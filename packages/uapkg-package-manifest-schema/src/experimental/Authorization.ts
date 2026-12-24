@@ -97,8 +97,7 @@ export function validateLockedExperiments(root: Manifest, lock: Lockfile) {
     }
     for (const id of Object.values(references)) if (shards[id]) authorizeDependency(owner, shards[id]);
   }
-  for (const bucket of [root.dependencies, root.devDependencies, root.peerDependencies])
-    edges(root, Object.keys(bucket ?? {}));
+  for (const bucket of [root.dependencies, root.peerDependencies]) edges(root, Object.keys(bucket ?? {}));
   edges(root, [], lock.rootShards);
   for (const [name, member] of Object.entries(lock.workspaces?.members ?? {})) {
     const child = member.shardId ? shards[member.shardId] : plugins.get(name);

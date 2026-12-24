@@ -57,7 +57,7 @@ const read = (...parts: string[]) => readFile(path(...parts), 'utf8');
 const manifest = (folder = destination, link?: string) =>
   ProjectManifestSchema.parse({
     ...project,
-    shards: { common: '^1' },
+    dependencies: { common: '^1' },
     overrides: {
       common: { version: '2.0.0', path: 'Vendor/Unused', link: '../DoesNotExist' },
       [rule]: { version: '1.0.0', path: folder || undefined, link },
@@ -207,7 +207,7 @@ it('gives colliding sources separate paths and reuses the short path when the ot
       kind: 'shard',
       shardType: 'embedded',
       build: { privateShards: ['common'] },
-      shards: { common: '*' },
+      dependencies: { common: '*' },
     }),
   );
   const { local, integrity } = await readLocalPackage(workspace, 'pricing', 'pricing', 'shard');
@@ -229,7 +229,7 @@ it('gives colliding sources separate paths and reuses the short path when the ot
     },
   });
   const config = {
-    manifest: ProjectManifestSchema.parse({ ...project, shards: { common: '*', pricing: 'local:./pricing' } }),
+    manifest: ProjectManifestSchema.parse({ ...project, dependencies: { common: '*', pricing: 'local:./pricing' } }),
   };
   const cache = 'Plugins/uapkg/.shards/common';
   const short = cache + '/1.0.0-11111111';
@@ -312,7 +312,7 @@ it('compiles one copy when two version links and a local shard share a physical 
         name,
         version: '1.0.0',
         build: { privateShards: ['common'] },
-        shards: { common: '*' },
+        dependencies: { common: '*' },
       }),
     );
     const { integrity, local } = await readLocalPackage(workspace, name, name, 'shard');
@@ -347,7 +347,7 @@ it('compiles one copy when two version links and a local shard share a physical 
   });
   const linked = ProjectManifestSchema.parse({
     ...project,
-    shards: { pricing: 'local:./pricing', crafting: 'local:./crafting', common: 'local:../upstream' },
+    dependencies: { pricing: 'local:./pricing', crafting: 'local:./crafting', common: 'local:../upstream' },
     overrides: { 'common@1.1.0': 'link:../upstream', 'common@^2': 'link:../upstream' },
   });
   await successful(graph, null, { manifest: linked });
@@ -365,7 +365,10 @@ it('compiles one copy when two version links and a local shard share a physical 
   expect(removed.local).toBe('../upstream');
   const linkedOnly = { ...graph, rootShards: { pricing: a, crafting: b }, shards: pins };
   await successful(linkedOnly, graph, {
-    manifest: { ...linked, shards: { pricing: linked.shards!.pricing, crafting: linked.shards!.crafting } },
+    manifest: {
+      ...linked,
+      dependencies: { pricing: linked.dependencies!.pricing, crafting: linked.dependencies!.crafting },
+    },
   });
   const rebound = JSON.parse(await read('.uapkg/state/shards/bindings.json'));
   const other = rebound.nodes[pricing].dependencies[0];

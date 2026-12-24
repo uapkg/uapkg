@@ -22,7 +22,7 @@ const versionRecord = {
 
 describe('RegistryVersionSchema', () => {
   it('rejects dependency declarations that need a workspace on the consumer machine', () => {
-    for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'shards']) {
+    for (const field of ['dependencies', 'peerDependencies']) {
       for (const source of ['workspace:*', 'catalog:', 'catalog:legacy', { version: '*', workspace: '*' }]) {
         expect(RegistryVersionSchema.safeParse({ ...versionRecord, [field]: { mesh: source } }).success).toBe(false);
       }
@@ -87,10 +87,11 @@ describe('PackageRegistryManifestSchema', () => {
     expect(PackageRegistryManifestSchema.safeParse({ ...record, kind }).success).toBe(false);
   });
 
-  it.each(['dependencies', 'devDependencies', 'peerDependencies'])('checks %s on every shard version', (bucket) => {
+  it.each(['dependencies', 'peerDependencies'])('checks %s on every shard version', (bucket) => {
     const versions = { ...record.versions, '2.0.0': { ...versionRecord, [bucket]: { mesh: '^1' } } };
     const result = PackageRegistryManifestSchema.safeParse({ ...record, kind: 'shard', versions });
-    expect(result.error?.issues[0]?.path).toEqual(['versions', '2.0.0', bucket]);
+    expect(result.success).toBe(bucket !== 'peerDependencies');
+    if (!result.success) expect(result.error.issues[0]?.path).toEqual(['versions', '2.0.0', bucket]);
     expect(PackageRegistryManifestSchema.safeParse({ ...record, versions }).success).toBe(true);
   });
 

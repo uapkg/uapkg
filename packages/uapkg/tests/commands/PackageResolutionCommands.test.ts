@@ -66,7 +66,6 @@ function fixture(input: Record<string, unknown> = {}, previousLockfile: Lockfile
     new AddCommand(root, {
       spec: 'example',
       pin: false,
-      dev: false,
       force: false,
       dryRun: true,
       outputFormat: 'json',
@@ -128,26 +127,29 @@ describe('package resolution command integration', () => {
     const request = f.packageManifest.installWithReport.mock.calls[0][0];
     expect(request).toMatchObject({
       newRoots: [name],
-      shardTargets: [name],
-      bareAdd: { name, bucket: 'shards', pin: false },
-      stagedManifest: { build: { privateShards: [name] }, shards: { [name]: { version: '*', registry: 'studio' } } },
+      updateTargets: [name],
+      bareAdd: { name, bucket: 'dependencies', pin: false },
+      stagedManifest: {
+        build: { privateShards: [name] },
+        dependencies: { [name]: { version: '*', registry: 'studio' } },
+      },
     });
-    expect(request.stagedManifest?.dependencies).toBeUndefined();
+    expect(request.stagedManifest).not.toHaveProperty('shards');
   });
 
-  it('uses a declared shard registry without requiring the flag again', async () => {
-    const f = fixture({ shards: { example: { version: '^1', registry: 'studio' } } });
-    f.getPackageManifest.mockResolvedValue(ok({ name: 'example', kind: 'shard', versions: {} }));
+  it.each(['plugin', 'shard'] as const)('edits an existing %s range in its declared registry', async (kind) => {
+    const f = fixture({ dependencies: { example: { version: '^1', registry: 'studio' } } });
+    f.getPackageManifest.mockResolvedValue(ok({ name: 'example', kind, versions: {} }));
     expect(await f.add({ spec: 'example@^2' })).toBe(0);
     expect(f.getPackageManifest).toHaveBeenCalledWith('example', 'studio');
     const request = f.packageManifest.installWithReport.mock.calls[0][0];
-    expect(request.stagedManifest?.shards?.example).toEqual({ version: '^2', registry: 'studio' });
-    expect(request.stagedManifest?.dependencies).toBeUndefined();
+    expect(request.stagedManifest?.dependencies?.example).toEqual({ version: '^2', registry: 'studio' });
+    expect(request.stagedManifest).not.toHaveProperty('shards');
   });
 
   it('switches a shard override registry only when explicitly requested, retaining the link and path', async () => {
     const rule = { version: '2.0.0', registry: 'studio', path: 'ThirdParty/Example', link: '../Example' };
-    const f = fixture({ shards: { example: '^1' }, overrides: { example: rule } });
+    const f = fixture({ dependencies: { example: '^1' }, overrides: { example: rule } });
     f.getPackageManifest.mockResolvedValue(ok({ name: 'example', kind: 'shard', versions: {} }));
     expect(await f.add({ spec: 'example@1.1.0' })).toBe(0);
     expect(f.packageManifest.installWithReport.mock.calls[0][0]).toMatchObject({
@@ -276,13 +278,13 @@ describe('package resolution command integration', () => {
 
   it('preserves the range, registry, bucket, path and bytes of an existing bare declaration', async () => {
     const f = fixture({
-      devDependencies: { example: { version: '^1.0.0', registry: 'private', path: 'Plugins/Custom' } },
+      dependencies: { example: { version: '^1.0.0', registry: 'private', path: 'Plugins/Custom' } },
     });
     expect(await f.add({ registry: 'private' })).toBe(0);
     const request = f.packageManifest.installWithReport.mock.calls[0][0];
     expect(request).toMatchObject({ updateTargets: ['example'], newRoots: [], requiredVersions: undefined });
     expect(request).not.toHaveProperty('stagedManifest');
-    expect(f.original.devDependencies?.example.path).toBe('Plugins/Custom');
+    expect(f.original.dependencies?.example.path).toBe('Plugins/Custom');
   });
 
   it('does not bypass cooldown or manufacture a new latest floor when promoting a locked transitive package', async () => {
@@ -333,13 +335,12 @@ describe('package resolution command integration', () => {
     expect(f.original.dependencies?.example.version).toBe('^1.0.0');
   });
 
-  it.each(['plugin', 'shard'] as const)('updates a scoped registry %s by name or exact version', async (kind) => {
+  it('updates a scoped dependency by name or exact version', async () => {
     const name = '@scope/legacy';
-    const shard = kind === 'shard';
-    const bucket = shard ? 'shards' : 'dependencies';
-    const target = shard ? 'shardTargets' : 'updateTargets';
+    const bucket = 'dependencies';
+    const target = 'updateTargets';
     const f = fixture({ [bucket]: { [name]: { version: '^1', registry: 'studio' } } });
-    const options = { shard, force: false, dryRun: true, outputFormat: 'json' } as const;
+    const options = { force: false, dryRun: true, outputFormat: 'json' } as const;
     expect(await new UpdateCommand(f.root, { ...options, specs: [name] }).execute()).toBe(0);
     expect(f.packageManifest.installWithReport.mock.calls[0][0]).toMatchObject({ [target]: [name] });
     expect(await new UpdateCommand(f.root, { ...options, specs: [name + '@2.0.0'] }).execute()).toBe(0);

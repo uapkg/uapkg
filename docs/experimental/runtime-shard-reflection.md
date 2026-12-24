@@ -68,7 +68,7 @@ Use `UENUM() enum class` without an export macro. Keep the normal
 | Caller                                                          | Include                                    | Readable C++ name                                                   |
 | --------------------------------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------- |
 | Inventory's own ordinary C++                                    | `"uapkg/reflection/Inventory.h"`           | `UAPKG_RUNTIME::UInventory`                                         |
-| Shard declaring Inventory in `shards`                           | `"uapkg/deps/@acme/inventory/Inventory.h"` | `deps::org::acme::inventory::UInventory` within its shard namespace |
+| Shard declaring Inventory in `dependencies`                     | `"uapkg/deps/@acme/inventory/Inventory.h"` | `deps::org::acme::inventory::UInventory` within its shard namespace |
 | Game or plugin declaring Inventory and calling `Uapkg.AddShard` | `"uapkg/@acme/inventory/Inventory.h"`      | `uapkg::org::acme::inventory::UInventory`                           |
 
 A shard importing an unscoped package named `inventory` uses
@@ -85,7 +85,7 @@ uses it internally elsewhere. Its Inspector dependency exists only in Editor.
 
 ```json
 {
-  "shards": { "@acme/inventory": "^2.0.0", "inspector": "^1.0.0" },
+  "dependencies": { "@acme/inventory": "^2.0.0", "inspector": "^1.0.0" },
   "build": {
     "conditions": [
       {

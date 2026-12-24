@@ -112,9 +112,7 @@ export class OfficialRegistryPolicyValidator {
     }
 
     this.checkExternalDeps(bag, manifest.dependencies, 'dependencies', manifestPath);
-    this.checkExternalDeps(bag, manifest.devDependencies, 'devDependencies', manifestPath);
     this.checkExternalDeps(bag, manifest.peerDependencies, 'peerDependencies', manifestPath);
-    this.checkExternalDeps(bag, manifest.shards, 'shards', manifestPath);
 
     return bag.toResult({ diagnostics: bag.all() });
   }
@@ -122,7 +120,7 @@ export class OfficialRegistryPolicyValidator {
   private checkExternalDeps(
     bag: DiagnosticBag,
     deps: Record<string, { readonly registry?: string; readonly git?: string }> | undefined,
-    bucket: 'dependencies' | 'devDependencies' | 'peerDependencies' | 'shards',
+    bucket: 'dependencies' | 'peerDependencies',
     manifestPath: string,
   ): void {
     if (!deps) return;

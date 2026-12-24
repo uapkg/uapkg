@@ -16,6 +16,7 @@ import { z } from 'zod';
 export const ClaimedDependencySchema = z
   .object({
     version: VersionRangeSchema,
+    alias: ShardAliasSchema.optional(),
     registry: RegistryNameSchema.optional(),
     git: GitUrlSchema.optional(),
     branch: GitBranchSchema.optional(),
@@ -30,12 +31,6 @@ export const ClaimedDependencySchema = z
         : !value.branch && !value.commit && !value.subdirectory,
     'Git source fields require a Git URL, no registry, version "*", and at most one of branch or commit.',
   );
-
-const claimedShard = ClaimedDependencySchema.safeExtend({ alias: ShardAliasSchema.optional() });
-const claimedShards = z.record(PackageNameSchema, claimedShard) as unknown as z.ZodType<
-  Record<string, z.output<typeof claimedShard>>,
-  Record<string, z.input<typeof claimedShard>>
->;
 
 type ClaimedDependencyRecord = Record<string, z.output<typeof ClaimedDependencySchema>>;
 type ClaimedDependencyRecordInput = Record<string, z.input<typeof ClaimedDependencySchema>>;
@@ -59,19 +54,16 @@ export const PackageClaimsSchema = z
     version: PackageVersionSchema,
     kind: z.enum(['plugin', 'shard']).optional(),
     experimental: ExperimentalSchema.optional(),
-    shards: claimedShards.optional(),
     private: z.boolean(),
     dependencies: ClaimedDependencyRecordSchema,
-    devDependencies: ClaimedDependencyRecordSchema,
-    peerDependencies: ClaimedDependencyRecordSchema,
+    peerDependencies: ClaimedDependencyRecordSchema.refine(
+      (peers) => Object.values(peers).every((dep) => !dep.alias),
+      'A plugin peer cannot declare a shard alias.',
+    ),
   })
   .strict()
   .refine(
-    (claims) =>
-      claims.kind !== 'shard' ||
-      [claims.dependencies, claims.devDependencies, claims.peerDependencies].every(
-        (bucket) => !Object.keys(bucket).length,
-      ),
+    (claims) => claims.kind !== 'shard' || !Object.keys(claims.peerDependencies).length,
     'A shard can depend only on other shards.',
   );
 

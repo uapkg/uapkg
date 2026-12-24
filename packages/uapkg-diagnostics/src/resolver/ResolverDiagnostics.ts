@@ -31,7 +31,7 @@ export type PackageNotFoundDiagnostic = DiagnosticBase<
   }
 >;
 
-/** The package's registry kind conflicts with the requested dependency section. */
+/** The resolved package kind conflicts with its consumer or source. */
 export type PackageKindMismatchDiagnostic = DiagnosticBase<
   'PACKAGE_KIND_MISMATCH',
   {
@@ -180,11 +180,11 @@ export function createPackageKindMismatchDiagnostic(
   return {
     level: 'error',
     code: 'PACKAGE_KIND_MISMATCH',
-    message: `The registry identifies "${packageName}" as a ${actualKind}${context}.`,
+    message: `The package source identifies "${packageName}" as a ${actualKind}${context}.`,
     hint:
       actualKind === 'shard'
-        ? 'Declare this package in "shards".'
-        : 'Declare this plugin in "dependencies". Shards can depend only on other shards.',
+        ? 'Declare shards in "dependencies". Check peer dependencies and overrides.'
+        : 'A shard can depend only on other shards. Check the source, alias and any overrides.',
     data: { packageName, actualKind, ...(chain ? { chain } : {}) },
   };
 }

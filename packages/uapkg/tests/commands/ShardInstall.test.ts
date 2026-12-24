@@ -22,11 +22,48 @@ async function pkg(folder: string, name: string, shards: Record<string, string> 
       kind: 'shard',
       shardType: 'embedded',
       version,
-      shards,
+      dependencies: shards,
       ...(Object.keys(shards).length && { build: { privateShards: Object.keys(shards) } }),
     }),
   );
 }
+it('keeps public shard dependencies available to downstream consumers', async () => {
+  await pkg('tools', 'tools');
+  await pkg('library', 'library');
+  const author = join(root, 'library');
+  await fixtureCli(author, ['add', '../tools', '--public']);
+  const lib = JSON.parse(await readFile(join(author, 'uapkg.json'), 'utf8'));
+  expect(lib.dependencies).toEqual({ tools: 'local:../tools' });
+  expect(lib.build).toEqual({ publicShards: ['tools'] });
+  expect(JSON.parse(await readFile(join(author, 'uapkg.lock'), 'utf8')).rootShards.tools).toBeTruthy();
+  await fixtureCli(author, ['install', '--frozen']);
+  await fixtureCli(game, ['add', '../library']);
+  const lock = await read('uapkg.lock');
+  expect(Object.keys(lock.shards)).toHaveLength(2);
+  expect(lock.shards[lock.rootShards.library].shards.tools).toBeTruthy();
+  await fixtureCli(game, ['install', '--frozen']);
+  await fixtureCli(author, ['remove', 'tools']);
+  const clean = JSON.parse(await readFile(join(author, 'uapkg.json'), 'utf8'));
+  expect(clean.dependencies).toBeUndefined();
+  expect(clean.build).toBeUndefined();
+});
+
+it('handles shards in project bindings, reports, updates and removal', async () => {
+  await pkg('tools', 'tools');
+  await fixtureCli(game, ['add', '../tools']);
+  expect((await read('uapkg.json')).dependencies).toEqual({ tools: 'local:../tools' });
+  expect((await read('.uapkg/state/shards/bindings.json')).consumers[0].shards.tools).toBeTruthy();
+  expect(await fixtureCli(game, ['list'])).not.toContain('not in lockfile');
+  expect(JSON.parse(await fixtureCli(game, ['why', 'tools', '--json'])).data.paths).toHaveLength(1);
+  await pkg('tools', 'tools', {}, '1.1.0');
+  await fixtureCli(game, ['update', 'tools']);
+  const lock = await read('uapkg.lock');
+  expect(lock.shards[lock.rootShards.tools].version).toBe('1.1.0');
+  await fixtureCli(game, ['install', '--frozen']);
+  await fixtureCli(game, ['remove', 'tools']);
+  expect(await read('uapkg.json')).toEqual(project);
+});
+
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'uapkg-shards-'));
   vi.stubEnv(INTERNAL_PROFILE_HOME_ENV, join(root, 'profile'));
@@ -50,7 +87,7 @@ it('infers local shard names, locks nested versions per edge, and keeps dry runs
   expect(await read('uapkg.json')).toEqual(project);
   await expect(read('uapkg.lock')).rejects.toMatchObject({ code: 'ENOENT' });
   await fixtureCli(game, ['add', 'local:../pricing']);
-  await fixtureCli(game, ['add', '../crafting', '--shard']);
+  await fixtureCli(game, ['add', '../crafting']);
   await fixtureCli(game, ['add', '../v2']);
   const lock = await read('uapkg.lock');
   expect(lock.lockfileVersion).toBe(4);
@@ -68,17 +105,17 @@ it('infers local shard names, locks nested versions per edge, and keeps dry runs
   await fixtureCli(game, ['install', '--frozen']);
   await pkg('v1', 'common', {}, '1.1.0');
   await fixtureCli(game, ['install', '--frozen'], 1);
-  await fixtureCli(game, ['update', '--shard', 'crafting']);
+  await fixtureCli(game, ['update', 'crafting']);
   await fixtureCli(game, ['install', '--frozen']);
-  await fixtureCli(game, ['remove', '--shard', 'common', '--dry-run']);
-  expect((await read('uapkg.json')).shards.common).toBe('local:../v2');
-  for (const name of ['crafting', 'pricing', 'common']) await fixtureCli(game, ['remove', '--shard', name]);
+  await fixtureCli(game, ['remove', 'common', '--dry-run']);
+  expect((await read('uapkg.json')).dependencies.common).toBe('local:../v2');
+  for (const name of ['crafting', 'pricing', 'common']) await fixtureCli(game, ['remove', name]);
   expect((await read('uapkg.lock')).shards).toBeUndefined();
   await expect(read('.uapkg/state/shards/bindings.json')).rejects.toMatchObject({ code: 'ENOENT' });
   expect(await readFile(join(root, 'v2', 'include', 'shard.h'), 'utf8')).toContain('edits');
 });
 
-it('follows local plugins and sibling checkouts without activating their dev dependencies', async () => {
+it('follows local plugin peers and sibling shard checkouts', async () => {
   await pkg('common', 'common');
   const inventory = join(game, 'Plugins', 'Inventory');
   const tools = join(root, 'Tools');
@@ -87,9 +124,8 @@ it('follows local plugins and sibling checkouts without activating their dev dep
     kind: 'plugin',
     name: 'inventory',
     version: '1.0.0',
-    dependencies: { tools: 'local:../../../Tools' },
-    devDependencies: { missing: 'local:../missing' },
-    shards: { common: 'local:../../../common' },
+    dependencies: { common: 'local:../../../common' },
+    peerDependencies: { tools: 'local:../../../Tools' },
   };
   await writeFile(join(inventory, 'uapkg.json'), JSON.stringify(plugin));
   await writeFile(join(inventory, 'Inventory.uplugin'), '{}');
@@ -131,7 +167,9 @@ it('initializes shards and disallows plugin dependencies on a shard', async () =
   const plugin = join(root, 'mesh');
   await mkdir(plugin);
   await writeFile(join(plugin, 'uapkg.json'), JSON.stringify({ name: 'mesh', version: '1.0.0', kind: 'plugin' }));
-  expect(await fixtureCli(author, ['add', '../mesh', '--json'], 1)).toContain('matching dependency section');
+  expect(await fixtureCli(author, ['add', '../mesh', '--json'], 1)).toContain(
+    'A shard can depend only on other shards',
+  );
 });
 
 it('requires an explicit type only for shards and writes it on initialization', async () => {
@@ -164,9 +202,9 @@ it.each(['runtime', 'embedded'])(
     await mkdir(join(target, 'src'));
     await writeFile(join(target, 'src/Impl.cpp'), '// implementation');
     await writeFile(join(target, 'include/shard.h'), '#pragma once\nnamespace UAPKG_RUNTIME {}');
-    expect(await fixtureCli(game, ['add', '--shard', '../other', '--public', '--json'], 1)).toContain('--public');
+    expect(await fixtureCli(game, ['add', '../other', '--public', '--json'], 1)).toContain('--public');
     await writeFile(file, JSON.stringify({ ...project, kind: 'shard', shardType }));
-    await fixtureCli(game, ['add', '--shard', '../other']);
+    await fixtureCli(game, ['add', '../other']);
     expect((await read('uapkg.json')).build).toEqual({ privateShards: ['@acme/common'] });
     await fixtureCli(game, ['add', '--public', '../other']);
     const manifest = await read('uapkg.json');
@@ -176,7 +214,7 @@ it.each(['runtime', 'embedded'])(
       { withEditor: false, privateShards: ['@acme/common'], privateDependencyModuleNames: ['Json'] },
     ];
     await writeFile(file, JSON.stringify({ ...manifest, build: { conditions } }));
-    await fixtureCli(game, ['add', '--shard', '../other']);
+    await fixtureCli(game, ['add', '../other']);
     expect((await read('uapkg.json')).build.conditions).toEqual(conditions);
     await fixtureCli(game, ['add', '--public', '../other']);
     expect((await read('uapkg.json')).build.conditions).toEqual([
@@ -184,9 +222,9 @@ it.each(['runtime', 'embedded'])(
       { withEditor: false, publicShards: ['@acme/common'], privateDependencyModuleNames: ['Json'] },
     ]);
 
-    await fixtureCli(game, ['remove', '--shard', '@acme/common']);
+    await fixtureCli(game, ['remove', '@acme/common']);
     const after = await read('uapkg.json');
-    expect(after.shards).toBeUndefined();
+    expect(after.dependencies).toBeUndefined();
     expect(after.build).toEqual({ conditions: [{ withEditor: false, privateDependencyModuleNames: ['Json'] }] });
   },
 );

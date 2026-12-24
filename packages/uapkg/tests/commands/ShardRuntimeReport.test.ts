@@ -32,7 +32,7 @@ it.each([false, true])('reports locked consumers by version and selected workspa
   put('uapkg.json', {
     ...project,
     vendor,
-    shards: { common: 'local:Shards/v1' },
+    dependencies: { common: 'local:Shards/v1' },
     workspaces: ['Plugins/A', 'Plugins/B'],
   });
   for (const [name, version] of [
@@ -45,7 +45,7 @@ it.each([false, true])('reports locked consumers by version and selected workspa
       kind: 'plugin',
       name: name.toLowerCase(),
       version,
-      shards: { pricing: 'local:../../Shards/' + name },
+      dependencies: { pricing: 'local:../../Shards/' + name },
     });
     const common = 'v' + version[0];
     put('Shards/' + name + '/uapkg.json', {
@@ -54,7 +54,7 @@ it.each([false, true])('reports locked consumers by version and selected workspa
       shardType: 'embedded',
       version,
       build: { privateShards: ['common'] },
-      shards: { common: 'local:../' + common },
+      dependencies: { common: 'local:../' + common },
     });
     put('Shards/' + name + '/include/shard.h', '#pragma once\n');
     put('Shards/' + common + '/uapkg.json', { name: 'common', kind: 'shard', shardType: 'runtime', version });
@@ -125,7 +125,7 @@ it.each([false, true])('reports locked consumers by version and selected workspa
 });
 
 it('requires a lock without attempting resolution and handles unavailable build metadata offline', async () => {
-  put('uapkg.json', { ...project, shards: { common: '^1' } });
+  put('uapkg.json', { ...project, dependencies: { common: '^1' } });
   expect((await report(['why', 'UapkgRt_0123456789abcdef'], 1)).diagnostics).toContainEqual(
     expect.objectContaining({ code: 'LOCKFILE_MISSING' }),
   );
@@ -153,7 +153,7 @@ it('requires a lock without attempting resolution and handles unavailable build 
 });
 
 it('finds a local runtime across binding key changes and retires it when the checkout version changes', async () => {
-  put('uapkg.json', { ...project, shards: { common: 'local:Shards/Common' } });
+  put('uapkg.json', { ...project, dependencies: { common: 'local:Shards/Common' } });
   const shard = { name: 'common', kind: 'shard', shardType: 'runtime', version: '1.0.0' };
   put('Shards/Common/uapkg.json', shard);
   put('Shards/Common/include/shard.h', '#pragma once\n');
@@ -175,7 +175,7 @@ it('finds a local runtime across binding key changes and retires it when the che
 });
 
 it('checks registry runtime identities offline and ignores mismatched bindings', async () => {
-  put('uapkg.json', { ...project, shards: { common: '^1' } });
+  put('uapkg.json', { ...project, dependencies: { common: '^1' } });
   const id = 'a'.repeat(64);
   const key = sha256(id).slice(0, 16);
   const runtime = 'UapkgRt_' + key;
@@ -214,7 +214,7 @@ it('checks registry runtime identities offline and ignores mismatched bindings',
 
 it('retains both upstream pins only while their links resolve to the same generated runtime', async () => {
   // The same checkout keeps its module name when it substitutes multiple upstream pins.
-  put('uapkg.json', { ...project, shards: { common: 'local:../Dev' } });
+  put('uapkg.json', { ...project, dependencies: { common: 'local:../Dev' } });
   put('../Dev/uapkg.json', { name: 'common', kind: 'shard', shardType: 'runtime', version: '3.0.0' });
   put('../Dev/include/shard.h', '#pragma once\n');
   put('../Dev/src/Run.cpp', '// shared unit\n');
@@ -223,7 +223,7 @@ it('retains both upstream pins only while their links resolve to the same genera
   expect(runtime).toMatch(/^UapkgRt_[a-f0-9]{16}$/);
   const manifest = {
     ...project,
-    shards: { common: '^1' },
+    dependencies: { common: '^1' },
     overrides: { 'common@^1': 'link:../Dev', 'common@^2': 'link:../Dev' },
   };
   put('uapkg.json', manifest);

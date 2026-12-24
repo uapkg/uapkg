@@ -47,31 +47,26 @@ export async function assertVendorSources(
         throw new Error('Missing vendored local dependency ' + name + ' at ' + current);
     }
   }
-  async function declarations(owner: Manifest, directory: string, development: boolean) {
-    for (const bucket of [
-      owner.dependencies,
-      owner.peerDependencies,
-      owner.shards,
-      development ? owner.devDependencies : undefined,
-    ]) {
+  async function declarations(owner: Manifest, directory: string) {
+    for (const bucket of [owner.dependencies, owner.peerDependencies]) {
       for (const [name, source] of Object.entries(bucket ?? {})) {
         if (source.local) await localPath(name, resolve(directory, source.local));
       }
     }
   }
-  await declarations(manifest, root, true);
+  await declarations(manifest, root);
   for (const [name, entry] of Object.entries(lock.packages)) {
     if (!entry.local) continue;
     const directory = resolve(root, entry.local);
     await localPath(name, directory);
     const pkg = await readLocalPackage(root, entry.local, name, 'plugin', context);
-    await declarations(pkg.manifest, directory, !!pkg.member);
+    await declarations(pkg.manifest, directory);
   }
   for (const entry of Object.values(lock.shards ?? {})) {
     if (!entry.local) continue;
     const directory = resolve(root, entry.local);
     await localPath(entry.name, directory);
     const pkg = await readLocalPackage(root, entry.local, entry.name, 'shard', context);
-    await declarations(pkg.manifest, directory, false);
+    await declarations(pkg.manifest, directory);
   }
 }

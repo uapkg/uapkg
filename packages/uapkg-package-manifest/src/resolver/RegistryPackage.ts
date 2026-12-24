@@ -2,7 +2,7 @@ import { createUnresolvedRegistryDiagnostic, fail, ok, type Result } from '@uapk
 import type { PackageRegistryManifest, RegistryCore } from '@uapkg/registry-core';
 import type { ResolverOptions } from '#package-manifest/contracts/ManifestTypes.ts';
 
-/** Reuse the record that determined the dependency section, scoped to this registry and package. */
+/** Reuse the record that determined the package kind, scoped to this registry and package. */
 export async function readRegistryPackage(
   core: RegistryCore,
   registry: string,

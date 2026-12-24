@@ -105,12 +105,7 @@ export function assertProjectPatchLocation(
       if (override.link) locations.add(override.link);
       if (override.path) locations.add(override.path);
     }
-    for (const bucket of [
-      manifest.shards,
-      manifest.dependencies,
-      manifest.devDependencies,
-      manifest.peerDependencies,
-    ]) {
+    for (const bucket of [manifest.dependencies, manifest.peerDependencies]) {
       for (const [name, declaration] of Object.entries(bucket ?? {})) {
         locations.add(defaultPluginInstallPath(name));
         if (declaration.path) locations.add(declaration.path);

@@ -9,7 +9,7 @@ import {
 /**
  * Which dependency bucket a mutation targets.
  */
-export type DependencyBucket = 'dependencies' | 'devDependencies' | 'peerDependencies' | 'shards';
+export type DependencyBucket = 'dependencies' | 'peerDependencies';
 
 /**
  * Options controlling `addDependency`.
@@ -53,22 +53,22 @@ export class DependencyMutator {
    */
   addDependency(manifest: Manifest, name: string, dep: Dependency, options: AddDependencyOptions = {}): Manifest {
     const declaration = normalizeDependencyDeclaration(dep);
-    const bucket: DependencyBucket = options.bucket ?? 'dependencies';
-    const alias = bucket === 'shards' ? (declaration.alias ?? manifest.shards?.[name]?.alias) : undefined;
+    const bucket: DependencyBucket = options.public ? 'dependencies' : (options.bucket ?? 'dependencies');
+    const alias = declaration.alias ?? manifest[bucket]?.[name]?.alias;
     const next: Manifest = {
       ...manifest,
       [bucket]: { ...manifest[bucket], [name]: alias ? { ...declaration, alias } : declaration },
     } as Manifest;
 
-    if (bucket === 'shards' && next.kind === 'shard') {
-      if (!Object.hasOwn(manifest.shards ?? {}, name)) {
+    if (next.kind === 'shard') {
+      if (!Object.hasOwn(manifest[bucket] ?? {}, name)) {
         const field = options.public ? 'publicShards' : 'privateShards';
         next.build = { ...next.build, [field]: [...(next.build?.[field] ?? []), name] };
       } else if (options.public && next.build) {
-        // Promote existing declarations in place. Never broaden their target filters.
         const build = structuredClone(next.build);
         for (const rule of [build, ...(build.conditions ?? [])]) {
-          if (!rule.privateShards?.includes(name)) continue;
+          if (!rule.publicShards?.includes(name) && !rule.privateShards?.includes(name)) continue;
+          if (rule.publicShards?.includes(name)) continue;
           stripVisibility(rule, name);
           (rule.publicShards ??= []).push(name);
         }
@@ -86,7 +86,7 @@ export class DependencyMutator {
    * Remove a dependency from every bucket. If the manifest is a project, the
    * matching `overrides` entry (if any) is also removed.
    */
-  removeDependency(manifest: Manifest, name: string, shard = false): RemoveDependencyResult {
+  removeDependency(manifest: Manifest, name: string): RemoveDependencyResult {
     let removed = false;
 
     const stripFromBucket = (bucket: DependencyBucket) => {
@@ -97,16 +97,13 @@ export class DependencyMutator {
       return Object.keys(rest).length === 0 ? undefined : rest;
     };
 
-    const next: Manifest = shard
-      ? ({ ...manifest, shards: stripFromBucket('shards') } as Manifest)
-      : ({
-          ...manifest,
-          dependencies: stripFromBucket('dependencies'),
-          devDependencies: stripFromBucket('devDependencies'),
-          peerDependencies: stripFromBucket('peerDependencies'),
-        } as Manifest);
+    const next: Manifest = {
+      ...manifest,
+      dependencies: stripFromBucket('dependencies'),
+      peerDependencies: stripFromBucket('peerDependencies'),
+    } as Manifest;
 
-    if (removed && shard && next.kind === 'shard' && next.build) {
+    if (removed && next.kind === 'shard' && next.build) {
       const build = structuredClone(next.build);
       stripVisibility(build, name);
       if (build.conditions) {
@@ -121,10 +118,6 @@ export class DependencyMutator {
     }
     if (next.kind === 'project') {
       const project = next as ProjectManifest;
-      const otherKind = shard
-        ? [project.dependencies, project.devDependencies, project.peerDependencies]
-        : [project.shards];
-      if (otherKind.some((map) => map && Object.hasOwn(map, name))) return { manifest: next, removed };
       if (project.overrides && Object.hasOwn(project.overrides, name)) {
         const { [name]: _overridden, ...restOverrides } = project.overrides;
         removed = true;

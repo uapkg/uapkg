@@ -76,12 +76,11 @@ export class InstallCommand implements Command {
       this.options.outputFormat === 'json' ? { write() {}, writeLine() {} } : undefined,
     );
 
-    // Trusted roots for verification-gated traversal: the manifest's declared buckets.
+    // Seed plugin verification only with direct plugin declarations.
     const rootDependencies = [
       ...Object.keys(manifest.dependencies ?? {}),
-      ...Object.keys(manifest.devDependencies ?? {}),
       ...Object.keys(manifest.peerDependencies ?? {}),
-    ];
+    ].filter((name) => !Object.hasOwn(lockfile.rootShards ?? {}, name));
 
     const execution = this.root.installer.execute(lockfile, previousLockfile, {
       manifest,

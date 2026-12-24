@@ -450,7 +450,7 @@ ${
         var project = graph.Project;
         var consumer = owner.IsPlugin ? new DirectoryReference(owner.PluginDirectory) : project;
         if (!graph.Consumers.TryGetValue(consumer, out var entry) || !entry.GetObjectField("shards").TryGetStringField(name, out var direct))
-            throw new BuildException($"No uapkg shard '{name}' is bound to {consumer} for {owner.Name}.Build.cs. Declare it under shards in {Path.Combine(consumer.FullName, "uapkg.json")} and run 'uapkg install'. Use the package name, not a C++ alias or transitive dependency.");
+            throw new BuildException($"No uapkg shard '{name}' is bound to {consumer} for {owner.Name}.Build.cs. Declare it under dependencies in {Path.Combine(consumer.FullName, "uapkg.json")} and run 'uapkg install'. Use the package name, not a C++ alias or transitive dependency.");
 
         // Visit each selected edge once per module, even when several AddShard calls form a diamond.
         var selected = Selected.GetOrCreateValue(owner);

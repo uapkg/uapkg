@@ -73,11 +73,7 @@ function view(
 ) {
   const locked = member && lock.workspaces?.members[member.original.name];
   const graph = member
-    ? memberGraph(
-        lock,
-        member,
-        Object.keys({ ...locked?.dependencies, ...locked?.devDependencies, ...locked?.peerDependencies }),
-      )
+    ? memberGraph(lock, member, Object.keys({ ...locked?.dependencies, ...locked?.peerDependencies }))
     : lock;
   const explain = query.command === 'why' ? ancestry(graph, member?.original ?? manifest) : undefined;
   const runtimeTarget =

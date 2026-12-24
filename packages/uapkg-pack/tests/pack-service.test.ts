@@ -63,8 +63,7 @@ describe('PackService', () => {
         kind: 'plugin',
         name: 'pkg',
         version: '1.0.0',
-        dependencies: { mesh: '^1' },
-        shards: { counter: '^2' },
+        dependencies: { mesh: '^1', counter: '^2' },
       };
       fs.writeFileSync(path.join(root, 'uapkg.json'), JSON.stringify(manifest));
       const local = { version: '1.0.0', registry: 'default', integrity: 'sha256:' + 'a'.repeat(64) };
@@ -105,7 +104,7 @@ describe('PackService', () => {
         kind: 'shard',
         shardType: 'embedded',
         build: { privateShards: ['common'] },
-        shards: { common: '^1' },
+        dependencies: { common: '^1' },
       };
       const write = (file: string, text: string) => {
         fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
@@ -201,7 +200,7 @@ describe('PackService', () => {
                   privateDependencyModuleNames: ['Projects'],
                 }
               : { privateShards: ['common'], dynamicallyLoadedModuleNames: ['ImageWrapper'] },
-          shards: { common: '^1' },
+          dependencies: { common: '^1' },
         };
         const ns = shardType === 'runtime' ? 'UAPKG_RUNTIME' : 'UAPKG_EMBEDDED';
         const files: Record<string, string> = {
@@ -264,7 +263,7 @@ describe('PackService', () => {
     try {
       writeBasicPluginFixture(root);
       for (const fields of [
-        { shards: { common: 'local:../Common' } },
+        { dependencies: { common: 'local:../Common' } },
         { dependencies: { mesh: { local: '../Mesh' } } },
         { kind: 'other' },
       ]) {
@@ -454,8 +453,7 @@ describe('PackService', () => {
         JSON.stringify({
           name: 'pkg',
           version: '1.0.0',
-          dependencies: { mesh: '*' },
-          devDependencies: { '@studio/tests': '*' },
+          dependencies: { mesh: '*', '@studio/tests': '*' },
           peerDependencies: { tools: '*' },
         }),
       );

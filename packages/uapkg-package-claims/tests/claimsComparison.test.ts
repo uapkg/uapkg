@@ -46,22 +46,22 @@ describe('compareClaims', () => {
       common: { version: '^2', alias: 'Common' },
       math: { git: 'https://example.com/math.git', branch: 'main', alias: 'VectorMath' },
     };
-    const packaged = packagedClaims({ shards });
-    const registry = registryEntry({ shards });
-    expect(toRegistryDependencyRecordDeclaration(registry.shards)).toEqual(shards);
-    expect(packaged.shards?.math?.alias).toBe('VectorMath');
+    const packaged = packagedClaims({ dependencies: shards });
+    const registry = registryEntry({ dependencies: shards });
+    expect(toRegistryDependencyRecordDeclaration(registry.dependencies)).toEqual(shards);
+    expect(packaged.dependencies?.math?.alias).toBe('VectorMath');
     expect(compareClaims(packaged, claimsFromRegistryVersion(NAME, VERSION, registry)).equal).toBe(true);
     for (const common of ['^2', { version: '^2', alias: 'Other' }]) {
-      const changed = registryEntry({ shards: { ...shards, common } });
+      const changed = registryEntry({ dependencies: { ...shards, common } });
       expect(compareClaims(packaged, claimsFromRegistryVersion(NAME, VERSION, changed)).differences).toMatchObject([
-        { key: 'shards' },
+        { key: 'dependencies' },
       ]);
     }
-    expect(() => registryEntry({ dependencies: shards })).toThrow();
-    expect(() => registryEntry({ shards: { common: { version: '*', alias: 'using' } } })).toThrow();
+    expect(() => registryEntry({ peerDependencies: shards })).toThrow();
+    expect(() => registryEntry({ dependencies: { common: { version: '*', alias: 'using' } } })).toThrow();
   });
   it('validates runtime configuration in the archive and compares its dependency graph with regular shard claims', () => {
-    const declaration = { kind: 'shard', shardType: 'runtime', dependencies: undefined, shards: { runtime: '^2' } };
+    const declaration = { kind: 'shard', shardType: 'runtime', dependencies: { runtime: '^2' } };
     const build = {
       privateShards: ['runtime'],
       publicDependencyModuleNames: ['Json'],
@@ -85,39 +85,38 @@ describe('compareClaims', () => {
         version: VERSION,
         ...declaration,
         build,
-        shards: { runtime: 'local:./Other' },
+        dependencies: { runtime: 'local:./Other' },
       }).ok,
     ).toBe(false);
   });
 
   it('compares shard edges in both directions and rejects package-kind substitution', () => {
     const shards = { counter: '^2', shared: { git: 'https://example.test/shared.git', branch: 'stable' } };
-    const packaged = packagedClaims({ shards });
-    const projected = claimsFromRegistryVersion(NAME, VERSION, registryEntry({ shards }));
+    const packaged = packagedClaims({ dependencies: shards });
+    const projected = claimsFromRegistryVersion(NAME, VERSION, registryEntry({ dependencies: shards }));
     expect(compareClaims(packaged, projected).equal).toBe(true);
-    expect(compareClaims(packagedClaims(), projected).differences.map((d) => d.key)).toEqual(['shards']);
+    expect(compareClaims(packagedClaims(), projected).differences.map((d) => d.key)).toEqual(['dependencies']);
     expect(compareClaims(packaged, claimsFromRegistryVersion(NAME, VERSION, registryEntry())).equal).toBe(false);
     const shard = packagedClaims({
       kind: 'shard',
       shardType: 'embedded',
-      dependencies: undefined,
       build: { privateShards: Object.keys(shards) },
-      shards,
+      dependencies: shards,
     });
-    const entry = registryEntry({ dependencies: undefined, shards });
+    const entry = registryEntry({ dependencies: shards });
     const plugin = claimsFromRegistryVersion(NAME, VERSION, entry);
     expect(compareClaims(shard, plugin).differences.map((d) => d.key)).toEqual(['kind']);
     expect(compareClaims(shard, claimsFromRegistryVersion(NAME, VERSION, entry, 'shard')).equal).toBe(true);
     expect(compareClaims(plugin, claimsFromRegistryVersion(NAME, VERSION, entry, 'plugin')).equal).toBe(true);
   });
 
-  it('rejects remote checkout paths, invalid package kinds and plugin edges on shards', () => {
+  it('rejects remote checkout paths, invalid package kinds and peer edges on shards', () => {
     for (const overrides of [
       { kind: 'unknown' },
       { kind: 'project' },
-      { kind: 'shard', shardType: 'embedded', dependencies: { other: '*' } },
-      { shards: { common: 'local:../Common' } },
-      { shards: { common: { local: '../Common' } } },
+      { kind: 'shard', shardType: 'embedded', peerDependencies: { other: '*' } },
+      { dependencies: { common: 'local:../Common' } },
+      { dependencies: { common: { local: '../Common' } } },
       { dependencies: { mesh: 'link:../Mesh' } },
       { peerDependencies: { mesh: 'local:../Mesh' } },
     ]) {
@@ -136,7 +135,7 @@ describe('compareClaims', () => {
   });
 
   it('treats empty and omitted dependency buckets identically', () => {
-    const packaged = packagedClaims({ devDependencies: {} });
+    const packaged = packagedClaims({ peerDependencies: {} });
     const registry = claimsFromRegistryVersion(NAME, VERSION, registryEntry());
     expect(compareClaims(packaged, registry).equal).toBe(true);
   });

@@ -89,8 +89,10 @@ export async function runWorkspaceLifecycle(input: WorkspaceLifecycleOptions): P
   let complete = !retry && !report.failed.length && !report.skipped.length && !blocked.size;
   const linked = report.linkedPlugins ?? [];
   const host = report.hostDependencies && new Set(report.hostDependencies);
+  const isDirect = (name: string) =>
+    Object.hasOwn(manifest.dependencies ?? {}, name) || Object.hasOwn(manifest.peerDependencies ?? {}, name);
   const directPlugins = linked
-    .filter((link) => Object.hasOwn(manifest.dependencies ?? {}, link.packageName))
+    .filter((link) => isDirect(link.packageName))
     .map((link) => ({ owner: 'dependency/' + link.registryId + '/' + link.packageName, pluginName: link.descriptor }));
   const integrations: { owner: string; definition: IntegrationDefinition }[] = [];
   const retainOwners = new Set<string>();
@@ -175,7 +177,7 @@ export async function runWorkspaceLifecycle(input: WorkspaceLifecycleOptions): P
     try {
       await input.withVerifiedSnapshot(release, async (source) => {
         const owner = `${release.registryId}/${release.packageName}`;
-        if (Object.hasOwn(manifest.dependencies ?? {}, release.packageName)) {
+        if (isDirect(release.packageName)) {
           const descriptors = (await readdir(source, { withFileTypes: true })).filter(
             (f) => f.isFile() && f.name.toLowerCase().endsWith('.uplugin'),
           );

@@ -23,7 +23,7 @@ export {
   RegistryDependencyDeclarationSchema,
   RegistryDependencyLongSchema,
   RegistryDependencySchema,
-  RegistryShardDependencySchema,
+  RegistryPeerDependencySchema,
   RegistryDependencyShortSchema,
   toRegistryDependencyDeclaration,
   toRegistryDependencyRecordDeclaration,
