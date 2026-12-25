@@ -1,6 +1,6 @@
 {
   "name": "@uapkg/installer",
-  "version": "1.11.3",
+  "version": "1.11.4",
   "engines": {
     "node": ">=22"
   },

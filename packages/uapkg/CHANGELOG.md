@@ -1,5 +1,11 @@
 # uapkg
 
+## 1.11.4
+
+### Patch Changes
+
+- [`9c27e7f`](https://github.com/uapkg/uapkg/commit/9c27e7fdecb87aa7f59cddfccaff18ee755c617a) - Fix intermittent crashes in the packaged CLI when packing archives or downloading plugins, shards and release assets. Local version conflicts now identify the checkout and unmet requirements. Vendoring errors identify the affected package and why its source cannot be included.
+
 ## 1.11.3
 
 ### Patch Changes

@@ -1,5 +1,7 @@
 # @uapkg/package-manifest
 
+## 1.11.4
+
 ## 1.11.3
 
 ## 1.11.2
