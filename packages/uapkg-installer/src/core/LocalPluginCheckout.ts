@@ -26,6 +26,8 @@ export interface LocalPluginTarget {
   force?: boolean;
   /** Automatic installs may only recover the exact declared link, never replace a foreign symlink. */
   automatic?: boolean;
+  /** Captured at plan time. Recheck under the switch lock before restoring a release. */
+  restoreIdentity?: string;
 }
 
 export async function checkoutDescriptor(source: string) {
@@ -119,6 +121,49 @@ export function lockedPlugin(lockfile: Lockfile, name: string) {
   return lockfile.packages[PackageNameSchema.parse(name)];
 }
 
+// A temporary checkout can change edges without changing the pinned releases.
+// Walk only the reachable graph, substituting all active links, including the
+// proposed checkout before the link command has written the project's manifest.
+async function checkLinkedCycles(target: LocalPluginTarget, proposed: Manifest) {
+  const path: string[] = [];
+  const done = new Set<string>();
+  async function visit(name: string): Promise<void> {
+    if (done.has(name)) return;
+    const start = path.indexOf(name);
+    if (start >= 0) {
+      throw new Error(
+        'Circular plugin dependency through a development link: ' +
+          [...path.slice(start), name].join(' → ') +
+          '. Remove the cycle or unlink the checkout.',
+      );
+    }
+    path.push(name);
+    const entry = lockedPlugin(target.lockfile, name);
+    let current = name === target.name ? proposed : undefined;
+    const link = activeOverride(target.manifest, name, entry)?.link;
+    if (!current && link) {
+      const file = resolve(target.workspace, link, 'uapkg.json');
+      const stat = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT' || !entry.git?.plain) throw error;
+      });
+      if (stat) {
+        if (!stat.isFile()) throw new Error('Expected a regular plugin manifest in ' + link);
+        current = PluginManifestSchema.parse(JSON.parse(await readFile(file, 'utf8')));
+      }
+    }
+    const children = current
+      ? new Set([...Object.keys(current.dependencies ?? {}), ...Object.keys(current.peerDependencies ?? {})])
+      : Object.keys(entry.dependencies ?? {});
+    for (const child of children) {
+      if (!Object.hasOwn(entry.shards ?? {}, child) && Object.hasOwn(target.lockfile.packages, child))
+        await visit(child);
+    }
+    path.pop();
+    done.add(name);
+  }
+  await visit(target.name);
+}
+
 export async function identifyCheckout(target: LocalPluginTarget, checkout: string) {
   const { workspace, name, lockfile, installPath } = target;
   const entry = lockedPlugin(lockfile, name);
@@ -177,13 +222,26 @@ export async function identifyCheckout(target: LocalPluginTarget, checkout: stri
         }
         const child = Object.hasOwn(lockfile.packages, dependency) ? lockedPlugin(lockfile, dependency) : undefined;
         const override = activeOverride(target.manifest, dependency, child);
-        if (!child || !(await sameRequirement(game, source, child, requirement, entry.registry, override, policy))) {
+        if (
+          !child ||
+          !(await sameRequirement(
+            game,
+            source,
+            child,
+            requirement,
+            entry.registry,
+            override,
+            policy,
+            bucket === manifest.peerDependencies,
+          ))
+        ) {
           throw new Error(
             `The plugin in "${local}" requires a version or source of ${dependency} that is missing from uapkg.lock.\nUpdate the project dependencies before linking ${name}, or declare it using local: to resolve the checkout's own dependencies.`,
           );
         }
       }
     }
+    await checkLinkedCycles(target, manifest);
     await checkPluginShards(game, source, manifest, entry, lockfile, target.manifest);
   }
   return { source, local, descriptor, destination: entryPath };
@@ -233,11 +291,12 @@ export async function checkPluginShards(
 async function sameRequirement(
   workspace: string,
   checkout: string,
-  child: LockDependency & { gitSelectors?: readonly string[] },
+  child: LockDependency,
   requirement: Dependency,
   parentRegistry: string,
   override: ReturnType<typeof activeOverride>,
   policy: SemverSelectionPolicy,
+  peer = false,
 ) {
   if (requirement.local) {
     if (!child.local || override?.git) return false;
@@ -247,6 +306,9 @@ async function sameRequirement(
     return !!requested && relative(resolve(workspace, child.local), requested) === '';
   }
   const effective = override && !override.linkOnly ? override : requirement;
+  if (peer && effective === requirement && !requirement.registry && !requirement.git) {
+    return !child.git?.plain && policy.matches(child.version, requirement.version);
+  }
   const source = effective.git ? effective : undefined;
   if (source) {
     if (

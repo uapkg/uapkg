@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { INTERNAL_PROFILE_HOME_ENV } from '@uapkg/common';
@@ -192,6 +192,45 @@ async function withRegistryProject(
 
 it('restores the patched registry artifact after unlink and reproduces it in a clean frozen game', async () => {
   await withRegistryProject(patchedPluginRoundTrip);
+}, 120000);
+
+it('detects a cycle across linked checkouts while retaining the upstream lock', async () => {
+  await withRegistryProject(async (game, checkout) => {
+    const file = join(game, 'uapkg.json');
+    const base = JSON.parse(await readFile(file, 'utf8'));
+    const plugin = join(checkout, 'uapkg.json');
+    await json(plugin, { ...JSON.parse(await readFile(plugin, 'utf8')), peerDependencies: { terrain: '^1' } });
+    const terrain = join(dirname(checkout), 'terrain');
+    const linked = join(terrain, 'uapkg.json');
+    // The linked terrain checkout removes the back edge. Its upstream release still depends on mesh.
+    await json(linked, { ...JSON.parse(await readFile(linked, 'utf8')), dependencies: {} });
+    await json(file, { ...base, overrides: { mesh: 'link:../MeshTools', terrain: 'link:../terrain' } });
+    await fixtureCli(game, ['install', '--json']);
+    const before = await readFile(join(game, 'uapkg.lock'), 'utf8');
+    expect(JSON.parse(before).packages.terrain.dependencies.mesh).toBe('1.4.2');
+    await json(linked, { ...JSON.parse(await readFile(linked, 'utf8')), dependencies: { mesh: '^1' } });
+    const rejected = await fixtureCli(game, ['install', '--force', '--json'], 1);
+    expect(rejected).toMatch(/mesh → terrain → mesh|terrain → mesh → terrain/);
+    expect(await readFile(join(game, 'uapkg.lock'), 'utf8')).toBe(before);
+  });
+}, 120000);
+
+it('refuses to restore a redirected link at a custom plugin path even with force', async () => {
+  await withRegistryProject(async (game, checkout) => {
+    const file = join(game, 'uapkg.json');
+    const base = JSON.parse(await readFile(file, 'utf8'));
+    const mesh = { version: '1.4.2', path: 'Plugins/Custom/Mesh' };
+    await json(file, { ...base, overrides: { mesh: { ...mesh, link: '../MeshTools' } } });
+    await fixtureCli(game, ['install', '--json']);
+    const dest = join(game, mesh.path);
+    const other = join(dirname(checkout), 'terrain');
+    await rename(dest, dest + '-original');
+    await symlink(other, dest, process.platform === 'win32' ? 'junction' : 'dir');
+    await json(file, { ...base, overrides: { mesh } });
+    expect(await fixtureCli(game, ['install', '--force', '--json'], 1)).toContain('INSTALL_PATH_INVALID');
+    expect(await realpath(dest)).toBe(await realpath(other));
+    expect(await realpath(dest + '-original')).toBe(await realpath(checkout));
+  });
 }, 120000);
 
 it('skips unused or conflicting registry patches only for the requested install', async () => {

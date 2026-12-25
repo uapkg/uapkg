@@ -75,6 +75,17 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   const listedMesh = async () => JSON.parse(await fixtureCli(game, ['list', '--json'])).data.plugins.mesh;
   expect((await listedMesh()).patch).toEqual({ path: relativePatch, state: 'installed' });
 
+  // Editing the manifest should restore a managed checkout exactly as unlink does.
+  await fixtureCli(game, ['link', 'mesh', checkout, '--json']);
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  await fixtureCli(game, ['install', '--dry-run', '--json']);
+  expect(await realpath(installed)).toBe(await realpath(checkout));
+  await fixtureCli(game, ['install', '--json']);
+  expect(await realpath(installed)).not.toBe(await realpath(checkout));
+  expect(await readFile(join(installed, file), 'utf8')).toBe('game patch\n');
+  expect(await readFile(join(checkout, file), 'utf8')).toBe(upstream);
+  expect((await listedMesh()).patch).toEqual({ path: relativePatch, state: 'installed' });
+
   const secondGame = join(dirname(game), 'clean-game');
   await mkdir(secondGame);
   await cp(manifestPath, join(secondGame, 'uapkg.json'));

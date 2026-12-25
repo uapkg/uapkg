@@ -280,6 +280,12 @@ uapkg pack --workspace inventory
 See [Workspaces and catalogs](docs/workspaces.md) for named catalogs, member
 selection and the declarations that ship in an archive.
 
+Git plugin declarations can use different branches or commit pins when they
+resolve to the same commit in the same repository, subdirectory and registry
+context. The lockfile records the selectors together. Frozen installs use the
+locked revision. If an update moves a branch away from another required
+revision, choose one revision with a project override or align the declarations.
+
 ### Override a plugin or shard
 
 Put overrides in the project's `uapkg.json`. They apply to direct and transitive
@@ -339,6 +345,15 @@ use the two-argument form to supply the package name.
 To switch folders, run `uapkg link mesh-tools ../OtherMeshTools`. The project now
 uses that folder and both folders keep their edits. If you edit the `link` path in
 `uapkg.json` directly, run `uapkg install` to apply it.
+
+Removing a temporary plugin link from `overrides` and running `uapkg install`
+restores the managed package and its saved patch. uapkg verifies the recorded
+link identity and destination before switching. A redirected or unowned link
+must be resolved explicitly. Neither workflow edits the checkout.
+
+Linked plugins can use dependencies already present in the lockfile. uapkg
+checks the checkout's dependencies and peers for cycles, including across
+other links. Use `local:` to resolve new dependencies from the checkout.
 
 If the link disappears, run `uapkg link mesh-tools` to reconnect the folder already
 recorded in the project manifest, or `uapkg unlink mesh-tools` to return to the

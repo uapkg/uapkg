@@ -90,6 +90,42 @@ describe('Git dependency resolution', () => {
     });
   });
 
+  it('locks equivalent selectors and detects branch divergence on update', async () => {
+    const resolver = new Resolver(fixture({ widget: { git: url, commit: first } }));
+    const manifest = project({ widget: { git: url, branch: 'main' }, other: '*' });
+    const previousLockfile = graphLock(await resolver.resolve(manifest));
+    expect(previousLockfile.packages[widget].gitSelectors).toEqual(['branch:main', 'commit:' + first]);
+    acquire.mockClear();
+    expect(graphLock(await resolver.resolve(manifest, { previousLockfile, frozen: true }))).toEqual(previousLockfile);
+    expect(acquire.mock.calls.every(([request]) => request.commit === first)).toBe(true);
+    acquire.mockImplementation(async (request) => snapshot('1.2.3', request.commit ?? second));
+    expect(await resolver.resolve(manifest, { previousLockfile, updateTargets: [] })).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'SOURCE_COLLISION' }],
+    });
+  });
+
+  it('keeps source and semver constraints distinct when binding plugin peers', async () => {
+    const resolver = new Resolver(fixture());
+    const root = (peer: unknown) =>
+      ManifestSchema.parse({
+        kind: 'project',
+        name: 'game',
+        version: '1.0.0',
+        dependencies: { widget: { git: url, branch: 'main' } },
+        peerDependencies: { widget: peer },
+      });
+    const compatible = graphLock(await resolver.resolve(root('^1')));
+    expect(compatible.packages[widget].git?.commit).toBe(first);
+    expect((await resolver.resolve(root('^2'))).ok).toBe(false);
+    expect(await resolver.resolve(root({ version: '^1', registry: 'team' }))).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'SOURCE_COLLISION' }],
+    });
+    acquire.mockResolvedValue(snapshot());
+    expect((await resolver.resolve(root('*'))).ok).toBe(false);
+  });
+
   it('locks the resolved revision and reuses it, while an explicit update follows the branch', async () => {
     const resolver = new Resolver(fixture());
     const manifest = project({ widget: { git: url, branch: 'main', subdirectory: 'Plugins/Widget' } });

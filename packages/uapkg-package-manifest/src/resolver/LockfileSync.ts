@@ -47,6 +47,7 @@ export class LockfileSync {
       integrity: node.integrity,
       ...(node.local ? { local: node.local } : {}),
       ...(node.gitTree !== undefined ? { gitTree: node.gitTree } : {}),
+      ...(node.gitSelectors ? { gitSelectors: node.gitSelectors } : {}),
       ...(node.git !== undefined ? { git: node.git } : {}),
       dependencies: Object.keys(childDeps).length > 0 ? childDeps : undefined,
     } as LockDependency;

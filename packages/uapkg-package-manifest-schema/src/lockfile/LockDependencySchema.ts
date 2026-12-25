@@ -33,6 +33,7 @@ export const LockDependencySchema = z.object({
     .optional(),
   shards: z.record(PackageNameSchema, ShardIdSchema).optional(),
   gitTree: GitTreeSchema.optional(),
+  gitSelectors: z.array(z.string().min(1)).nonempty().optional(),
   patch: LockedPatchSchema.optional(),
   override: OverrideSelectorSchema.optional(),
   // Pin the original version used to match each incoming requirement, even after replacement.
@@ -67,7 +68,6 @@ export const LockShardSchema = LockDependencySchema.omit({ dependencies: true })
   .extend({
     name: PackageNameSchema,
     path: InstallPathSchema.optional(),
-    gitSelectors: z.array(z.string().min(1)).nonempty().optional(),
   })
   .strict();
 export type LockShard = z.infer<typeof LockShardSchema>;

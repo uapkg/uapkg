@@ -1,5 +1,5 @@
 import type { PackageName } from '@uapkg/common-schema';
-import type { Dependency } from '@uapkg/package-manifest-schema';
+import type { Dependency, LockDependency } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import type { ResolverOptions } from '#package-manifest/contracts/ManifestTypes.ts';
 import {
@@ -10,6 +10,27 @@ import {
 } from '#package-manifest/git/GitSource.ts';
 import { readRegistryPackage } from '#package-manifest/resolver/RegistryPackage.ts';
 import type { LocalPackage } from '#package-manifest/resolver/LocalPackage.ts';
+
+export function gitSelector(source: { branch?: string; commit?: string }) {
+  return source.commit ? 'commit:' + source.commit.toLowerCase() : source.branch ? 'branch:' + source.branch : 'HEAD';
+}
+
+export function matchesPluginPin(
+  entry: LockDependency | undefined,
+  url: string,
+  subdirectory: string | undefined,
+  selector: string,
+) {
+  const git = entry?.git;
+  return (
+    !!git &&
+    git.url === url &&
+    git.subdirectory === subdirectory &&
+    (!selector.startsWith('commit:') || selector === 'commit:' + git.commit.toLowerCase()) &&
+    (entry.gitSelectors?.includes(selector) ??
+      gitSelector({ branch: git.branch, commit: git.requestedCommit }) === selector)
+  );
+}
 
 // Keep peer constraints separate even when the same plugin also appears in dependencies.
 // Both root manifests and selected releases must contribute every requirement.
@@ -70,21 +91,14 @@ export class DependencySources {
     const shard = id ? lock?.shards?.[id] : undefined;
     if (this.options.frozen && (shard?.overrideInputs || lock?.packages[name as PackageName]?.overrideInputs))
       return !!shard;
-    const selector = dep.commit ? 'commit:' + dep.commit.toLowerCase() : dep.branch ? 'branch:' + dep.branch : 'HEAD';
+    const selector = gitSelector(dep);
     if (
       shard?.git?.url === dep.git &&
       shard.git.subdirectory === dep.subdirectory &&
       shard.gitSelectors?.includes(selector)
     )
       return true;
-    const plugin = lock?.packages[name as PackageName]?.git;
-    if (
-      plugin?.url === dep.git &&
-      plugin.subdirectory === dep.subdirectory &&
-      plugin.branch === dep.branch &&
-      plugin.requestedCommit === dep.commit
-    )
-      return false;
+    if (matchesPluginPin(lock?.packages[name as PackageName], dep.git, dep.subdirectory, selector)) return false;
     if (this.options.frozen) throw new Error('Git declaration for ' + name + ' differs from uapkg.lock.');
     const source = await this.git({
       url: dep.git,

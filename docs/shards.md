@@ -126,8 +126,10 @@ Test the packaged plugin in both Editor and cooked Shipping to catch unguarded u
 Projects and plugins can declare `peerDependencies` for **native plugins**.
 For example, a plugin can declare `"peerDependencies": { "tools": "^1.0.0" }`.
 uapkg selects a compatible plugin if the host has not declared one and records
-the dependency in the lockfile. A compatible host version satisfies the same
-requirement. Incompatible ranges fail during resolution unless the project
+the dependency in the lockfile. A version-only peer accepts a compatible plugin supplied by the host
+through a registry, Git, a local checkout or a workspace member. A Git plugin
+must declare its version to satisfy a range. A peer that specifies a source
+still requires that source. Incompatible ranges fail during resolution unless the project
 explicitly overrides them. This applies to registry, Git and local packages.
 
 A peer is a required constraint on the one plugin version shared by the project.

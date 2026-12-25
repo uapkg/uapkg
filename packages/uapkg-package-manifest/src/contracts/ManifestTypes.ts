@@ -29,6 +29,7 @@ export interface PackageNode {
   readonly overrideInputs?: Record<string, string>;
   readonly shards?: Record<string, Dependency>;
   readonly git?: LockDependency['git'];
+  readonly gitSelectors?: LockDependency['gitSelectors'];
   readonly dependencies: ReadonlyMap<string, PackageNode>;
 }
 

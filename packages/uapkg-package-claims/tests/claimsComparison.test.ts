@@ -41,6 +41,16 @@ function registryEntry(overrides: Partial<Record<string, unknown>> = {}) {
 }
 
 describe('compareClaims', () => {
+  it.each(['dependencies', 'peerDependencies'])(
+    'normalizes default inheritance without erasing named %s sources',
+    (bucket) => {
+      const record = (registry: string) => ({ [bucket]: { bar: { version: '^2', registry } } });
+      const packaged = packagedClaims(record('default'));
+      const claims = (registry: string) => claimsFromRegistryVersion(NAME, VERSION, registryEntry(record(registry)));
+      expect(compareClaims(packaged, claims('default')).equal).toBe(true);
+      expect(compareClaims(packaged, claims('studio')).differences).toMatchObject([{ key: bucket }]);
+    },
+  );
   it('verifies registry and Git shard aliases as part of the mandatory graph', () => {
     const shards = {
       common: { version: '^2', alias: 'Common' },

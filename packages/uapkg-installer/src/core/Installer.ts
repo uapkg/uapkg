@@ -635,7 +635,7 @@ export class Installer {
       if (registry && !registry.ok) return registry;
       const release = this.releases.release(options.manifestRoot, name, locked, registry?.value.id, state.path);
       releases.set(name, release);
-      if (state.checkout) continue;
+      if (state.checkout || state.restoreIdentity) continue;
       if (state.exists && sameLockedSource(previousLockfile?.packages[name], locked)) {
         try {
           const identity = await this.releases.missingReceipt(options.manifestRoot, release);
@@ -904,6 +904,46 @@ export class Installer {
               } catch (error) {
                 outcomes.set(action.packageName, 'failed');
                 failureDiagnostics.push(...this.unexpectedFailure(action.packageName, error).diagnostics);
+              }
+              return;
+            }
+            if (state?.restoreIdentity) {
+              const name = action.packageName;
+              try {
+                await new LocalPluginLinks().unlink(
+                  {
+                    workspace: options.manifestRoot,
+                    name,
+                    lockfile,
+                    manifest: options.manifest,
+                    installPath: action.path,
+                    automatic: true,
+                    restoreIdentity: state.restoreIdentity,
+                  },
+                  undefined,
+                  (use) =>
+                    this.withLockedPluginSnapshot(
+                      options.manifestRoot,
+                      lockfile,
+                      name,
+                      async (root, release) => {
+                        await this.checkDescriptor(runtime, name, root);
+                        await use(root, release);
+                        releases.set(name, release);
+                      },
+                      action.path,
+                    ),
+                  async () => {},
+                );
+                verified.add(name);
+                outcomes.set(name, 'installed');
+              } catch (error) {
+                outcomes.set(name, 'failed');
+                const failure = new DiagnosticBag();
+                failure.addError('PLUGIN_LINK_FAILED', 'Cannot restore ' + name + ': ' + String(error), {
+                  packageName: name,
+                });
+                failureDiagnostics.push(...failure.toFailure().diagnostics);
               }
               return;
             }

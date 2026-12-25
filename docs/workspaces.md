@@ -87,7 +87,9 @@ and module build rules.
 A workspace member can be developed without making it a dependency of the game.
 Use `workspace:` to require the package with that name and kind from this project.
 Missing members, incompatible ranges and self-references fail resolution.
-A registry range still requests the registry source. A plugin name must resolve
+In `dependencies` a registry range still requests the registry source.
+A version-only plugin peer can use a compatible workspace member. Use an explicit
+`workspace:` peer when that member is required. A plugin name must resolve
 to a single source and version for the project. Shards can have multiple versions.
 
 Use `catalog:` or `catalog:default` to look up the dependency name in `catalog`.

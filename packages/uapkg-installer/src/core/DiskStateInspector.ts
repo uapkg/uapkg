@@ -32,6 +32,7 @@ export interface DiskStateEntry {
   readonly hasManifest: boolean;
   readonly installedName?: PackageName;
   readonly installedVersion?: PackageVersion;
+  readonly restoreIdentity?: string;
   readonly checkout?: { local: string; descriptor: string; installedPath: string; linked: boolean };
   readonly local?: LocalPlugin;
 }
@@ -195,6 +196,17 @@ export class DiskStateInspector {
         if (mount && relative(resolve(manifestRoot, mount.path), resolve(manifestRoot, relPath)) === '') {
           // Switching back to a managed release. The verified mount is retired only after source verification.
           result.set(name, { path: relPath, exists: false, hasManifest: false });
+          continue;
+        }
+        const restoreIdentity = await new LocalPluginLinks().pendingRestore({
+          workspace: manifestRoot,
+          name: pkgName,
+          lockfile,
+          installPath: relPath,
+          manifest,
+        });
+        if (restoreIdentity) {
+          result.set(name, { path: relPath, exists: false, hasManifest: false, restoreIdentity });
           continue;
         }
         const absPath = await workspaceInstallPath(manifestRoot, relPath);

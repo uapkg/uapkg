@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
+import { smokeDependencyGraph } from './DependencyGraphSmoke.ts';
 import { managedRuntimeSmokeMajor, smokeManagedRuntime } from './ManagedLifecycleSmoke.ts';
 
 interface Output {
@@ -168,7 +169,7 @@ export async function smokeLifecycle(executable: string, engineArgs: readonly st
           await json(path.join(cache, 'registry', 'packages', record.name[0], record.name + '.json'), record);
       }
     }
-    async function pack(name: string, dependencies: Record<string, string> = {}): Promise<RecordFile> {
+    async function pack(name: string, dependencies: Record<string, unknown> = {}): Promise<RecordFile> {
       const dir = path.join(temp, 'authors', name);
       const out = path.join(temp, name + '.tgz');
       const packed = await run(dir, 'pack', '--outFile', out);
@@ -225,6 +226,15 @@ export async function smokeLifecycle(executable: string, engineArgs: readonly st
     await rejectInstall({ dependencies: { tools, client: 'local:../authors/client' } }, 'LOCAL_VERSION_CONFLICT');
     await rejectInstall({ vendor: true, dependencies: { tools } }, 'VENDOR_SOURCE_INVALID');
 
+    const inherited = { tools: { version, registry: 'default' } };
+    await author('adapter', 'Adapter', { dependencies: inherited });
+    await seed(secondary, [await pack('tools'), await pack('adapter', inherited)]);
+    await smokeDependencyGraph(temp, config(primary), env, async (dir, args, expectedExit = 0) => {
+      const { stdout } = await runWithEnvironment(dir, env, [...args, '--json'], expectedExit);
+      const response: Envelope = JSON.parse(stdout);
+      assert.equal(response.status, expectedExit ? 'error' : 'ok', stdout);
+      return stdout;
+    });
     // Pack and download both kinds of archive with an empty cache.
     const shard = 'smoke-shard';
     const shardDir = path.join(temp, 'authors', shard);

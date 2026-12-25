@@ -1,4 +1,8 @@
-import { dependencyRequirements, DependencySources } from '#package-manifest/resolver/DependencySources.ts';
+import {
+  dependencyRequirements,
+  DependencySources,
+  gitSelector,
+} from '#package-manifest/resolver/DependencySources.ts';
 import { authorizePluginGraph } from '#package-manifest/resolver/ExperimentalDependencies.ts';
 import { DEFAULT_PACKAGE_MINIMUM_RELEASE_AGE, parseReleaseAgeMilliseconds } from '@uapkg/common';
 import { experimentClaims, DEFAULT_REGISTRY_ALIAS } from '@uapkg/common-schema';
@@ -390,7 +394,9 @@ export class Resolver {
         );
         if (warning) diagnostics.push(warning);
       }
+      const selectors = new Set(demand.requirements.flatMap((item) => (item.source ? [gitSelector(item.source)] : [])));
       const node: PackageNode = {
+        ...(selectors.size > 1 ? { gitSelectors: [...selectors].sort() } : {}),
         ...(demand.selector ? { override: demand.selector } : {}),
         ...(Object.keys(inputs).length ? { overrideInputs: inputs } : {}),
         name: demand.name,

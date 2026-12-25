@@ -23,7 +23,12 @@ import {
 import semver from 'semver';
 import { OverrideSelection } from '#package-manifest/resolver/OverrideSelection.ts';
 import type { LocalPackage } from '#package-manifest/resolver/LocalPackage.ts';
-import { dependencyRequirements, DependencySources } from '#package-manifest/resolver/DependencySources.ts';
+import {
+  dependencyRequirements,
+  DependencySources,
+  gitSelector,
+  matchesPluginPin,
+} from '#package-manifest/resolver/DependencySources.ts';
 import { catalogInputKey } from '#package-manifest/resolver/WorkspaceLock.ts';
 import type { ResolverOptions } from '#package-manifest/contracts/ManifestTypes.ts';
 import type { GitSourceSnapshot } from '#package-manifest/git/GitSource.ts';
@@ -112,6 +117,7 @@ export class ResolutionSearch {
   private readonly policy = new SemverSelectionPolicy();
   private readonly manifests = new Map<string, Promise<Result<PackageRegistryManifest>>>();
   private readonly gitSnapshots = new Map<string, GitSourceSnapshot>();
+  private readonly providers = new Map<string, Requirement>();
   private readonly previous = new Map<string, LockDependency>();
   private readonly potentialDependencies = new Map<string, ReadonlySet<string> | null>();
   private readonly candidateCache = new Map<string, readonly string[]>();
@@ -135,6 +141,9 @@ export class ResolutionSearch {
   ) {
     for (const [name, entry] of Object.entries(options.previousLockfile?.packages ?? {})) {
       if (entry.local === locals.get(name)?.local) this.previous.set(packageIdentity(entry.registry, name), entry);
+    }
+    for (const root of roots) {
+      if (!root.peer || root.source || root.local || root.declaration?.registry) this.providers.set(root.name, root);
     }
     this.targetedRoots = new Set(options.updateTargets);
     const seen = new Set<string>();
@@ -300,12 +309,7 @@ export class ResolutionSearch {
     const source = demand.source!;
     const previous = this.previous.get(packageIdentity(demand.registry, demand.name));
     const old = previous?.git;
-    const same =
-      old &&
-      old.url === source.url &&
-      old.branch === source.branch &&
-      old.requestedCommit === source.commit &&
-      old.subdirectory === source.subdirectory;
+    const same = old && matchesPluginPin(previous, source.url, source.subdirectory, gitSelector(source));
     if (same && previous) this.previous.set(demand.key, previous);
     const updating = demand.requirements.some((item) => this.isUpdating(item));
     const useLock = same && (!updating || this.options.frozen);
@@ -575,6 +579,21 @@ export class ResolutionSearch {
     };
   }
 
+  /** A bare peer supplies a range. Only the host chooses a different provider.
+   * Keep the requesting edge, range and provenance for diagnostics and backtracking. */
+  private bindPeer(item: Requirement): Requirement {
+    if (!item.peer || item.source || item.local || item.declaration?.registry) return item;
+    const provider = this.providers.get(item.name);
+    if (!provider) return item;
+    return {
+      ...item,
+      registry: provider.registry,
+      source: provider.source,
+      local: provider.local,
+      declaration: provider.declaration ?? item.declaration,
+    };
+  }
+
   private async closure(assignments: ReadonlyMap<string, string>): Promise<
     | {
         shardEdges: Map<string, Record<string, Dependency>>;
@@ -588,9 +607,10 @@ export class ResolutionSearch {
     const edges = new Map<string, Set<string>>();
     const expanded = new Set<string>();
     const shardEdges = new Map<string, Record<string, Dependency>>();
+    const gitProviders = new Map<string, string>();
     const queue = [...this.roots];
     for (let index = 0; index < queue.length; index++) {
-      const item = queue[index]!;
+      const item = this.bindPeer(queue[index]!);
       // Plain ranges never silently acquire a workspace source. A plugin
       // cannot have a registry and a workspace provider in the same project.
       const local = this.locals.get(item.name);
@@ -667,7 +687,25 @@ export class ResolutionSearch {
         this.overrides.has(item.name) && !this.locals.has(item.name) ? await this.applyOverride(item) : item;
       if ('diagnostics' in requirement) return requirement;
       const { registry, source } = requirement;
-      const key = packageIdentity(registry, requirement.name, source);
+      let key = packageIdentity(registry, requirement.name, source);
+      // Compare immutable snapshots before sharing a node. Keep each selector on its
+      // incoming edge so frozen installs can reuse pins and updates can detect divergence.
+      if (source) {
+        const repo = JSON.stringify([registry, requirement.name, source.url, source.subdirectory]);
+        const otherKey = gitProviders.get(repo);
+        if (!otherKey) gitProviders.set(repo, key);
+        else if (otherKey !== key) {
+          const other = demands.get(otherKey)!;
+          const current = { key, registry, name: requirement.name, source, requirements: [requirement] };
+          for (const candidate of [other, current]) {
+            const manifest = await this.getManifest(candidate);
+            if (!manifest.ok) return { diagnostics: manifest.diagnostics, involved: this.parents(candidate, demands) };
+          }
+          const first = this.gitSnapshot(otherKey)!;
+          const next = this.gitSnapshot(key)!;
+          if (first.commit === next.commit && first.integrity === next.integrity) key = otherKey;
+        }
+      }
       const contribution = JSON.stringify([
         requirement.root,
         requirement.member,
@@ -679,6 +717,7 @@ export class ResolutionSearch {
         requirement.originalRange,
         requirement.selector,
         requirement.input?.key,
+        source && gitSelector(source),
       ]);
       const incoming = requirements.get(key) ?? new Map<string, Requirement>();
       if (incoming.has(contribution)) continue;
@@ -712,7 +751,7 @@ export class ResolutionSearch {
         selector: prior?.selector ?? requirement.selector,
         name: requirement.name,
         registry,
-        source,
+        source: prior?.source ?? source,
         requirements: [...incoming.values()],
       };
       demands.set(key, demand);

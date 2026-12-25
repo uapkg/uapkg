@@ -1,4 +1,5 @@
 import {
+  DEFAULT_REGISTRY_ALIAS,
   GitBranchSchema,
   GitCommitSchema,
   GitSubdirectorySchema,
@@ -86,7 +87,7 @@ export function normalizeRegistryDependencyDeclaration(
   return {
     version: registryInput.version,
     ...alias,
-    registry: registryInput.registry,
+    registry: registryInput.registry === DEFAULT_REGISTRY_ALIAS ? undefined : registryInput.registry,
   };
 }
 

@@ -526,6 +526,21 @@ export class LocalPluginLinks {
     }
   }
 
+  async pendingRestore(target: LocalPluginTarget) {
+    const dir = await checkStateDirectory(target, false);
+    const saved = await readOptional(join(dir, 'link.json'));
+    if (saved === null) return;
+    if (await entryIdentity(join(dir, 'switch')))
+      throw new Error('Retry uapkg unlink ' + target.name + ' to finish the interrupted switch.');
+    const receipt = JSON.parse(saved) as LinkReceipt;
+    const destination = await workspaceInstallEntry(target.workspace, target.installPath);
+    const origin = await previousLinkPath(target, destination, receipt);
+    await verifyLink(target, origin, receipt);
+    if (!samePath(origin, destination) && (await entryIdentity(destination)))
+      throw new Error('Restore destination is occupied: ' + destination);
+    return receipt.identity;
+  }
+
   async hasState(target: Pick<LocalPluginTarget, 'workspace' | 'name'>): Promise<boolean> {
     const dir = await checkStateDirectory(target, false);
     return !!((await entryIdentity(join(dir, 'switch'))) || (await entryIdentity(join(dir, 'link.json'))));
@@ -790,6 +805,8 @@ export class LocalPluginLinks {
       const save = () => withLock(dirname(dir), commit);
       const saved = await readOptional(join(dir, 'link.json'));
       const destination = await workspaceInstallEntry(target.workspace, target.installPath);
+      if (target.restoreIdentity && (!saved || (JSON.parse(saved) as LinkReceipt).identity !== target.restoreIdentity))
+        throw new Error('Development link receipt changed during install for ' + target.name);
       if (saved === null && !local) {
         if (!preview) await save();
         return { preservedPaths: recovered };
@@ -947,6 +964,8 @@ export class LocalPluginLinks {
       ? undefined
       : await this.planEntry(target, destination, operation, local, false);
     if (target.automatic) {
+      if (target.restoreIdentity && (!prior.symlink || prior.identity !== target.restoreIdentity || other?.identity))
+        throw new Error('Development link or destination changed during install for ' + target.name);
       if (other?.symlink || (prior.symlink && !receipt))
         throw new Error('Plugin link changed during install: ' + destination);
       if (prior.symlink && receipt) await verifyLink(target, origin, receipt);
