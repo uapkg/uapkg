@@ -92,7 +92,13 @@ export class Registry {
   ): Promise<Result<RegistryUpdateResult>> {
     const forced = options?.bypassFreshnessCheck ?? false;
     const cacheStateResult = await this.cacheValidator.inspect();
-    if (!cacheStateResult.ok) return cacheStateResult;
+    if (!cacheStateResult.ok) {
+      // A concurrent clone publishes the checkout before its metadata. Only
+      // diagnose incomplete files after the writer releases the update lock.
+      if (cacheStateResult.diagnostics.some((d) => d.code === 'CACHE_CORRUPT' || d.code === 'CACHE_READ_ERROR'))
+        return this.performUpdate(options?.logicalRegistryName, forced);
+      return cacheStateResult;
+    }
     const cacheState = cacheStateResult.value;
 
     const decision = evaluateSyncPolicy({
@@ -184,7 +190,7 @@ export class Registry {
     const bag = new DiagnosticBag();
     const lock = new RegistryLock(getRegistryLockPath(this.shortId));
 
-    const lockResult = await lock.acquire();
+    const lockResult = await lock.acquire(10_000);
     if (!lockResult.ok) {
       bag.mergeArray(lockResult.diagnostics);
       return bag.toFailure();

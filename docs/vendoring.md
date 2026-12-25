@@ -127,6 +127,11 @@ Keep `uapkg.lock`, manifests and patches. If `.uapkg/state/` is lost, run
 `uapkg install --dry-run` to preview recovery, then `uapkg install` or
 `uapkg install --frozen`. Temporary link overrides still prevent frozen installs.
 
+Recover the original graph before moving or removing a shard. If you already
+edited dependencies, restore their previous declarations first. Without the
+installation records, uapkg refuses to remove an unowned shard directory and
+keeps the existing generated runtime modules in place.
+
 uapkg verifies registry or Git sources, reapplies locked patches in staging,
 and compares the expected files with the existing installations. It restores
 missing receipts only for matching packages and links. It leaves unrelated

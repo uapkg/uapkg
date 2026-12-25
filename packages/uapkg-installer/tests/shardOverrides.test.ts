@@ -537,6 +537,42 @@ it('binds a runtime from a development link and preserves unrecorded cache edits
   expect(existsSync(path('.uapkg/state/shard-receipts'))).toBe(false);
 });
 
+it('rejects removal before rewriting default-path bindings when a runtime receipt is missing', async () => {
+  const upstream = join(root, 'upstream');
+  await writeFile(
+    join(upstream, 'uapkg.json'),
+    JSON.stringify({ kind: 'shard', shardType: 'runtime', name: 'common', version: '1.0.0' }),
+  );
+  await writeFile(join(upstream, header), 'namespace UAPKG_RUNTIME {}');
+  await mkdir(join(upstream, 'src'));
+  await writeFile(join(upstream, 'src/Value.cpp'), 'namespace UAPKG_RUNTIME { int Value = 1; }');
+  const graph = lock(
+    LockShardSchema.parse({ ...item, integrity: await gitSnapshotIntegrity(upstream), path: undefined }),
+  );
+  await successful(graph, null, { manifest: manifest('') });
+  const runtime = 'Source/UapkgShardRuntime';
+  const marker = await read(runtime, '.uapkg-generated');
+  const files = await readdir(path(runtime), { recursive: true });
+  expect(files.some((file) => file.endsWith('.Build.cs'))).toBe(true);
+  const source = shardLocations(graph.shards).get(id)!.path;
+  const empty = LockfileSchema.parse({ lockfileVersion: 1, packages: {} });
+  const next = ProjectManifestSchema.parse(project);
+  await rm(path('.uapkg/state'), { recursive: true });
+  for (const flags of [{ dryRun: true }, { force: true }, {}]) {
+    const result = await execute(empty, graph, { manifest: next, ...flags });
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'SHARD_INSTALL_FAILED', message: expect.stringContaining('install --frozen') }),
+    );
+    expect(await read(runtime, '.uapkg-generated')).toBe(marker);
+    expect(await readdir(path(runtime), { recursive: true })).toEqual(files);
+    expect(await gitSnapshotIntegrity(path(source))).toBe(graph.shards![id].integrity);
+  }
+  await successful(graph, graph, { manifest: manifest(''), frozen: true });
+  await successful(empty, graph, { manifest: next });
+  expect(existsSync(path(source))).toBe(false);
+});
+
 it('recovers a patched Git shard at a custom path and preserves unverified changes even with force', async () => {
   const graph = lock(await makePatch());
   const location = shardLocations(graph.shards).get(id)!;

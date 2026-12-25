@@ -1,9 +1,10 @@
-import { readFile, unlink, writeFile } from 'node:fs/promises';
+import { type FileHandle, lstat, mkdir, open, readFile, unlink } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { UnixTimestamp } from '@uapkg/common-schema';
 import {
   createIoErrorDiagnostic,
   createLockAcquisitionFailedDiagnostic,
-  DiagnosticBag,
   fail,
   ok,
   type Result,
@@ -13,124 +14,93 @@ import type { RegistryLockData } from '#registry-core/contracts/RegistryCoreType
 const HEARTBEAT_STALE_SECONDS = 30;
 const HEARTBEAT_INTERVAL_MS = 5_000;
 
-/**
- * File-based lock for registry updates.
- *
- * - Acquire via exclusive create (`wx`).
- * - Maintain heartbeat while owning.
- * - Detect stale from heartbeat timeout.
- * - Never delete another process's valid lock.
- */
+/** File-based lock for registry updates. Only an exclusive create grants ownership. */
 export class RegistryLock {
-  private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  private heartbeatTimer?: ReturnType<typeof setInterval>;
+  private handle?: FileHandle;
 
   constructor(private readonly lockPath: string) {}
 
-  /** Try to acquire the lock. Returns ok(true) if acquired. */
-  async acquire(): Promise<Result<boolean>> {
-    const bag = new DiagnosticBag();
-    const data: RegistryLockData = {
-      pid: process.pid,
-      startedAt: nowTimestamp(),
-      heartbeat: nowTimestamp(),
-    };
-
+  async acquire(waitMs = 0): Promise<Result<boolean>> {
+    const deadline = performance.now() + waitMs;
     try {
-      const { mkdir: mk, writeFile: wf } = await import('node:fs/promises');
-      const { openSync, closeSync } = await import('node:fs');
-      const lockDir = this.lockPath.replace(/[/\\][^/\\]+$/, '');
-      await mk(lockDir, { recursive: true });
-      // Attempt atomic exclusive create
-      const fd = openSync(this.lockPath, 'wx');
-      closeSync(fd);
-      await wf(this.lockPath, JSON.stringify(data), 'utf-8');
-      this.startHeartbeat();
-      return ok(true);
-    } catch {
-      // Lock file exists — check if stale
-      const staleResult = await this.isStale();
-      if (!staleResult.ok) {
-        bag.mergeArray(staleResult.diagnostics);
-        return bag.toFailure();
-      }
-
-      if (staleResult.value) {
-        // Stale lock — take over
-        await this.forceWrite(data);
-        this.startHeartbeat();
+      await mkdir(dirname(this.lockPath), { recursive: true });
+      for (;;) {
+        let handle: FileHandle;
+        try {
+          handle = await open(this.lockPath, 'wx');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          const pid = await this.owner();
+          if (pid === undefined) continue;
+          if (performance.now() >= deadline) return fail([createLockAcquisitionFailedDiagnostic(this.lockPath, pid)]);
+          await delay(50);
+          continue;
+        }
+        this.handle = handle;
+        const startedAt = nowTimestamp();
+        // Write via the original handle. A late heartbeat must never recreate
+        // a released lock or overwrite another process's owner record.
+        const heartbeat = async () => {
+          const data: RegistryLockData = { pid: process.pid, startedAt, heartbeat: nowTimestamp() };
+          await handle.write(JSON.stringify(data), 0);
+        };
+        try {
+          await heartbeat();
+        } catch (error) {
+          await this.release();
+          throw error;
+        }
+        this.heartbeatTimer = setInterval(() => void heartbeat().catch(() => {}), HEARTBEAT_INTERVAL_MS);
+        this.heartbeatTimer.unref();
         return ok(true);
       }
-
-      // Lock is held by another active process
-      const existing = await this.readLock();
-      const ownerPid = existing.ok ? existing.value.pid : -1;
-      bag.add(createLockAcquisitionFailedDiagnostic(this.lockPath, ownerPid));
-      return bag.toFailure();
+    } catch (error) {
+      return fail([createIoErrorDiagnostic(this.lockPath, String(error))]);
     }
   }
 
-  /** Release the lock owned by this process. */
   async release(): Promise<Result<void>> {
-    this.stopHeartbeat();
+    clearInterval(this.heartbeatTimer);
+    const handle = this.handle;
+    if (!handle) return ok(undefined);
+    this.handle = undefined;
     try {
-      await unlink(this.lockPath);
+      try {
+        const owned = await handle.stat({ bigint: true });
+        const current = await lstat(this.lockPath, { bigint: true });
+        if (owned.dev === current.dev && owned.ino === current.ino) await unlink(this.lockPath);
+      } finally {
+        await handle.close();
+      }
       return ok(undefined);
-    } catch (err) {
-      return fail([createIoErrorDiagnostic(this.lockPath, String(err))]);
+    } catch (error) {
+      return fail([createIoErrorDiagnostic(this.lockPath, String(error))]);
     }
   }
 
-  private startHeartbeat(): void {
-    this.heartbeatTimer = setInterval(() => {
-      void this.updateHeartbeat();
-    }, HEARTBEAT_INTERVAL_MS);
-    // Allow process to exit even if timer is running
-    if (this.heartbeatTimer.unref) {
-      this.heartbeatTimer.unref();
-    }
-  }
-
-  private stopHeartbeat(): void {
-    if (this.heartbeatTimer) {
-      clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = undefined;
-    }
-  }
-
-  private async updateHeartbeat(): Promise<void> {
+  /** A new lock can be empty until its owner finishes the first write. */
+  private async owner(): Promise<number | undefined> {
     try {
-      const raw = await readFile(this.lockPath, 'utf-8');
-      const data = JSON.parse(raw) as RegistryLockData;
-      if (data.pid !== process.pid) return; // not our lock
-      const updated: RegistryLockData = { ...data, heartbeat: nowTimestamp() };
-      await writeFile(this.lockPath, JSON.stringify(updated), 'utf-8');
-    } catch {
-      // Best effort
+      const info = await lstat(this.lockPath);
+      if (!info.isFile()) throw new Error('Expected a regular registry lock file.');
+      const raw = await readFile(this.lockPath, 'utf8');
+      let owner: RegistryLockData | undefined;
+      try {
+        owner = JSON.parse(raw) as RegistryLockData;
+      } catch {
+        // Incomplete owner records use the file timestamp until the next poll.
+      }
+      const heartbeat = owner?.heartbeat;
+      const lastSeen = typeof heartbeat === 'number' ? heartbeat : info.mtimeMs / 1000;
+      if (nowTimestamp() - lastSeen <= HEARTBEAT_STALE_SECONDS) return owner?.pid ?? -1;
+      const current = await lstat(this.lockPath);
+      if (info.ino === current.ino && info.mtimeMs === current.mtimeMs) await unlink(this.lockPath);
+      return undefined;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
     }
-  }
-
-  private async isStale(): Promise<Result<boolean>> {
-    const lockResult = await this.readLock();
-    if (!lockResult.ok) {
-      // Can't read → treat as stale
-      return ok(true);
-    }
-    const data = lockResult.value;
-    const elapsed = nowTimestamp() - data.heartbeat;
-    return ok(elapsed > HEARTBEAT_STALE_SECONDS);
-  }
-
-  private async readLock(): Promise<Result<RegistryLockData>> {
-    try {
-      const raw = await readFile(this.lockPath, 'utf-8');
-      return ok(JSON.parse(raw) as RegistryLockData);
-    } catch (err) {
-      return fail([createIoErrorDiagnostic(this.lockPath, String(err))]);
-    }
-  }
-
-  private async forceWrite(data: RegistryLockData): Promise<void> {
-    await writeFile(this.lockPath, JSON.stringify(data), 'utf-8');
   }
 }
 

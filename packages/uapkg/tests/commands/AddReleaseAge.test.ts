@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { INTERNAL_PROFILE_HOME_ENV } from '@uapkg/common';
 import { ok } from '@uapkg/diagnostics';
+import { Installer } from '@uapkg/installer';
 import { getRegistryRepoPath } from '@uapkg/registry-core';
 import { getRegistryPackagePathSegments } from '@uapkg/registry-schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -34,6 +35,14 @@ describe('add with a local registry and project files', () => {
   let project: string;
   let registryRepo: string;
   let root: CompositionRoot;
+  const observeInstall = () => vi.spyOn(Installer.prototype, 'execute');
+  let installs: ReturnType<typeof observeInstall>;
+
+  function preview() {
+    const [lockfile, , options] = installs.mock.lastCall!;
+    expect(options.dryRun).toBe(true);
+    return { lockfile, manifest: options.manifest };
+  }
 
   async function publish(name: string, versions: Record<string, ReturnType<typeof release>>) {
     await writeJson(join(registryRepo, ...getRegistryPackagePathSegments(name)), {
@@ -62,6 +71,7 @@ describe('add with a local registry and project files', () => {
   }
 
   beforeEach(async () => {
+    installs = observeInstall();
     directory = await mkdtemp(join(tmpdir(), 'uapkg-add-'));
     project = join(directory, 'project');
     vi.stubEnv(INTERNAL_PROFILE_HOME_ENV, join(directory, 'profile'));
@@ -186,7 +196,8 @@ describe('add with a local registry and project files', () => {
     expect((await add({ spec: 'mesh', registry: 'studio' })).code).toBe(0);
     const selected = await add({ spec: 'mesh', registry: 'default' });
     expect(selected.code, selected.output).toBe(0);
-    expect(JSON.parse(await readFile(files[1], 'utf8')).packages.mesh.registry).toBe('default');
+    expect(preview().lockfile.packages).toMatchObject({ mesh: { registry: 'default' } });
+    expect(await Promise.all(files.map((path) => readFile(path, 'utf8')))).toEqual(before);
   });
 
   it('keeps an existing private override intact when default lacks the package', async () => {
@@ -206,7 +217,7 @@ describe('add with a local registry and project files', () => {
     expect(JSON.parse(await readFile(manifestPath, 'utf8'))).toEqual(manifest);
   });
 
-  it('writes the selected caret to the declaration and override, reporting the compatible newer major', async () => {
+  it('previews the selected caret and override while reporting the compatible newer major', async () => {
     const { code, output } = await add({ pin: true });
     expect(code, output).toBe(0);
     expect(JSON.parse(output)).toMatchObject({
@@ -219,11 +230,11 @@ describe('add with a local registry and project files', () => {
       },
     });
     const declaration = { version: '^1.4.9', registry: 'studio' };
-    expect(JSON.parse(await readFile(join(project, 'uapkg.json'), 'utf8'))).toMatchObject({
+    expect(preview().manifest).toMatchObject({
       dependencies: { terrain: declaration },
       overrides: { terrain: declaration },
     });
-    expect(JSON.parse(await readFile(join(project, 'uapkg.lock'), 'utf8')).packages).toMatchObject({
+    expect(preview().lockfile.packages).toMatchObject({
       terrain: { version: '1.4.9', registry: 'studio' },
       mesh: { version: '1.0.0' },
     });
@@ -232,17 +243,15 @@ describe('add with a local registry and project files', () => {
   it.each([
     ['terrain', '^1.4.9'],
     ['terrain@*', '*'],
-  ])('explains the holdback for %s in text and saves %s', async (spec, savedRange) => {
+  ])('explains the holdback for %s in text and previews %s', async (spec, savedRange) => {
     const { code, output } = await add({ spec, outputFormat: 'text' });
     expect(code, output).toBe(0);
     for (const detail of ['terrain', '1.4.9', '2.0.0', '3d', /2d\s*23h/]) expect(output).toMatch(detail);
     expect(output).not.toContain('3.0.0');
-    expect(JSON.parse(await readFile(join(project, 'uapkg.json'), 'utf8')).dependencies.terrain.version).toBe(
-      savedRange,
-    );
+    expect(preview().manifest).toMatchObject({ dependencies: { terrain: { version: savedRange } } });
   });
 
-  it('saves the highest compatible version with the new-package opt-out', async () => {
+  it('previews the highest compatible version with the new-package opt-out', async () => {
     await writeJson(join(project, '.uapkg/config.json'), {
       registries: { studio: { url: 'https://example.test/studio' } },
       packages: { resolution: { applyReleaseAgeToNewPackages: false } },
@@ -251,8 +260,8 @@ describe('add with a local registry and project files', () => {
     const { code, output } = await add();
     expect(code, output).toBe(0);
     expect(JSON.parse(output).data.heldBack).toEqual([]);
-    expect(JSON.parse(await readFile(join(project, 'uapkg.json'), 'utf8')).dependencies.terrain.version).toBe('^2.0.0');
-    expect(JSON.parse(await readFile(join(project, 'uapkg.lock'), 'utf8')).packages.terrain.version).toBe('2.0.0');
+    expect(preview().manifest).toMatchObject({ dependencies: { terrain: { version: '^2.0.0' } } });
+    expect(preview().lockfile.packages).toMatchObject({ terrain: { version: '2.0.0' } });
   });
 
   it.each([
@@ -270,7 +279,7 @@ describe('add with a local registry and project files', () => {
     expect(await new UAPKGApplication().run({ ...command, cwd: project }, argv)).toBe(0);
     const report = JSON.parse(output.mock.calls.map(([chunk]) => String(chunk)).join(''));
     expect(report.data.minimumReleaseAge).toBe(age);
-    expect(JSON.parse(await readFile(join(project, 'uapkg.lock'), 'utf8')).packages.terrain.version).toBe(expected);
+    expect(preview().lockfile.packages).toMatchObject({ terrain: { version: expected } });
     expect(await readFile(config, 'utf8')).toBe(saved);
     expect(root.config.get('packages.resolution.minimumReleaseAge')).toBe('3d');
   });
@@ -294,6 +303,7 @@ describe('add with a local registry and project files', () => {
     expect(await Promise.all(files.map((path) => readFile(path, 'utf8')))).toEqual(before);
     const override = await add({ ignoreReleaseAge: true });
     expect(override.code, override.output).toBe(0);
-    expect(JSON.parse(await readFile(files[1], 'utf8')).packages.terrain.version).toBe('2.0.0');
+    expect(preview().lockfile.packages).toMatchObject({ terrain: { version: '2.0.0' } });
+    expect(await Promise.all(files.map((path) => readFile(path, 'utf8')))).toEqual(before);
   });
 });

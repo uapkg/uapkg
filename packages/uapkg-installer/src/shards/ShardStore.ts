@@ -62,7 +62,11 @@ export async function ownedShard(
     onMissing(identity);
     return;
   }
-  if (!info?.isFile()) throw new Error('Unowned shard directory. Move it aside and reinstall: ' + directory);
+  if (!info?.isFile())
+    throw new Error(
+      'Unowned shard directory. If installation records were lost, restore the previous dependency declarations and run "uapkg install --frozen" before changing dependencies. Otherwise move the directory aside and reinstall: ' +
+        directory,
+    );
   const data: Receipt = JSON.parse(await readFile(receipt, 'utf8'));
   if (
     !data.identity ||

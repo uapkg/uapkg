@@ -1,7 +1,7 @@
 import type { Argv } from 'yargs';
 import { createUAPKGCommandLineFactory } from '#cli/cli/UAPKGCommandLine.ts';
 import type { CommandLineSink, UAPKGCommandModule } from '#cli/cli/parsing/contracts/UAPKGCommandModule.ts';
-import { withWorkspaceOption, withPatchPolicyOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
+import { withWorkspaceOption, withInstallOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
 
 export class RemoveCommandModule implements UAPKGCommandModule {
   private readonly factory = createUAPKGCommandLineFactory();
@@ -11,14 +11,13 @@ export class RemoveCommandModule implements UAPKGCommandModule {
       'remove <package>',
       'Remove a dependency from uapkg.json and update installed packages',
       (builder) =>
-        withWorkspaceOption(withPatchPolicyOptions(builder))
+        withWorkspaceOption(withInstallOptions(builder))
           .positional('package', { type: 'string', demandOption: true, describe: 'Package name to remove' })
           .option('ignore-scripts', {
             type: 'boolean',
             default: false,
             describe: 'Skip executable lifecycle hooks and integrations',
           })
-          .option('dry-run', { type: 'boolean', default: false, describe: 'Preview removal' })
           .option('json', { type: 'boolean', default: false, describe: 'Emit JSON on stdout' })
           .option('ignore-release-age', {
             type: 'boolean',

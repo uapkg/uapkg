@@ -9,6 +9,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { smokeDependencyGraph } from './DependencyGraphSmoke.ts';
+import { smokeInstallationSafety } from './InstallationSafetySmoke.ts';
 import { managedRuntimeSmokeMajor, smokeManagedRuntime } from './ManagedLifecycleSmoke.ts';
 
 interface Output {
@@ -155,8 +156,8 @@ export async function smokeLifecycle(executable: string, engineArgs: readonly st
     async function seed(url: string, records: RecordFile[]) {
       // The cache key is the SHA-256 of the sorted identity fields.
       const registryIdentifier = sha256(JSON.stringify({ ref, url }));
-      for (const profile of profiles) {
-        const cache = path.join(profile, 'registry', registryIdentifier.slice(0, 16));
+      const caches = profiles.map((profile) => path.join(profile, 'registry', registryIdentifier.slice(0, 16)));
+      for (const cache of caches) {
         await json(path.join(cache, 'registry.json'), {
           registryIdentifier,
           lastRegistrySyncAt: Math.floor(Date.now() / 1000),
@@ -168,10 +169,15 @@ export async function smokeLifecycle(executable: string, engineArgs: readonly st
         for (const record of records)
           await json(path.join(cache, 'registry', 'packages', record.name[0], record.name + '.json'), record);
       }
+      return caches;
     }
-    async function pack(name: string, dependencies: Record<string, unknown> = {}): Promise<RecordFile> {
+    async function pack(
+      name: string,
+      dependencies: Record<string, unknown> = {},
+      release = version,
+    ): Promise<RecordFile> {
       const dir = path.join(temp, 'authors', name);
-      const out = path.join(temp, name + '.tgz');
+      const out = path.join(temp, name + '-' + release + '.tgz');
       const packed = await run(dir, 'pack', '--outFile', out);
       if (name === leaf) {
         const generated = await readJson(path.join(dir, 'generated-by-prepack.json'));
@@ -179,13 +185,13 @@ export async function smokeLifecycle(executable: string, engineArgs: readonly st
         assert.notEqual(generated.pid, packed.pid);
       }
       const bytes = await fs.readFile(out);
-      const resource = '/assets/' + name + '.tgz';
+      const resource = '/assets/' + path.basename(out);
       artifacts.set(resource, bytes);
       return {
         name,
         packageSource: { type: 'git', url: primary },
         versions: {
-          [version]: {
+          [release]: {
             meta: { publishedAt: 1700000000 },
             gitTree: 'a'.repeat(40),
             private: false,
@@ -228,13 +234,27 @@ export async function smokeLifecycle(executable: string, engineArgs: readonly st
 
     const inherited = { tools: { version, registry: 'default' } };
     await author('adapter', 'Adapter', { dependencies: inherited });
-    await seed(secondary, [await pack('tools'), await pack('adapter', inherited)]);
-    await smokeDependencyGraph(temp, config(primary), env, async (dir, args, expectedExit = 0) => {
+    const toolsRecord = await pack('tools');
+    await seed(secondary, [toolsRecord, await pack('adapter', inherited)]);
+    const runJson = async (dir: string, args: string[], expectedExit = 0) => {
       const { stdout } = await runWithEnvironment(dir, env, [...args, '--json'], expectedExit);
       const response: Envelope = JSON.parse(stdout);
       assert.equal(response.status, expectedExit ? 'error' : 'ok', stdout);
       return stdout;
-    });
+    };
+    await smokeDependencyGraph(temp, config(primary), env, runJson);
+    const safety = origin + '/safety';
+    await author('tools', 'Tools', { version: '1.1.0' });
+    const newer = await pack('tools', {}, '1.1.0');
+    const runtime = path.join(temp, 'authors', 'counter');
+    await json(path.join(runtime, 'uapkg.json'), { kind: 'shard', shardType: 'runtime', name: 'counter', version });
+    await write(path.join(runtime, 'include/shard.h'), '#pragma once\nnamespace UAPKG_RUNTIME {}\n');
+    await write(path.join(runtime, 'src/Counter.cpp'), 'namespace UAPKG_RUNTIME { int Count = 0; }\n');
+    const caches = await seed(safety, [
+      { ...toolsRecord, versions: { ...toolsRecord.versions, ...newer.versions } },
+      { ...(await pack('counter')), kind: 'shard' },
+    ]);
+    await smokeInstallationSafety(temp, config(safety), caches, runJson);
     // Pack and download both kinds of archive with an empty cache.
     const shard = 'smoke-shard';
     const shardDir = path.join(temp, 'authors', shard);

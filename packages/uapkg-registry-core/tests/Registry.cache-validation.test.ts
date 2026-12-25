@@ -1,5 +1,11 @@
-import type { RegistryIdentifier } from '@uapkg/common-schema';
-import { createCacheIdentifierCollisionDiagnostic, fail, ok, type Result } from '@uapkg/diagnostics';
+import type { RegistryIdentifier, UnixTimestamp } from '@uapkg/common-schema';
+import {
+  createCacheCorruptDiagnostic,
+  createCacheIdentifierCollisionDiagnostic,
+  fail,
+  ok,
+  type Result,
+} from '@uapkg/diagnostics';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { Registry, RegistryLock } from '../src/index.ts';
 import type { RegistryCacheState } from '../src/registry/RegistryCacheValidator.ts';
@@ -11,6 +17,31 @@ afterEach(() => {
 });
 
 describe('Registry cache validation boundaries', () => {
+  it('rechecks incomplete metadata under the writer lock and reuses a completed clone', async () => {
+    const acquire = vi.spyOn(RegistryLock.prototype, 'acquire').mockResolvedValue(ok(true));
+    const release = vi.spyOn(RegistryLock.prototype, 'release').mockResolvedValue(ok(undefined));
+    const { registry, inspect, update } = createHarness([
+      fail([createCacheCorruptDiagnostic('/cache', 'no metadata yet')]),
+      ok({ initialized: true, lastRegistrySyncAt: Math.floor(Date.now() / 1000) as UnixTimestamp }),
+    ]);
+    await expect(registry.ensureUpToDate()).resolves.toMatchObject({ ok: true, value: 'AlreadyFresh' });
+    expect(acquire).toHaveBeenCalledOnce();
+    expect(inspect).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenCalledOnce();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('reports persistent corruption under the lock without modifying the repository', async () => {
+    vi.spyOn(RegistryLock.prototype, 'acquire').mockResolvedValue(ok(true));
+    const release = vi.spyOn(RegistryLock.prototype, 'release').mockResolvedValue(ok(undefined));
+    const corrupt = fail([createCacheCorruptDiagnostic('/cache', 'missing metadata')]);
+    const { registry, inspect, update } = createHarness([corrupt, corrupt]);
+    await expect(registry.ensureUpToDate()).resolves.toEqual(corrupt);
+    expect(inspect).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenCalledOnce();
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('rejects an invalid cache before TTL evaluation or Git mutation', async () => {
     const collision = fail([createCacheIdentifierCollisionDiagnostic('/cache', registryId, 'b'.repeat(64))]);
     const { registry, inspect, update } = createHarness([collision]);

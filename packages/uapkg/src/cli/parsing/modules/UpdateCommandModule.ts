@@ -1,7 +1,7 @@
 import type { Argv } from 'yargs';
 import { createUAPKGCommandLineFactory } from '#cli/cli/UAPKGCommandLine.ts';
 import type { CommandLineSink, UAPKGCommandModule } from '#cli/cli/parsing/contracts/UAPKGCommandModule.ts';
-import { withWorkspaceOptions, withPatchPolicyOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
+import { withWorkspaceOptions, withInstallOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
 
 export class UpdateCommandModule implements UAPKGCommandModule {
   private readonly factory = createUAPKGCommandLineFactory();
@@ -11,17 +11,12 @@ export class UpdateCommandModule implements UAPKGCommandModule {
       'update [specs..]',
       'Update dependencies and the lockfile',
       (builder) =>
-        withWorkspaceOptions(withPatchPolicyOptions(builder))
+        withWorkspaceOptions(withInstallOptions(builder))
           .positional('specs', { type: 'string', array: true, describe: 'Package names with optional version ranges' })
           .option('ignore-scripts', {
             type: 'boolean',
             default: false,
             describe: 'Skip executable lifecycle hooks and integrations',
-          })
-          .option('dry-run', {
-            type: 'boolean',
-            default: false,
-            describe: 'Preview installation; the manifest, lockfile, and registry cache may still change',
           })
           .option('json', { type: 'boolean', default: false, describe: 'Emit JSON on stdout' })
           .option('recursive', {

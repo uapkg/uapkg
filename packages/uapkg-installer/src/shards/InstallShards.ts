@@ -234,25 +234,28 @@ export async function inspectShardDestinations(
         throw new Error('Duplicate or overlapping shard installation path: ' + entry.path);
       destinations.add(key);
       if (graph === locations) current.add(key);
-      else await ownedShard(workspace, location);
     }
     if (previous === lock) break;
   }
   const plan = planBindings(lock, linked);
-  if (manifest?.kind === 'project' && manifest.vendor) {
-    // A moved or removed shard will disappear from the next inventory. Check it before publishing new bindings.
-    for (const prior of previousLocations.values()) {
-      if (prior.entry.local || locations.get(prior.id)?.path === prior.path) continue;
-      const saved = await ownedShard(workspace, prior);
-      if (saved && saved.digest !== (await gitSnapshotIntegrity(await shardDestination(workspace, prior)))) {
-        throw new Error(
-          'Modified vendored shard at ' +
-            prior.path +
-            '. Save changes with uapkg patch update before updating or removing ' +
-            prior.entry.name +
-            '.',
-        );
-      }
+  // Check moves and removals before publishing any plugin or generated module.
+  // Only a retained, locked source can recover its missing receipt.
+  for (const prior of previousLocations.values()) {
+    if (prior.entry.local || locations.get(prior.id)?.path === prior.path) continue;
+    const saved = await ownedShard(workspace, prior);
+    if (
+      saved &&
+      manifest?.kind === 'project' &&
+      manifest.vendor &&
+      saved.digest !== (await gitSnapshotIntegrity(await shardDestination(workspace, prior)))
+    ) {
+      throw new Error(
+        'Modified vendored shard at ' +
+          prior.path +
+          '. Save changes with uapkg patch update before updating or removing ' +
+          prior.entry.name +
+          '.',
+      );
     }
   }
   const recoveries = new Map<string, string>();

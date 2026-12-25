@@ -106,6 +106,12 @@ To let teammates build a clean checkout without installing uapkg, set
 `/.uapkg/preserved/` and the [shard navigation](docs/shards.md#navigate-shard-source)
 link `/Source/UapkgIndex` out of Git.
 
+Use `--dry-run` with `install`, `add`, `update`, or `remove` to preview a
+dependency change. The CLI resolves the proposed graph in memory and leaves
+project files unchanged, including manifests, the lockfile, installed packages,
+and vendored files. Registry and Git caches may refresh during resolution.
+Run the command again without `--dry-run` to apply the change.
+
 To choose a different location, set `path` in the project's `uapkg.json`.
 This example uses the default for `mesh` and places a Game Feature plugin under
 `Plugins/GameFeatures/`.

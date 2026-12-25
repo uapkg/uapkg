@@ -91,7 +91,7 @@ export interface ManifestInstallReport {
 }
 
 export interface ManifestInstallOptions extends ResolverOptions {
-  /** Report an interrupted write without running recovery during a preview. */
+  /** Plan in memory without recovering interrupted writes or committing project files. */
   readonly preview?: boolean;
   readonly deferGitWrites?: boolean;
   /** Warn for a valid patch whose exact target is absent from the resolved graph. */

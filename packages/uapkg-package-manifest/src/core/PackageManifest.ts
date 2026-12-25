@@ -428,7 +428,7 @@ export class PackageManifest {
       options.ignorePatchFailures &&
       [...Object.values(lockfile.packages), ...Object.values(lockfile.shards ?? {})].some((entry) => entry.patch);
     let commitFiles: ManifestInstallReport['commitFiles'];
-    if (!operation && (writeManifest || writeLock || canIgnoreFailures)) {
+    if (!operation && !options.preview && (writeManifest || writeLock || canIgnoreFailures)) {
       const writeFiles = async (ignoredPatchFailures: readonly string[] = []): Promise<Result<void>> => {
         let finalLock = lockfile;
         let saveLock = writeLock;
@@ -469,7 +469,6 @@ export class PackageManifest {
         return files.length ? this.installWriter.write(this.manifestRoot, files) : ok(undefined);
       };
       if (
-        (options.preview && (relaxedPatches || !!workspaces)) ||
         canIgnoreFailures ||
         (options.deferGitWrites &&
           (lockfile.lockfileVersion >= SOURCE_LOCKFILE_VERSION ||

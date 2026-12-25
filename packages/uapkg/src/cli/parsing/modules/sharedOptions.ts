@@ -1,7 +1,12 @@
 import type { Argv } from 'yargs';
 
-export function withPatchPolicyOptions<T extends Argv>(parser: T) {
+export function withInstallOptions<T extends Argv>(parser: T) {
   return parser
+    .option('dry-run', {
+      type: 'boolean',
+      default: false,
+      describe: 'Preview changes without writing project files. Registry and Git caches may refresh',
+    })
     .option('ignore-patch-failures', {
       type: 'boolean',
       default: false,

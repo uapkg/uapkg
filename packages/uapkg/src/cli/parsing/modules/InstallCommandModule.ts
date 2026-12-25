@@ -1,7 +1,7 @@
 import type { Argv } from 'yargs';
 import { createUAPKGCommandLineFactory } from '#cli/cli/UAPKGCommandLine.ts';
 import type { CommandLineSink, UAPKGCommandModule } from '#cli/cli/parsing/contracts/UAPKGCommandModule.ts';
-import { withPatchPolicyOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
+import { withInstallOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
 
 export class InstallCommandModule implements UAPKGCommandModule {
   private readonly factory = createUAPKGCommandLineFactory();
@@ -11,7 +11,7 @@ export class InstallCommandModule implements UAPKGCommandModule {
       'install',
       'Install dependencies from uapkg.json',
       (builder) =>
-        withPatchPolicyOptions(builder)
+        withInstallOptions(builder)
           .option('ignore-scripts', {
             type: 'boolean',
             default: false,
@@ -21,11 +21,6 @@ export class InstallCommandModule implements UAPKGCommandModule {
             type: 'boolean',
             default: false,
             describe: 'Install from the existing uapkg.lock without resolving new versions',
-          })
-          .option('dry-run', {
-            type: 'boolean',
-            default: false,
-            describe: 'Preview installation; the lockfile and registry cache may still change',
           })
           .option('json', { type: 'boolean', default: false, describe: 'Emit JSON on stdout' })
           .option('ignore-release-age', {

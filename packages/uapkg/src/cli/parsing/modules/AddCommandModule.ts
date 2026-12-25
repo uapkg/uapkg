@@ -1,7 +1,7 @@
 import type { Argv } from 'yargs';
 import { createUAPKGCommandLineFactory } from '#cli/cli/UAPKGCommandLine.ts';
 import type { CommandLineSink, UAPKGCommandModule } from '#cli/cli/parsing/contracts/UAPKGCommandModule.ts';
-import { withWorkspaceOption, withPatchPolicyOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
+import { withWorkspaceOption, withInstallOptions } from '#cli/cli/parsing/modules/sharedOptions.ts';
 
 export class AddCommandModule implements UAPKGCommandModule {
   private readonly factory = createUAPKGCommandLineFactory();
@@ -11,7 +11,7 @@ export class AddCommandModule implements UAPKGCommandModule {
       'add <source>',
       'Add a dependency to uapkg.json and install it',
       (builder) =>
-        withWorkspaceOption(withPatchPolicyOptions(builder))
+        withWorkspaceOption(withInstallOptions(builder))
           .positional('source', {
             type: 'string',
             describe: 'Package with optional range, workspace: or catalog: reference, Git URL, or local folder',
@@ -45,11 +45,6 @@ export class AddCommandModule implements UAPKGCommandModule {
             type: 'string',
             requiresArg: true,
             describe: 'Registry alias, uses "default" when omitted',
-          })
-          .option('dry-run', {
-            type: 'boolean',
-            default: false,
-            describe: 'Preview installation; the manifest, lockfile, and registry cache may still change',
           })
           .option('json', { type: 'boolean', default: false, describe: 'Emit JSON on stdout' })
           .option('ignore-release-age', {
