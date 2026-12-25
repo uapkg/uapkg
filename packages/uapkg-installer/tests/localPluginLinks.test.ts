@@ -29,8 +29,10 @@ vi.mock(import('node:fs/promises'), async (load) => {
   return { ...fs, link: vi.fn(fs.link), rename: vi.fn(fs.rename), symlink: vi.fn(fs.symlink) };
 });
 
+const publishesDirectly = process.platform === 'win32' || process.platform === 'darwin';
+
 function requireDirectPublication() {
-  if (process.platform !== 'win32')
+  if (!publishesDirectly)
     vi.mocked(link).mockRejectedValueOnce(Object.assign(new Error('hard links unavailable'), { code: 'ENOTSUP' }));
 }
 
@@ -375,8 +377,17 @@ it.each(['Plugins/Mesh', 'Plugins/Relocated'])(
   },
 );
 
-it.skipIf(process.platform === 'win32')(
-  'uses the pre-recorded staged identity for exclusive publication on POSIX',
+it.runIf(publishesDirectly)('publishes the directory link exclusively at its final location', async () => {
+  await links.link(target(), checkout, save);
+  expect(link).not.toHaveBeenCalled();
+  expect(await realpath(installed)).toBe(await realpath(checkout));
+  expect((await links.inspect(target(), checkout)).linked).toBe(true);
+  if (process.platform === 'darwin')
+    expect(await readlink(installed)).toBe(relative(await realpath(dirname(installed)), await realpath(checkout)));
+});
+
+it.skipIf(publishesDirectly)(
+  'uses the pre-recorded staged identity when the platform hard-links symlinks themselves',
   async () => {
     await links.link(target(), checkout, save);
     const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');

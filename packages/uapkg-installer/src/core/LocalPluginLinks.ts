@@ -281,7 +281,10 @@ async function verifyLink(target: OperationTarget, path: string, receipt: LinkRe
 }
 
 async function publishWithStagedIdentity(incoming: string, destination: string): Promise<boolean> {
-  if (process.platform === 'win32') return false; // Windows can use a junction, which cannot be hard-linked.
+  // Darwin's link() follows the staged symlink, whose relative target only makes
+  // sense at the final destination. Windows junctions cannot be hard-linked.
+  // Both platforms use exclusive creation and verify the published link instead.
+  if (process.platform === 'darwin' || process.platform === 'win32') return false;
   try {
     await link(incoming, destination);
     return true;
