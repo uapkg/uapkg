@@ -1,5 +1,11 @@
 # uapkg
 
+## 1.11.6
+
+### Patch Changes
+
+- [`a3109e3`](https://github.com/uapkg/uapkg/commit/a3109e348ae7db384cc43c74949a77cebfdf3a1f) - Keep project files unchanged when previewing dependency changes with `--dry-run`. Check shard ownership before replacing generated Unreal modules, and wait for concurrent registry updates before diagnosing an incomplete cache.
+
 ## 1.11.5
 
 ### Patch Changes

@@ -1,5 +1,7 @@
 # @uapkg/engine-discovery
 
+## 1.11.6
+
 ## 1.11.5
 
 ## 1.11.4
