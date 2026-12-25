@@ -4,8 +4,8 @@ RUN apk add --no-cache ca-certificates git libstdc++ libgcc libatomic libsecret 
 WORKDIR /work
 
 FROM runtime AS qualification
-# readelf is qualification instrumentation, not a product runtime dependency.
-RUN apk add --no-cache binutils bash
+# readelf and the loopback Git fixture are only used during qualification.
+RUN apk add --no-cache binutils bash git-daemon
 
 FROM qualification AS build
 RUN apk add --no-cache tar xz python3 make g++
