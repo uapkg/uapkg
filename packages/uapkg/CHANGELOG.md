@@ -1,5 +1,11 @@
 # uapkg
 
+## 1.11.5
+
+### Patch Changes
+
+- [`78477a7`](https://github.com/uapkg/uapkg/commit/78477a7f0fcd6d10af2bb44775c2423106ecd5e2) - Detect cycles introduced by linked plugins and restore managed files and patches when a link override is removed. Version-only plugin peers can use compatible host providers across sources. Equivalent Git selectors now share a pinned plugin revision. Normalize default registry inheritance consistently when checking package claims.
+
 ## 1.11.4
 
 ### Patch Changes
