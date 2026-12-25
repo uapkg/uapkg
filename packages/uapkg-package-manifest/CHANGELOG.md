@@ -1,5 +1,11 @@
 # @uapkg/package-manifest
 
+## 1.11.7
+
+### Patch Changes
+
+- [`06515a9`](https://github.com/uapkg/uapkg/commit/06515a9318cc46b560af9fdabdb9c5c0d8cc4dfa) - Keep `uapkg why` responsive on deeply shared dependency graphs by counting paths exactly and showing up to 50 examples across resolved instances. Include each dependency's origin and lockfile identity so identical versions from different registries can be distinguished in text and JSON.
+
 ## 1.11.6
 
 ## 1.11.5
