@@ -1253,7 +1253,17 @@ compiled source wrappers in `.uapkg/state/shards/` by default.
 and build directly from a checkout. A consuming plugin requires a host
 with these generated rules available when Unreal compiles its build files.
 
-Run `uapkg list --json` for the locked graph and `uapkg why common` for the paths to each version.
+Run `uapkg list --json` for the locked graph and `uapkg why common` to trace how
+the project depends on `common`. The report shows up to 50 paths, alternating
+between matching instances. When there are more paths it also shows the exact
+total. The registry name and abbreviated shard ID distinguish copies of the
+same version from different registries.
+
+In `uapkg why common --json`, `data.totalPaths` is a decimal string so large
+counts remain exact. `data.truncated` tells you whether the report omitted
+paths. Each step in `data.paths[].path` includes a `kind`, `source` and full
+`id`. Use that ID to look up the plugin in `packages` or the shard in `shards`
+in the lockfile. Registry steps also include the `registry` name.
 Use `uapkg update pricing --recursive` to refresh a dependency and its children,
 or `uapkg remove pricing` to remove the direct requirement.
 Use `--dry-run --json` to preview these changes.

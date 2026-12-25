@@ -100,6 +100,10 @@ it('infers local shard names, locks nested versions per edge, and keeps dry runs
   expect(bindings.nodes[direct.pricing].dependencies).toEqual([direct.common]);
   const why = JSON.parse(await fixtureCli(game, ['why', 'common', '--json']));
   expect(why.data.paths).toHaveLength(3);
+  expect(why.data).toMatchObject({ totalPaths: '3', truncated: false, foundAsRoot: true });
+  const ids: string[] = why.data.paths.map(({ path }: { path: { id: string }[] }) => path.at(-1)!.id);
+  expect(ids.filter((id) => id === lock.rootShards.common)).toHaveLength(2);
+  expect(ids).toContain(lock.shards[lock.rootShards.crafting].shards.common);
   expect(JSON.parse(await fixtureCli(game, ['list', '--json'])).data.shards).toEqual(lock.shards);
   await writeFile(join(root, 'v2', 'include', 'shard.h'), '// edits\nnamespace UAPKG_EMBEDDED {}');
   await fixtureCli(game, ['install', '--frozen']);

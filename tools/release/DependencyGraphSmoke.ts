@@ -22,6 +22,81 @@ async function lock(dir: string) {
   return JSON.parse(await readFile(join(dir, 'uapkg.lock'), 'utf8')).packages;
 }
 
+// Two nodes per layer, each depending on both nodes in the next layer.
+// The final pair resolves the same release from two different registries.
+export async function smokeWhy(temp: string, config: object, shard: string, run: Run) {
+  const dir = join(temp, 'why');
+  const layers = 12;
+  const name = (level: number, side: number) => 'layer' + level + (side ? 'b' : 'a');
+  const folder = (level: number) => (level < 6 ? 'Plugins' : 'Lib');
+  function pair(level: number, from: string) {
+    return Object.fromEntries(
+      [0, 1].map((side) => {
+        const child = name(level, side);
+        return [child, 'local:' + from + folder(level) + '/' + child];
+      }),
+    );
+  }
+  await json(dir, 'Game.uproject', { FileVersion: 3 });
+  await json(join(dir, '.uapkg'), 'config.json', config);
+  await json(dir, 'uapkg.json', { name: 'game', kind: 'project', version, dependencies: pair(0, './') });
+  for (let level = 0; level < layers; level++) {
+    for (const side of [0, 1]) {
+      const pkg = name(level, side);
+      const src = join(dir, folder(level), pkg);
+      const dependencies =
+        level + 1 === layers
+          ? { [shard]: { version, registry: side ? 'secondary' : 'default' } }
+          : pair(level + 1, '../../');
+      if (folder(level) === 'Plugins') {
+        await plugin(src, pkg, { dependencies });
+      } else {
+        await json(src, 'uapkg.json', {
+          name: pkg,
+          version,
+          kind: 'shard',
+          shardType: 'embedded',
+          dependencies,
+          build: { privateShards: Object.keys(dependencies) },
+        });
+        await mkdir(join(src, 'include'), { recursive: true });
+        await writeFile(join(src, 'include/shard.h'), '#pragma once\nnamespace UAPKG_EMBEDDED {}\n');
+      }
+    }
+  }
+  await run(dir, ['install', '--json']);
+  const { shards } = JSON.parse(await readFile(join(dir, 'uapkg.lock'), 'utf8'));
+  const { data } = JSON.parse(await run(dir, ['why', shard, '--json']));
+  assert.equal(data.totalPaths, '4096');
+  assert.equal(data.truncated, true);
+  assert.equal(data.paths.length, 50);
+  const seen = new Set<string>();
+  const origins = new Map<string, string>();
+  for (const { path } of data.paths) {
+    assert.equal(path.length, layers + 1);
+    assert.equal(path[0].kind, 'plugin');
+    assert.equal(path[0].source, 'local');
+    assert.equal(path[6].kind, 'shard');
+    const leaf = path.at(-1);
+    assert.equal(leaf.name, shard);
+    assert.equal(leaf.version, version);
+    assert.equal(leaf.source, 'registry');
+    assert.equal(leaf.registry, shards[leaf.id].registry);
+    origins.set(leaf.registry, leaf.id);
+    seen.add(JSON.stringify(path));
+  }
+  assert.equal(seen.size, 50);
+  assert.deepEqual(new Set(origins.keys()), new Set(['default', 'secondary']));
+  assert.equal(new Set(origins.values()).size, 2);
+  const text = await run(dir, ['why', shard]);
+  assert.match(text, /Showing 50 of 4096 dependency paths/);
+  for (const [registry, id] of origins) assert.ok(text.includes('registry ' + registry + ', ' + id.slice(0, 12)));
+  const missing = JSON.parse(await run(dir, ['why', 'missing', '--json'], 3)).data;
+  assert.equal(missing.totalPaths, '0');
+  assert.equal(missing.truncated, false);
+  assert.deepEqual(missing.paths, []);
+}
+
 // Exercise the actual Git transport and intentionally move the branch after locking it.
 async function gitProject(dir: string, env: NodeJS.ProcessEnv, run: Run) {
   const root = join(dir, 'remotes');
@@ -83,6 +158,9 @@ async function gitProject(dir: string, env: NodeJS.ProcessEnv, run: Run) {
     await json(dir, 'uapkg.json', manifest);
     await run(dir, ['install']);
     assert.equal((await lock(dir)).tools.git.commit, commit);
+    const tools = JSON.parse(await run(dir, ['why', 'tools'])).data.paths[0].path[0];
+    assert.equal(tools.source, 'git');
+    assert.equal(tools.git.commit, commit);
     await plugin(client, 'client', { peerDependencies: { tools: '^2' } });
     assert.match(await run(dir, ['install'], 1), /VERSION_(NOT_FOUND|CONFLICT)/);
     await plugin(client, 'client', { dependencies: { tools: { git: url, commit } } });

@@ -9,7 +9,7 @@ export class WhyCommandModule implements UAPKGCommandModule {
   register(parser: Argv, sink: CommandLineSink): Argv {
     return parser.command(
       'why <package>',
-      'Explain a package dependency or identify a generated UapkgRt_ runtime module',
+      'Show up to 50 dependency paths and their total count, or identify a generated UapkgRt_ runtime module',
       (builder) =>
         withWorkspaceOptions(builder)
           .positional('package', {

@@ -233,7 +233,9 @@ To [ship tests with a package](docs/shards.md#shipping-tests-and-optional-code),
 ordinary Unreal source files and target conditions. All declared packages participate
 in version resolution, even when a target excludes their code.
 
-Use `uapkg list --shards` to see the resolved versions and `uapkg why common --runtime`
+Use `uapkg why common` to trace up to 50 dependency paths to `common` and see
+which registry or checkout supplied each instance. Use `uapkg list --shards`
+to see the resolved versions and `uapkg why common --runtime`
 to see which packages share each runtime. Both reports work offline after installation.
 Shards can use existing Unreal types. Declaring reflected types in a runtime shard
 requires [an experimental opt-in](docs/experimental/runtime-shard-reflection.md).

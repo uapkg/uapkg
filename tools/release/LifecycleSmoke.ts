@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
-import { smokeDependencyGraph } from './DependencyGraphSmoke.ts';
+import { smokeDependencyGraph, smokeWhy } from './DependencyGraphSmoke.ts';
 import { smokeInstallationSafety } from './InstallationSafetySmoke.ts';
 import { managedRuntimeSmokeMajor, smokeManagedRuntime } from './ManagedLifecycleSmoke.ts';
 
@@ -316,6 +316,12 @@ export async function smokeLifecycle(executable: string, engineArgs: readonly st
     records.push(await pack(parent, deps));
     await seed(primary, records);
     await seed(secondary, records);
+    await smokeWhy(
+      temp,
+      config(primary),
+      shard,
+      async (dir, args, exit) => (await runWithEnvironment(dir, env, args, exit)).stdout,
+    );
     const project = path.join(temp, 'game');
     const manifest = path.join(project, 'uapkg.json');
     const descriptor = path.join(project, 'Game.uproject');

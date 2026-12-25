@@ -144,7 +144,16 @@ it('resolves member roots and their dependencies without adding optional plugins
   expect(LockfileSchema.safeParse({ ...lock, lockfileVersion: 4 }).success).toBe(false);
   expect(LockfileSchema.safeParse({ ...lock, workspaces: undefined }).success).toBe(false);
   const why = new WhyGraph();
-  expect(why.explain(resolved, PackageNameSchema.parse('debugger'), 'inventory').paths).toEqual([]);
+  expect(why.explain(resolved, PackageNameSchema.parse('debugger'), 'inventory')).toMatchObject({
+    totalPaths: '0',
+    truncated: false,
+    paths: [],
+  });
+  expect(why.explain(resolved, PackageNameSchema.parse('debugger'), 'optional').paths[0]?.path[0]).toMatchObject({
+    source: 'workspace',
+    kind: 'plugin',
+    id: 'optional',
+  });
   expect(
     why.explain(resolved, PackageNameSchema.parse('debugger'), 'optional').paths[0]?.path.map((e) => e.name),
   ).toEqual(['optional', 'debugger']);
