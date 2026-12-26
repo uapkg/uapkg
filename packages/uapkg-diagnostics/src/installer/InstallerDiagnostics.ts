@@ -76,6 +76,12 @@ export type DiskRemoveFailedDiagnostic = DiagnosticBase<
 >;
 
 export type InstallerDiagnostic =
+  | DiagnosticBase<'PLUGIN_MOUNT_RECOVERY_CONFLICT', { packageName: string; path: string; entry: 'mounted' | 'backup' }>
+  | DiagnosticBase<'PLUGIN_LINK_DISCOVERY_FAILED', { packageName: string }>
+  | DiagnosticBase<
+      'PLUGIN_LINK_DUPLICATE_VISIBLE',
+      { packageName: string; descriptor: string; installPath: string; checkout: string; conflicts: string[] }
+    >
   | DiagnosticBase<'VENDOR_SOURCE_INVALID', { packageName: string; reason: 'external' | 'mount' | 'link' | 'missing' }>
   | DownloadFailedDiagnostic
   | DownloadHttpStatusDiagnostic

@@ -27,6 +27,7 @@ import { checkShardNamespaces, shardAliases } from '#package-manifest/core/Shard
 import { readLocalPackage } from '#package-manifest/resolver/LocalPackage.ts';
 import { type OverrideSelection, overrideWarning } from '#package-manifest/resolver/OverrideSelection.ts';
 import type { DependencySources } from '#package-manifest/resolver/DependencySources.ts';
+import { frozenMismatch, type PinDiagnostic } from '#package-manifest/resolver/DependencyDiagnostics.ts';
 import { catalogInputKey } from '#package-manifest/resolver/WorkspaceLock.ts';
 
 interface Source {
@@ -36,8 +37,8 @@ interface Source {
 
 type Edges = Record<string, string>;
 
-export class ShardKindMismatch extends Error {
-  constructor(readonly diagnostic: PackageKindMismatchDiagnostic) {
+export class ShardResolutionError extends Error {
+  constructor(readonly diagnostic: PackageKindMismatchDiagnostic | PinDiagnostic) {
     super(diagnostic.message);
   }
 }
@@ -137,7 +138,7 @@ export async function resolveShards(
       const expectedIntegrity = pin ? prior?.integrity : undefined;
       const snapshot = await sources.git(request, expectedIntegrity);
       if ('descriptorName' in snapshot)
-        throw new ShardKindMismatch(createPackageKindMismatchDiagnostic(name, 'plugin', pathNames(chain)));
+        throw new ShardResolutionError(createPackageKindMismatchDiagnostic(name, 'plugin', pathNames(chain)));
       diagnostics.push(...ignoredSettingsWarnings(snapshot.manifest));
       if (snapshot.manifest.name !== name)
         throw new Error('Git package declares ' + snapshot.manifest.name + ' instead of ' + name + '.');
@@ -164,13 +165,27 @@ export async function resolveShards(
       const record = await sources.registry(registry, name);
       if (!record.ok) throw new Error(record.diagnostics.map((d) => d.message).join('\n'));
       if (record.value.kind !== 'shard')
-        throw new ShardKindMismatch(createPackageKindMismatchDiagnostic(name, 'plugin', pathNames(chain)));
+        throw new ShardResolutionError(createPackageKindMismatchDiagnostic(name, 'plugin', pathNames(chain)));
       releases = record.value.versions;
       versions.set(key, releases);
     }
     const pin = prior && !prior.local && !prior.git && prior.registry === registry ? prior : undefined;
     const candidates = policy.rankCandidates(Object.keys(releases), [dep.version], pin?.version);
     const locked = pin && candidates.includes(pin.version) ? pin.version : undefined;
+    // In frozen mode a different matching release cannot replace this edge's
+    // pin. Leave missing registry versions and integrity errors to the source checks.
+    if (options.frozen && !locked && candidates.length && (!pin || !policy.matches(pin.version, dep.version))) {
+      const issue = frozenMismatch(
+        name,
+        prior,
+        { kind: 'registry', registry, ranges: [dep.version] },
+        pin ? 'version' : 'source',
+      );
+      throw new ShardResolutionError({
+        ...issue,
+        message: issue.message + ' Requested through ' + pathNames(chain).join(' -> ') + '.',
+      });
+    }
     const version =
       (!update && locked) ||
       (!options.frozen &&
@@ -313,7 +328,7 @@ export async function resolveShards(
           cached ?? (await selectEdge(chain, catalog ?? owner, dep, directory, inherited, prior, update, direct));
         if (catalog !== undefined && !cached) catalogSources.set(catalog, source);
       } catch (error) {
-        if (error instanceof ShardKindMismatch) throw error;
+        if (error instanceof ShardResolutionError) throw error;
         throw new Error(
           'Cannot resolve shard ' +
             pathNames(chain).join(' -> ') +

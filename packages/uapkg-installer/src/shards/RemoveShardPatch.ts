@@ -1,4 +1,5 @@
-import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { createTemporaryDirectory } from '@uapkg/common';
+import { cp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertPatchBase, gitSnapshotIntegrity, patchBase, readProjectPatch } from '@uapkg/package-manifest';
@@ -37,7 +38,7 @@ export async function removeShardPatch(
   if (saved.digest !== entry.patch.digest)
     throw new Error('The shard patch changed. Run "uapkg install" before removing it.');
   await withShardUpstream(core, workspace, entry, async (upstream) => {
-    const staging = await mkdtemp(join(tmpdir(), 'uapkg-shard-patch-'));
+    const staging = await createTemporaryDirectory(join(tmpdir(), 'uapkg-shard-patch-'));
     const before = join(staging, 'before');
     const working = join(staging, 'working');
     try {

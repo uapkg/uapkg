@@ -1,5 +1,21 @@
 # uapkg
 
+## 1.11.8
+
+### Patch Changes
+
+- Give each game its own Unreal binaries, module manifests and generated headers for external local plugins and temporary links. Keep a shared checkout outside Unreal's plugin search paths. Source and content edits stay live. Run `uapkg sync` in each game to refresh copied SDK files or new top-level directories. Plugin authors can declare additional SDK files in `mount.inputs`.
+
+- Detect duplicate Unreal plugins before applying a temporary link, including copies visible through junctions and additional plugin directories. If a mount refresh was interrupted, `PLUGIN_MOUNT_RECOVERY_CONFLICT` identifies an edited file or backup and explains how to preserve it before retrying.
+
+- Explain stale plugin and registry shard pins in `uapkg install --frozen` with the locked and requested sources or versions. Git peer conflicts now identify the selected revision, the plugin that requires the peer and its version range.
+
+- Recover generated shard bindings, runtime modules and build rules together with the manifest and lockfile after an interrupted install. Previews report pending recovery without changing project files. Recovery preserves conflicting edits even with `--force`.
+
+- Recover interrupted vendor inventory updates, including when enabling or disabling vendoring and changing patches. If uapkg reports `VENDOR_FINALIZATION_PENDING`, resolve any reported conflict and run `uapkg install` before verifying the project offline.
+
+- Fix temporary directory creation on Windows when long project or temporary paths previously interrupted installation, Git operations or lifecycle hooks.
+
 ## 1.11.7
 
 ### Patch Changes

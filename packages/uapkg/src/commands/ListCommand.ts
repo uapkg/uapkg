@@ -52,7 +52,8 @@ export class ListCommand implements Command {
       : (git?.url ?? entry.registry);
     let row = `  ${'name' in entry ? 'shard ' : ''}${name}@${revision}  [${source}]`;
     if (plugin?.link) {
-      if (plugin.link.state === 'linked') row += ' → ' + plugin.link.actual;
+      if (plugin.link.state === 'linked')
+        row += ' → ' + plugin.link.actual + (plugin.link.needsSync ? '  (run uapkg sync)' : '');
       else {
         row += '  ' + describePluginLink(plugin.link, plugin.installPath, name);
         if (plugin.configured) row += ` uapkg.json specifies "${plugin.configured}".`;

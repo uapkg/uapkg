@@ -2,7 +2,12 @@ import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { sha256Prefixed, stableStringify } from '@uapkg/common';
 import { AssetHashSchema, experimentClaims } from '@uapkg/common-schema';
-import { effectiveShardBuild, SHARD_MANAGED_PATHS, type Manifest } from '@uapkg/package-manifest-schema';
+import {
+  effectiveShardBuild,
+  PLUGIN_MOUNT_MARKER,
+  SHARD_MANAGED_PATHS,
+  type Manifest,
+} from '@uapkg/package-manifest-schema';
 import type { WorkspaceContext } from '#package-manifest/workspaces/Workspace.ts';
 import { ManifestReader } from '#package-manifest/io/ManifestReader.ts';
 import { inspectShardSource } from '#package-manifest/git/GitSource.ts';
@@ -69,7 +74,10 @@ export async function readLocalPackage(
   let descriptorContent: string | undefined;
   let sources: string[] = [];
   if (manifest.kind === 'plugin') {
-    const files = (await readdir(folder, { withFileTypes: true })).filter((entry) => /\.uplugin$/i.test(entry.name));
+    const children = await readdir(folder, { withFileTypes: true });
+    if (children.some((entry) => entry.name.toLowerCase() === PLUGIN_MOUNT_MARKER))
+      throw new Error('Cannot use a managed mount as a local plugin. Refer to the original checkout: ' + local);
+    const files = children.filter((entry) => /\.uplugin$/i.test(entry.name));
     if (files.length !== 1 || !files[0]?.isFile())
       throw new Error('Expected one regular .uplugin descriptor in ' + local);
     descriptor = files[0].name;
@@ -84,6 +92,7 @@ export async function readLocalPackage(
     ...experimentClaims(manifest),
     dependencies: manifest.dependencies,
     peerDependencies: manifest.peerDependencies,
+    ...(manifest.kind === 'plugin' && manifest.mount && { mount: manifest.mount }),
     ...(manifest.kind === 'shard' && { shardType: manifest.shardType, build: effectiveShardBuild(manifest) }),
     descriptor,
     descriptorContent,
@@ -108,9 +117,12 @@ export async function localPlugins(
   workspaces?: WorkspaceContext,
   checkouts = new Map<string, LocalPackage>(),
 ) {
-  const plugins = new Map<string, LocalPackage>();
+  // Unreal can already see a checkout through an alias declared by any parent.
+  // Keep the lexical paths for discovery, separate from the canonical lockfile path.
+  const plugins = new Map<string, LocalPackage & { declaredPaths: Set<string> }>();
   async function add(name: string, directory: string) {
     const other = plugins.get(name);
+    const declared = relative(workspace, directory);
     if (other && directory === resolve(workspace, other.local)) return;
     const key = JSON.stringify([name, directory]);
     if (checkouts.has(key)) return;
@@ -121,8 +133,11 @@ export async function localPlugins(
     }
     if (other && other.local !== source.local)
       throw new Error('Conflicting local sources for ' + name + ': ' + other.local + ' and ' + source.local);
-    if (other) return;
-    plugins.set(name, source);
+    if (other) {
+      other.declaredPaths.add(declared);
+      return;
+    }
+    plugins.set(name, { ...source, declaredPaths: new Set([declared]) });
     await visit(source.manifest, resolve(workspace, source.local));
   }
   async function visit(manifest: Manifest, directory: string) {

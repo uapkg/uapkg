@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isSea } from 'node:sea';
 import { pathToFileURL } from 'node:url';
-import { projectStateDirectory, stateDirectoryExists } from '@uapkg/common';
+import { createTemporaryDirectory, projectStateDirectory, stateDirectoryExists } from '@uapkg/common';
 import { prepareLifecycleEntry } from '#lifecycle/bundle.ts';
 import type { LifecycleKind } from '#lifecycle/entries.ts';
 
@@ -52,7 +52,7 @@ export async function runLifecycleEntry(options: RunLifecycleEntryOptions): Prom
     // Prepack and callers supplying their own working directory use that existing location.
     await fs.mkdir(context.workDir, { recursive: true });
   }
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'uapkg-lifecycle-'));
+  const directory = await createTemporaryDirectory(path.join(os.tmpdir(), 'uapkg-lifecycle-'));
   try {
     const bootstrap = path.join(directory, 'worker.mjs');
     await fs.writeFile(path.join(directory, 'entry.mjs'), code);

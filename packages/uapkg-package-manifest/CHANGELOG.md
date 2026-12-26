@@ -1,5 +1,15 @@
 # @uapkg/package-manifest
 
+## 1.11.8
+
+### Patch Changes
+
+- Explain stale plugin and registry shard pins in `uapkg install --frozen` with the locked and requested sources or versions. Git peer conflicts now identify the selected revision, the plugin that requires the peer and its version range.
+
+- Recover generated shard bindings, runtime modules and build rules together with the manifest and lockfile after an interrupted install. Previews report pending recovery without changing project files. Recovery preserves conflicting edits even with `--force`.
+
+- Fix temporary directory creation on Windows when long project or temporary paths previously interrupted installation, Git operations or lifecycle hooks.
+
 ## 1.11.7
 
 ### Patch Changes

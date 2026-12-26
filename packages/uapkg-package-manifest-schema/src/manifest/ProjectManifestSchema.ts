@@ -23,6 +23,7 @@ const memberPattern = z.string().refine((value) => {
  */
 export const ProjectManifestSchema = BaseManifestSchema.extend({
   kind: z.literal('project'),
+  mount: z.never({ error: 'Set mount only on a plugin.' }).optional(),
   shardType: z.never({ error: 'Set shardType only on a shard.' }).optional(),
   build: z.never({ error: 'Set build only on a shard.' }).optional(),
   /** Include a portable native build and a verified source inventory in the checkout. */

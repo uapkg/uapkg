@@ -87,7 +87,7 @@ export async function hasGeneratedRuntime(workspace: string) {
 /** Use a real project module so project plugins can import the same API without descriptor dependencies. */
 export async function planRuntime(workspace: string, sources: Record<string, string>) {
   const create = Object.keys(sources).length > 0;
-  if (!create && !(await hasGeneratedRuntime(workspace))) return async () => {};
+  if (!create && !(await hasGeneratedRuntime(workspace))) return;
   await stateDirectoryExists(join(workspace, 'Source'), false);
   return planGeneratedTree(join(workspace, SHARD_RUNTIME_PATH), sources);
 }

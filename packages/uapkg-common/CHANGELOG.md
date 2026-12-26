@@ -1,5 +1,11 @@
 # @uapkg/common
 
+## 1.11.8
+
+### Patch Changes
+
+- Fix temporary directory creation on Windows when long project or temporary paths previously interrupted installation, Git operations or lifecycle hooks.
+
 ## 1.11.7
 
 ## 1.11.6

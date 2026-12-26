@@ -55,11 +55,11 @@ The shard at `Shards/Pricing/uapkg.json` can opt into the same version of Counte
 }
 ```
 
-The game uses Counter v1. Inventory and Pricing use v2. Within one Inventory
-module the direct and nested uses of v2 share the same C++ state. Other modules
-have separate state. Each module still calls `Uapkg.AddShard` for its direct
-shards. Refer to the [shard authoring guide](shards.md) for the required files
-and module build rules.
+The game uses Counter v1. Inventory and Pricing use v2. If Counter is an
+embedded shard, the direct and nested uses of v2 share C++ state within one
+Inventory module. Other modules have separate state. Each module still calls
+`Uapkg.AddShard` for its direct shards. Refer to the [shard authoring guide](shards.md)
+for the required files and module build rules.
 
 ## Choose member directories
 
@@ -108,9 +108,22 @@ of dependencies from the project.
 
 Run `uapkg install` at the root or inside a member. It resolves all members,
 including optional plugins, and writes one `uapkg.lock` in the game directory.
-Member checkouts remain in place. A member outside Unreal's plugin search
-directories can receive a project-owned link when explicitly consumed.
+Unreal uses plugins under `Plugins/` or a configured `AdditionalPluginDirectories`
+path directly. In the example above, Unreal builds Inventory in
+`Plugins/Game/Inventory/`.
+
+If you keep Inventory in `Packages/Inventory/` outside Unreal's search paths,
+include `Packages/*` in `workspaces`. The project's `workspace:*` dependency
+then gives Inventory a [project-owned plugin directory](plugin-mounts.md)
+at `Plugins/uapkg/inventory/` by default. Membership alone creates no mount.
 Removing a reference or membership leaves the checkout intact.
+
+Edit the member in `Packages/Inventory/`. The mount links to the member's
+`Source/` and `Content/` directories, while Unreal writes build products
+inside the mount. Run `uapkg sync` after adding a top-level folder or updating
+a copied SDK file. This also works offline in workspaces without shards.
+Run `uapkg install` after changing the plugin descriptor, dependencies or
+[`mount.inputs`](plugin-mounts.md#declaring-additional-sdk-files).
 
 Membership alone never enables a plugin in the project's `.uproject`. To make a
 workspace plugin a direct project dependency, add it to the project's

@@ -2,7 +2,7 @@ import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import { join, posix, relative, resolve, sep, isAbsolute } from 'node:path';
 import { projectStateDirectory, sha256, stateDirectoryExists } from '@uapkg/common';
 import type { Diagnostic } from '@uapkg/diagnostics';
-import type { Lockfile, ProjectManifest } from '@uapkg/package-manifest-schema';
+import { PLUGIN_MOUNT_MARKER, type Lockfile, type ProjectManifest } from '@uapkg/package-manifest-schema';
 
 const generated = /^(?:\.git|\.uapkg|node_modules|Binaries|Intermediate|DerivedDataCache|Saved)$/i;
 const glob = /[*?[{(]/;
@@ -73,13 +73,19 @@ export async function memberDirectories(
   const normalize = (pattern: string) => posix.normalize(pattern).replace(/\/$/, '');
   const negative = patterns.filter((p) => p.startsWith('!')).map((p) => key(normalize(p.slice(1))));
   const children = new Map<string, string[]>();
+  const mounted = new Set<string>();
   async function directories(path: string) {
     const cached = children.get(path);
     if (cached) return cached;
-    const names = (await list(join(root, path)))
-      .filter((e) => e.isDirectory() && !e.isSymbolicLink())
-      .map((e) => e.name)
-      .sort();
+    const contents = await list(join(root, path));
+    // A custom install path can outlive the declaration and the local receipt cache.
+    if (contents.some((entry) => entry.name.toLowerCase() === PLUGIN_MOUNT_MARKER)) mounted.add(path);
+    const names = mounted.has(path)
+      ? []
+      : contents
+          .filter((e) => e.isDirectory() && !e.isSymbolicLink())
+          .map((e) => e.name)
+          .sort();
     children.set(path, names);
     return names;
   }
@@ -130,6 +136,8 @@ export async function memberDirectories(
         if (error.code !== 'ENOENT') throw error;
       });
       if (!info) continue;
+      await directories(path);
+      if (mounted.has(path)) continue;
       if (!info.isFile() || relative(physicalRoot, await realpath(directory)) !== path.split('/').join(sep))
         throw new Error('Expected a regular workspace manifest inside the project at ' + path);
       entries.set(key(path), path);

@@ -7,6 +7,11 @@ The native `uapkg` launcher selects the CLI version pinned by a game project's
 and its default CLI on Windows, macOS, or Linux. See
 [installation, version selection, and updates](docs/launcher.md).
 
+`uapkg` can [share a plugin checkout between games](docs/plugin-mounts.md),
+[resolve workspace packages](docs/workspaces.md) and [build C++ shards](docs/shards.md).
+For a team that needs to build without installing the CLI, see
+[vendoring a project](docs/vendoring.md).
+
 `@uapkg/cli` is the TypeScript engine package. It does not register a command;
 installing it globally with npm does not install the launcher.
 
@@ -178,6 +183,13 @@ Commit `uapkg.json` and `uapkg.lock` so teammates install the same commit. Run
 `uapkg update mesh` to advance a branch. The plugin is installed as ordinary files. Updates
 preserve generated files and stop if they would overwrite a local edit.
 
+If another plugin declares a version-only peer, the Git revision must declare
+a compatible `version` in its `uapkg.json`. For example, a plugin requiring
+`mesh@^2` cannot use a Git checkout that declares `1.4.0`. A
+`GIT_VERSION_CONFLICT` diagnostic identifies the selected revision and the
+unmet range. In JSON, check `data.peers` on that diagnostic for the plugins
+that require the peer. Select a compatible revision or correct the requirement.
+
 ### Use an existing plugin or shard
 
 Declare a source checkout with `local:`. The path is relative to the manifest that declares it.
@@ -198,10 +210,17 @@ packages participate. Install follows their declared dependencies, including plu
 ```
 
 `uapkg add ./Plugins/Inventory` reads the package name and kind from the checkout.
-Plugins in the project's Unreal plugin directories are used in place. External plugins
-get a project-owned link at the configured installation path. Use relative paths on
-the same drive as the project. Removal drops the dependency and any owned link.
-uapkg leaves the checkout alone, including when you use `--force`.
+Plugins already visible to Unreal stay in place. For other local plugins,
+uapkg creates a [project-owned plugin directory](docs/plugin-mounts.md) at the
+configured install path. The game's binaries and intermediate files stay there.
+Source and content directories link to the original checkout. Keep a shared
+checkout outside every game's plugin search paths to isolate its build outputs.
+
+Use relative paths on the same drive as the project. Edit the original checkout.
+Run `uapkg sync` in each game after adding a top-level directory or changing a
+copied SDK file, even in projects without shards. Run `uapkg install` when the
+local descriptor, dependency declarations or `mount.inputs` change. Removing
+a dependency leaves its checkout intact.
 
 Commit `uapkg.lock` with the manifest. Format 4 records local paths, dependency metadata
 and resolved shard instances. Projects using workspaces or catalogs use format 5. A frozen install checks the local package manifest's
@@ -330,6 +349,26 @@ the direct requirement. Commit the resulting manifest and lockfile together.
 For qualified rules, the lockfile records the matched selector and original
 versions so a frozen install can repeat the choice.
 
+### Review a frozen install failure
+
+`uapkg install --frozen` checks the project against `uapkg.lock` without
+choosing new versions. If you changed a dependency or override, inspect the
+issues under `LOCKFILE_OUT_OF_SYNC`. In `--json` output, the diagnostic's
+`data.issues` can identify a missing package, a changed source or a version
+mismatch. For a changed pin, compare `locked` and `requested`. For a missing
+package, only `requested` is available. A
+[registry shard override](docs/shards.md#install-update-and-distribute)
+mismatch also shows the dependency path.
+
+If the change was intentional, run `uapkg install`, review the lockfile diff
+and commit it with the manifest. Otherwise restore the intended declaration.
+Rerun `uapkg install --frozen` to confirm the project is reproducible.
+
+When uapkg writes a lockfile report, the diagnostic includes its path. The
+active profile's `logs/` directory (normally `~/.uapkg/logs/`) keeps the 100
+most recent reports across projects. If the report cannot be written, the
+diagnostic lists every issue.
+
 ### Test a plugin from a sibling folder
 
 Use `link:` for a temporary replacement of a registry or Git dependency.
@@ -339,8 +378,14 @@ The object form preserves an override pin, for example
 
 From the project folder, run `uapkg link mesh-tools ../MeshTools`. The package must already
 be in the project's dependency graph. The command records the folder in `uapkg.json`
-and links the installed plugin directory to it. Edits through either directory are immediately
-visible in the other. Each project can choose its own plugin folder.
+and creates a [project-owned plugin directory](docs/plugin-mounts.md). Edits under
+a linked `Source/` or `Content/` are live in both directions. Edit copied files in
+the checkout and run `uapkg sync` to refresh them. Each game builds its own binaries.
+
+Keep the checkout outside Unreal's plugin search paths. If another copy of the
+same plugin is visible, [resolve the duplicate](docs/plugin-mounts.md#avoid-duplicate-plugins-with-temporary-links)
+before linking, installing or syncing. You can still run `uapkg unlink mesh-tools`
+to restore the managed release. Unlink warns if a duplicate remains.
 
 Linking a plugin switches that plugin alone. If you link before the first install
 or the CLI reports missing dependencies or shard bindings, run `uapkg install`
@@ -367,11 +412,12 @@ If the link disappears, run `uapkg link mesh-tools` to reconnect the folder alre
 recorded in the project manifest, or `uapkg unlink mesh-tools` to return to the
 project dependency. A healthy link reports that it is already linked. If the
 source folder moved, pass its new location.
-Use `uapkg list` to see which folder the project uses and whether its saved patch
-is suspended. `uapkg patch status mesh-tools` checks where the installed link points
-and shows how to proceed if the folder is missing or was replaced.
-Unlink also handles a link that points to a different folder. It leaves the contents
-of both plugin folders intact. Repeating unlink succeeds when the plugin is already unlinked.
+Use `uapkg list` to see the active checkout, whether the mount needs a refresh
+and whether a saved patch is suspended. `uapkg patch status mesh-tools` checks
+the installed link and shows how to proceed if the folder is missing or was
+replaced. A redirected child link or an edited managed copy can block a switch.
+[Resolve the conflict](docs/plugin-mounts.md#ownership-and-recovery) before retrying.
+Repeating unlink succeeds when the plugin is already unlinked.
 
 To see what a switch would do, add `--dry-run` to the link or unlink command.
 If the switch needs `--force`, the first preview explains why it is blocked and
@@ -419,6 +465,14 @@ For a personal link, run `uapkg unlink mesh-tools` before staging `uapkg.json`.
 Committing the link in `overrides.mesh-tools` makes every developer's install look for the
 plugin folder at that same project-relative path.
 
+If Git shows the linked plugin as untracked, add its repository-relative
+path to your clone's `.git/info/exclude`, for example `/Plugins/uapkg/mesh-tools` when the
+project is at the repository root. If Git tracks files under the install path, both
+`link` and `link --dry-run` report the count when switching. Run `uapkg unlink mesh-tools`
+before staging changes to that folder.
+
+### Installation state and recovery
+
 uapkg keeps installation receipts, local checkout paths, workspace locks, lifecycle
 work directories and recovery records under `.uapkg/state/`. It creates `.uapkg/state/.gitignore`
 to keep these files out of Git. Run `uapkg install` to add the rule to existing
@@ -441,15 +495,9 @@ another volume can require staging on that volume for an atomic replacement. If 
 update is interrupted, rerun it. If recovery finds a conflicting edit, uapkg keeps
 the backup and reports the conflict.
 
-When uapkg writes a lockfile-sync report, the diagnostic includes its path. The active
-user profile's `logs/` directory (normally `~/.uapkg/logs/`) keeps the 100 most recent
-reports across projects. If the report cannot be written, the diagnostic lists every issue.
-
-If Git shows the linked plugin as untracked, add its repository-relative
-path to your clone's `.git/info/exclude`, for example `/Plugins/uapkg/mesh-tools` when the
-project is at the repository root. If Git tracks files under the install path, both
-`link` and `link --dry-run` report the count when switching. Run `uapkg unlink mesh-tools`
-before staging changes to that folder.
+For recovery steps, see [a conflicting plugin file or backup](docs/plugin-mounts.md#ownership-and-recovery),
+[an interrupted shard install](docs/shards.md#recover-an-interrupted-shard-install)
+or [an unfinished vendor inventory](docs/vendoring.md#finish-an-interrupted-inventory-update).
 
 ### Save and reproduce a plugin patch
 

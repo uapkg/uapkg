@@ -10,6 +10,7 @@ import {
 import { checkShardNamespaces, findWorkspace, shardAliases, type WorkspaceContext } from '@uapkg/package-manifest';
 import {
   expandWorkspaceManifest,
+  PLUGIN_MOUNT_MARKER,
   PublishedManifestSchema,
   toDependencyDeclaration,
 } from '@uapkg/package-manifest-schema';
@@ -52,6 +53,12 @@ export class PackManifestReader {
     let source: string;
     let parsed: unknown;
     try {
+      if (fs.lstatSync(path.join(pluginRoot, PLUGIN_MOUNT_MARKER), { throwIfNoEntry: false }))
+        return fail([
+          createManifestInvalidDiagnostic(manifestPath, [
+            'Run pack in the original checkout instead of the installed plugin mount.',
+          ]),
+        ]);
       source = fs.readFileSync(manifestPath, 'utf8');
       parsed = JSON.parse(source);
     } catch (error) {

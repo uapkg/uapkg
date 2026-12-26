@@ -1,18 +1,12 @@
-import {
-  lstat,
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  realpath,
-  rename,
-  rm,
-  rmdir,
-  unlink,
-  writeFile,
-} from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative } from 'node:path';
-import { projectStateDirectory, sha256, stableStringify, stateDirectoryExists } from '@uapkg/common';
+import {
+  createTemporaryDirectory,
+  projectStateDirectory,
+  sha256,
+  stableStringify,
+  stateDirectoryExists,
+} from '@uapkg/common';
 import pLimit from 'p-limit';
 import { createDirectoryLink, directoryLinkTarget } from '#installer/core/DirectoryLink.ts';
 import { entryIdentity } from '#installer/core/LocalPluginCheckout.ts';
@@ -86,7 +80,7 @@ async function inspect(path: string, finalPath = path) {
 
 /** Prepare each module or alias independently. A no-op install leaves Rider's open files alone. */
 async function updateGroup(state: string, path: string, old: Receipt | undefined, next: Group | undefined) {
-  const stage = await mkdtemp(join(state, '.index-'));
+  const stage = await createTemporaryDirectory(join(state, '.index-'));
   const fresh = join(stage, 'new');
   const previous = join(stage, 'previous');
   try {

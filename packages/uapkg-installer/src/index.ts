@@ -34,11 +34,13 @@ export { type DiskStateEntry, DiskStateInspector } from '#installer/core/DiskSta
 export { Installer, type InstallerConstructorOptions } from '#installer/core/Installer.ts';
 export { InstallPlanner } from '#installer/core/InstallPlanner.ts';
 export { LocalPluginLinks, preservedPluginName, type PluginSwitchEffect } from '#installer/core/LocalPluginLinks.ts';
+export { PluginLinkDuplicateError } from '#installer/core/PluginLinkVisibility.ts';
 export { describeSwitchEffects, switchRequiresForce } from '#installer/core/PluginSwitchPreview.ts';
 export { observePluginLink, type ObservedPluginLink } from '#installer/core/ObservedPluginLink.ts';
 export { checkoutDescriptor, lockedPlugin, pluginInstallPath } from '#installer/core/LocalPluginCheckout.ts';
 export { protectLocalSources } from '#installer/core/LocalSources.ts';
 export { packageFiles } from '#installer/core/ManagedPluginTree.ts';
+export { recoverShardTransactions } from '#installer/shards/ShardTransaction.ts';
 export { recoverPluginTransactions } from '#installer/core/PluginTransaction.ts';
 export { installedWithPatch, patchRemovalInstallPath } from '#installer/core/VerifiedReleaseStore.ts';
 export { IntegrityVerifier } from '#installer/core/IntegrityVerifier.ts';
@@ -60,12 +62,22 @@ export {
 } from '#installer/patch/CapturePluginPatch.ts';
 
 export { withShardUpstream } from '#installer/shards/InstallShards.ts';
-export { syncShards } from '#installer/shards/SyncShards.ts';
+export { syncShards, PluginMountSyncError } from '#installer/shards/SyncShards.ts';
 export { shardLocations, type ShardLocation } from '#installer/shards/ShardLocation.ts';
 export { readShardRuntimeMap, type ShardRuntimeInfo } from '#installer/shards/ShardRuntimeMap.ts';
 export { recordShardPatch, verifyShardOwnership } from '#installer/shards/ShardStore.ts';
 export { removeShardPatch } from '#installer/shards/RemoveShardPatch.ts';
-export { vendorSnapshot, removeVendorInventory, assertVendorPatchReady } from '#installer/vendor/VendorSnapshot.ts';
+export { assertVendorComplete } from '#installer/vendor/VendorJournal.ts';
+export {
+  hasVendorState,
+  planVendorInstall,
+  vendorSnapshot,
+  removeVendorInventory,
+  assertVendorPatchReady,
+  recoverVendor,
+  vendorPatchEdit,
+  vendorRuntimePin,
+} from '#installer/vendor/VendorSnapshot.ts';
 
 // Safety
 export { NoMarkerPolicy } from '#installer/safety/NoMarkerPolicy.ts';

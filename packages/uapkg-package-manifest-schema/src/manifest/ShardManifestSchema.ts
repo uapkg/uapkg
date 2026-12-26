@@ -12,6 +12,7 @@ import {
 /** A shard has one compilation owner, even when it depends on both types. */
 const shard = PluginManifestSchema.extend({
   kind: z.literal('shard'),
+  mount: z.never({ error: 'Set mount only on a plugin.' }).optional(),
   shared: z.never({ error: 'Use shardType and build. Mixed shards are not supported.' }).optional(),
   consumer: z.never({ error: 'Use shardType and build.' }).optional(),
 

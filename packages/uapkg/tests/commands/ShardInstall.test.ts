@@ -1,3 +1,4 @@
+import { expectPluginMount } from './fixtures/pluginMount.ts';
 import { mkdir, mkdtemp, readFile, rm, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -173,7 +174,7 @@ it('follows local plugin peers and sibling shard checkouts', async () => {
   expect(lock.packages.inventory.shards.common).toBeTruthy();
   expect((await read('.uapkg/state/shards/bindings.json')).consumers[0].directory).toBe('Plugins/Inventory');
   await expect(realpath(join(game, 'Plugins/uapkg/inventory'))).rejects.toMatchObject({ code: 'ENOENT' });
-  expect(await realpath(join(game, 'Plugins/uapkg/tools'))).toBe(await realpath(tools));
+  await expectPluginMount(join(game, 'Plugins/uapkg/tools'), tools, 'local');
   await fixtureCli(game, ['install', '--frozen']);
   await fixtureCli(game, ['remove', 'inventory']);
   expect(await read('Plugins/Inventory/uapkg.json')).toEqual(plugin);

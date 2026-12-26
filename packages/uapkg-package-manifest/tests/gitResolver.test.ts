@@ -30,7 +30,7 @@ function snapshot(version?: string, commit = first) {
     ...(version ? { manifest: ManifestSchema.parse({ kind: 'plugin', name: 'widget', version }) } : {}),
   };
 }
-function fixture(deps: Record<string, unknown> = {}, versions = ['1.0.0']) {
+function fixture(deps: Record<string, unknown> = {}, versions = ['1.0.0'], peerDependencies?: Record<string, string>) {
   const registry = PackageRegistryManifestSchema.parse({
     name: 'other',
     packageSource: { type: 'git', url },
@@ -42,6 +42,7 @@ function fixture(deps: Record<string, unknown> = {}, versions = ['1.0.0']) {
           meta: { publishedAt: 1 },
           releaseFiles: { package: { url: 'https://example.test/a.tgz', integrity: { hash, size: 1 } } },
           dependencies: deps,
+          peerDependencies,
         },
       ]),
     ),
@@ -90,6 +91,119 @@ describe('Git dependency resolution', () => {
     });
   });
 
+  it.each([{ branch: 'main' }, { commit: first }])(
+    'identifies a host Git provider that violates another plugin’s peer range (%o)',
+    async (selector) => {
+      const resolver = new Resolver(fixture({}, ['1.0.0'], { widget: '^1.4.0' }));
+      const subdirectory = 'Plugins/Widget';
+      const manifest = project({ widget: { git: url, subdirectory, ...selector }, other: '*' });
+      acquire.mockResolvedValue(snapshot('2.0.0'));
+      const result = await resolver.resolve(manifest);
+      expect(result).toMatchObject({
+        ok: false,
+        diagnostics: [
+          {
+            code: 'GIT_VERSION_CONFLICT',
+            data: {
+              packageName: 'widget',
+              url,
+              subdirectory,
+              ...selector,
+              commit: first,
+              version: '2.0.0',
+              ranges: ['^1.4.0'],
+              peers: [{ consumer: 'other', range: '^1.4.0' }],
+            },
+          },
+        ],
+      });
+      const [diagnostic] = result.diagnostics;
+      expect(diagnostic.data).not.toHaveProperty('registry');
+      expect(diagnostic.message).toMatch(/Git/i);
+      expect(diagnostic.message).toContain('2.0.0');
+      expect(diagnostic.message).toContain('^1.4.0');
+      expect(diagnostic.message).not.toMatch(/registry/i);
+
+      acquire.mockResolvedValue(snapshot('1.5.0'));
+      const lock = graphLock(await resolver.resolve(manifest));
+      expect(lock.packages[widget]).toMatchObject({ version: '1.5.0', git: { url, subdirectory, commit: first } });
+    },
+  );
+
+  it('reports a changed Git declaration before fetching and preserves real acquisition failures', async () => {
+    const resolver = new Resolver(fixture());
+    const original = project({ widget: { git: url, branch: 'main' } });
+    const previousLockfile = graphLock(await resolver.resolve(original));
+    const options = { frozen: true, previousLockfile };
+    acquire.mockClear();
+    const changed = project({ widget: { git: url, branch: 'next' } });
+    expect(await resolver.resolve(changed, options)).toMatchObject({
+      ok: false,
+      diagnostics: [
+        {
+          code: 'LOCKFILE_SOURCE_MISMATCH',
+          data: {
+            packageName: 'widget',
+            locked: { kind: 'git', url, branch: 'main', commit: first },
+            requested: { kind: 'git', url, branch: 'next' },
+          },
+        },
+      ],
+    });
+    expect(acquire).not.toHaveBeenCalled();
+    acquire.mockRejectedValue(new Error('checkout unavailable'));
+    expect(await resolver.resolve(original, options)).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'GIT_SOURCE_FAILED', message: expect.stringContaining('checkout unavailable') }],
+    });
+    expect(acquire).toHaveBeenCalledOnce();
+  });
+
+  it('identifies HEAD, explicit pins and Git dependency registry changes even at the same commit', async () => {
+    const resolver = new Resolver(fixture());
+    const head = project({ widget: { git: url } });
+    const previousLockfile = graphLock(await resolver.resolve(head));
+    const options = { previousLockfile, frozen: true };
+    acquire.mockClear();
+    const pin = project({ widget: { git: url, commit: first } });
+    expect(await resolver.resolve(pin, options)).toMatchObject({
+      ok: false,
+      diagnostics: [
+        {
+          code: 'LOCKFILE_SOURCE_MISMATCH',
+          message: expect.stringContaining('HEAD'),
+          data: {
+            locked: { kind: 'git', selectors: ['HEAD'], commit: first },
+            requested: { kind: 'git', commit: first },
+          },
+        },
+      ],
+    });
+    expect(await resolver.resolve(head, { ...options, gitDefaultRegistry: 'studio' })).toMatchObject({
+      ok: false,
+      diagnostics: [
+        {
+          code: 'LOCKFILE_SOURCE_MISMATCH',
+          data: {
+            locked: { registryContext: 'default' },
+            requested: { registryContext: 'studio' },
+          },
+        },
+      ],
+    });
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it('ignores inherited properties when explaining a missing Git lock entry', async () => {
+    const previousLockfile = LockfileSchema.parse({ lockfileVersion: 1, packages: {} });
+    const manifest = project({ constructor: { git: url } });
+    expect(await new Resolver(fixture()).resolve(manifest, { previousLockfile, frozen: true })).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'LOCKFILE_PACKAGE_MISSING', data: { packageName: 'constructor' } }],
+    });
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
   it('locks equivalent selectors and detects branch divergence on update', async () => {
     const resolver = new Resolver(fixture({ widget: { git: url, commit: first } }));
     const manifest = project({ widget: { git: url, branch: 'main' }, other: '*' });
@@ -123,7 +237,18 @@ describe('Git dependency resolution', () => {
       diagnostics: [{ code: 'SOURCE_COLLISION' }],
     });
     acquire.mockResolvedValue(snapshot());
-    expect((await resolver.resolve(root('*'))).ok).toBe(false);
+    const plain = await resolver.resolve(root('*'));
+    expect(plain).toMatchObject({
+      ok: false,
+      diagnostics: [
+        {
+          code: 'GIT_VERSION_CONFLICT',
+          data: { packageName: 'widget', url, branch: 'main', commit: first, ranges: ['*'] },
+        },
+      ],
+    });
+    expect(plain.diagnostics[0].data).not.toHaveProperty('version');
+    expect(plain.diagnostics[0].message).not.toMatch(/0\.0\.0|registry/i);
   });
 
   it('locks the resolved revision and reuses it, while an explicit update follows the branch', async () => {

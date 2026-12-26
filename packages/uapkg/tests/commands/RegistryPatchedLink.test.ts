@@ -1,7 +1,8 @@
+import { expectPluginMount } from './fixtures/pluginMount.ts';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { INTERNAL_PROFILE_HOME_ENV } from '@uapkg/common';
@@ -194,6 +195,120 @@ it('restores the patched registry artifact after unlink and reproduces it in a c
   await withRegistryProject(patchedPluginRoundTrip);
 }, 120000);
 
+function meshProjectState(game: string, linked = false) {
+  const paths = ['uapkg.json', 'uapkg.lock', 'Game.uproject', 'Plugins/uapkg/mesh/asset.txt'];
+  if (linked) paths.push('Plugins/uapkg/mesh/.uapkg-mount.json');
+  return Promise.all(paths.map((path) => readFile(join(game, path))));
+}
+
+it('blocks a temporary link through either path to a visible checkout until the alias is removed', async () => {
+  await withRegistryProject(async (game, checkout) => {
+    await fixtureCli(game, ['install']);
+    const installed = join(game, 'Plugins/uapkg/mesh');
+    const alias = join(game, 'Plugins/Company/Manual');
+    await mkdir(dirname(alias));
+    await symlink(checkout, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const original = await meshProjectState(game);
+    await writeFile(join(checkout, 'asset.txt'), 'developer copy');
+    for (const args of [
+      ['link', 'mesh', alias, '--dry-run'],
+      ['link', 'mesh', checkout, '--force'],
+    ]) {
+      const result = JSON.parse(await fixtureCli(game, [...args, '--json'], 1));
+      expect(result.diagnostics).toMatchObject([
+        {
+          code: 'PLUGIN_LINK_DUPLICATE_VISIBLE',
+          level: 'error',
+          data: {
+            packageName: 'mesh',
+            descriptor: 'mesh',
+            installPath: 'Plugins/uapkg/mesh',
+            checkout: '../MeshTools',
+            conflicts: ['Plugins/Company/Manual'],
+          },
+        },
+      ]);
+      expect(result.diagnostics[0].message).toContain('Plugins/Company/Manual');
+      expect(result.diagnostics[0].message).toContain('Plugins/uapkg/mesh');
+      expect(await meshProjectState(game)).toEqual(original);
+      expect(await realpath(alias)).toBe(await realpath(checkout));
+    }
+    await unlink(alias);
+    await fixtureCli(game, ['link', 'mesh', checkout]);
+    await expectPluginMount(installed, checkout);
+    expect(await readFile(join(installed, 'asset.txt'), 'utf8')).toBe('developer copy');
+  });
+}, 60000);
+
+it('blocks refresh after a duplicate appears but allows unlink to restore the registry release with a warning', async () => {
+  await withRegistryProject(async (game, checkout) => {
+    await fixtureCli(game, ['install']);
+    const installed = join(game, 'Plugins/uapkg/mesh');
+    const asset = join(installed, 'asset.txt');
+    const pristine = await readFile(asset, 'utf8');
+    await writeFile(join(checkout, 'asset.txt'), 'first edit');
+    await fixtureCli(game, ['link', 'mesh', checkout]);
+    const alias = join(game, 'Plugins/Manual');
+    await symlink(checkout, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    await writeFile(join(checkout, 'asset.txt'), 'pending refresh');
+    const linked = await meshProjectState(game, true);
+    for (const args of [
+      ['install', '--dry-run'],
+      ['install'],
+      ['sync'],
+      ['unlink', 'mesh', '--dry-run'],
+      ['unlink', 'mesh'],
+    ]) {
+      const restoring = args[0] === 'unlink';
+      const result = JSON.parse(await fixtureCli(game, [...args, '--json'], restoring ? 0 : 1));
+      expect(result.diagnostics).toMatchObject([
+        {
+          code: 'PLUGIN_LINK_DUPLICATE_VISIBLE',
+          level: restoring ? 'warning' : 'error',
+          data: { packageName: 'mesh', conflicts: ['Plugins/Manual'] },
+        },
+      ]);
+      expect(await realpath(alias)).toBe(await realpath(checkout));
+      expect(await readFile(join(alias, 'asset.txt'), 'utf8')).toBe('pending refresh');
+      if (!restoring || args.includes('--dry-run')) expect(await meshProjectState(game, true)).toEqual(linked);
+    }
+    expect(await readFile(asset, 'utf8')).toBe(pristine);
+    expect(JSON.parse(await readFile(join(game, 'uapkg.json'), 'utf8')).overrides?.mesh).toBeUndefined();
+    await unlink(alias);
+    await fixtureCli(game, ['install', '--frozen']);
+  });
+}, 60000);
+
+it('allows each unlink when additional search paths expose two active checkouts', async () => {
+  await withRegistryProject(async (game, checkout) => {
+    await fixtureCli(game, ['install']);
+    await fixtureCli(game, ['link', 'mesh', checkout]);
+    await fixtureCli(game, ['link', 'terrain', join(dirname(checkout), 'terrain')]);
+    const descriptor = join(game, 'Game.uproject');
+    const roots = ['../MeshTools', '../terrain'];
+    await json(descriptor, { ...JSON.parse(await readFile(descriptor, 'utf8')), AdditionalPluginDirectories: roots });
+    for (const args of [['install', '--dry-run'], ['install'], ['sync']]) {
+      const result = JSON.parse(await fixtureCli(game, [...args, '--json'], 1));
+      expect(result.diagnostics).toHaveLength(2);
+      for (const packageName of ['mesh', 'terrain'])
+        expect(result.diagnostics).toContainEqual(
+          expect.objectContaining({
+            code: 'PLUGIN_LINK_DUPLICATE_VISIBLE',
+            level: 'error',
+            data: expect.objectContaining({ packageName }),
+          }),
+        );
+    }
+    for (const packageName of ['mesh', 'terrain']) {
+      const result = JSON.parse(await fixtureCli(game, ['unlink', packageName, '--json']));
+      expect(result.diagnostics).toMatchObject([
+        { code: 'PLUGIN_LINK_DUPLICATE_VISIBLE', level: 'warning', data: { packageName } },
+      ]);
+      expect(JSON.parse(await readFile(descriptor, 'utf8')).AdditionalPluginDirectories).toEqual(roots);
+    }
+  });
+}, 60000);
+
 it('detects a cycle across linked checkouts while retaining the upstream lock', async () => {
   await withRegistryProject(async (game, checkout) => {
     const file = join(game, 'uapkg.json');
@@ -229,7 +344,9 @@ it('refuses to restore a redirected link at a custom plugin path even with force
     await json(file, { ...base, overrides: { mesh } });
     expect(await fixtureCli(game, ['install', '--force', '--json'], 1)).toContain('INSTALL_PATH_INVALID');
     expect(await realpath(dest)).toBe(await realpath(other));
-    expect(await realpath(dest + '-original')).toBe(await realpath(checkout));
+    expect(JSON.parse(await readFile(join(dest + '-original', '.uapkg-mount.json'), 'utf8')).source).toBe(
+      await realpath(checkout),
+    );
   });
 }, 120000);
 
@@ -364,6 +481,56 @@ it('installs two runtime releases, rebinds a selected link and deduplicates an o
   }, 'runtime');
 }, 60000);
 
+it('syncs new directories and SDK files of a linked plugin offline with no shards and a suspended patch', async () => {
+  await withRegistryProject(async (game, checkout) => {
+    const installed = join(game, 'Plugins/uapkg/mesh');
+    const sdk = 'Binaries/ThirdParty/Win64/Library.dll';
+    const lockPath = join(game, 'uapkg.lock');
+    const manifestPath = join(game, 'uapkg.json');
+    await fixtureCli(game, ['install']);
+    await writeFile(join(installed, 'asset.txt'), 'project patch\n');
+    await fixtureCli(game, ['patch', 'update', 'mesh']);
+    const lock = await readFile(lockPath);
+    expect(JSON.parse(lock.toString()).shards ?? {}).toEqual({});
+    const patches = JSON.parse(await readFile(manifestPath, 'utf8')).patchedDependencies;
+    const patchPath = join(game, Object.values<string>(patches)[0]!);
+    const patch = await readFile(patchPath);
+
+    await mkdir(dirname(join(checkout, sdk)), { recursive: true });
+    await writeFile(join(checkout, sdk), 'sdk-one');
+    await fixtureCli(game, ['link', 'mesh', checkout]);
+    const linkedManifest = await readFile(manifestPath);
+    await writeFile(join(checkout, sdk), 'sdk-two');
+    expect(await readFile(join(installed, sdk), 'utf8')).toBe('sdk-one');
+    await mkdir(join(checkout, 'CustomData'));
+    await writeFile(join(checkout, 'CustomData/Probe.txt'), 'new');
+    const profile = process.env[INTERNAL_PROFILE_HOME_ENV];
+    const registry = vi.spyOn(CompositionRoot.prototype, 'registryCore', 'get');
+    try {
+      vi.stubEnv(INTERNAL_PROFILE_HOME_ENV, join(game, '../empty-profile'));
+      const summary = JSON.parse(await fixtureCli(game, ['sync', '--json']));
+      expect(summary).toMatchObject({ status: 'ok', data: { shards: 0, runtimes: 0 } });
+      expect(registry).not.toHaveBeenCalled();
+    } finally {
+      registry.mockRestore();
+      vi.stubEnv(INTERNAL_PROFILE_HOME_ENV, profile);
+    }
+    expect(await realpath(join(installed, 'CustomData'))).toBe(await realpath(join(checkout, 'CustomData')));
+    await writeFile(join(checkout, 'CustomData/Probe.txt'), 'live');
+    expect(await readFile(join(installed, 'CustomData/Probe.txt'), 'utf8')).toBe('live');
+    expect(await readFile(join(installed, sdk), 'utf8')).toBe('sdk-two');
+    expect(await readFile(lockPath)).toEqual(lock);
+    expect(await readFile(patchPath)).toEqual(patch);
+    expect(await readFile(manifestPath)).toEqual(linkedManifest);
+    const mesh = JSON.parse(await fixtureCli(game, ['list', '--json'])).data.plugins.mesh;
+    expect(mesh).toMatchObject({ link: { state: 'linked' }, patch: { state: 'suspended' } });
+    expect(mesh.link.needsSync).toBeUndefined();
+    await fixtureCli(game, ['unlink', 'mesh']);
+    expect(await readFile(join(installed, 'asset.txt'), 'utf8')).toBe('project patch\n');
+    expect(await readFile(join(checkout, sdk), 'utf8')).toBe('sdk-two');
+  });
+}, 60000);
+
 it('syncs installed registry shards without consulting either cached or remote registry metadata', async () => {
   await withRegistryProject(async (game) => {
     await fixtureCli(game, ['add', 'mesh']);
@@ -407,7 +574,8 @@ it.each(['mesh', 'mesh@^1'])(
         });
         const current = await consumer();
         expect(current.shards).toEqual(initial.shards);
-        expect(await realpath(join(game, current.directory))).toBe(await realpath(target));
+        if (target === checkout) await expectPluginMount(join(game, current.directory), target);
+        else expect(await realpath(join(game, current.directory))).toBe(await realpath(target));
         expect(await read('uapkg.lock')).toBe(lock);
         expect(await read('uapkg.json')).toBe(manifest);
       };

@@ -9,6 +9,7 @@ import {
   type GitShardSnapshot,
 } from '#package-manifest/git/GitSource.ts';
 import { readRegistryPackage } from '#package-manifest/resolver/RegistryPackage.ts';
+import { frozenGitMismatch, type PinDiagnostic } from '#package-manifest/resolver/DependencyDiagnostics.ts';
 import type { LocalPackage } from '#package-manifest/resolver/LocalPackage.ts';
 
 export function gitSelector(source: { branch?: string; commit?: string }) {
@@ -74,7 +75,18 @@ export class DependencySources {
     return snapshot;
   }
 
-  async isShard(name: string, dep: Dependency, registry: string, localPlugin: boolean, parent?: string) {
+  lockedPlugin(name: string): LockDependency | undefined {
+    const packages = this.options.previousLockfile?.packages;
+    return packages && Object.hasOwn(packages, name) ? packages[name as PackageName] : undefined;
+  }
+
+  async isShard(
+    name: string,
+    dep: Dependency,
+    registry: string,
+    localPlugin: boolean,
+    parent?: string,
+  ): Promise<boolean | PinDiagnostic> {
     if (dep.local) return !localPlugin;
     if (localPlugin) return false;
     if (!dep.git) {
@@ -89,8 +101,8 @@ export class DependencySources {
       ? lock?.packages[parent as PackageName]?.shards?.[name as PackageName]
       : lock?.rootShards?.[name as PackageName];
     const shard = id ? lock?.shards?.[id] : undefined;
-    if (this.options.frozen && (shard?.overrideInputs || lock?.packages[name as PackageName]?.overrideInputs))
-      return !!shard;
+    const plugin = this.lockedPlugin(name);
+    if (this.options.frozen && (shard?.overrideInputs || plugin?.overrideInputs)) return !!shard;
     const selector = gitSelector(dep);
     if (
       shard?.git?.url === dep.git &&
@@ -98,14 +110,10 @@ export class DependencySources {
       shard.gitSelectors?.includes(selector)
     )
       return true;
-    if (matchesPluginPin(lock?.packages[name as PackageName], dep.git, dep.subdirectory, selector)) return false;
-    if (this.options.frozen) throw new Error('Git declaration for ' + name + ' differs from uapkg.lock.');
-    const source = await this.git({
-      url: dep.git,
-      branch: dep.branch,
-      commit: dep.commit,
-      subdirectory: dep.subdirectory,
-    });
+    if (matchesPluginPin(plugin, dep.git, dep.subdirectory, selector)) return false;
+    const request = { url: dep.git, branch: dep.branch, commit: dep.commit, subdirectory: dep.subdirectory };
+    if (this.options.frozen) return frozenGitMismatch(name, shard ?? plugin, request, registry);
+    const source = await this.git(request);
     return source.manifest?.kind === 'shard';
   }
 }

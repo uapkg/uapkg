@@ -22,6 +22,12 @@ import {
 } from '@uapkg/registry-core';
 import semver from 'semver';
 import { OverrideSelection } from '#package-manifest/resolver/OverrideSelection.ts';
+import {
+  frozenGitMismatch,
+  frozenMismatch,
+  gitLocation,
+  gitVersionConflict,
+} from '#package-manifest/resolver/DependencyDiagnostics.ts';
 import type { LocalPackage } from '#package-manifest/resolver/LocalPackage.ts';
 import {
   dependencyRequirements,
@@ -183,7 +189,7 @@ export class ResolutionSearch {
         const assigned = assignments.get(demand.key);
         if (candidates.length === 0 || (assigned !== undefined && !candidates.includes(assigned))) {
           const failure = {
-            diagnostics: [this.conflict(demand, manifest.value)],
+            diagnostics: [this.conflict(demand, closure.demands, manifest.value)],
             involved: this.parents(demand, closure.demands),
           };
           failed.set(state, failure);
@@ -243,7 +249,7 @@ export class ResolutionSearch {
       }
       for (const key of this.parents(unresolved.demand, closure.demands))
         if (key !== unresolved.demand.key) involved.add(key);
-      const failure = { diagnostics: firstFailure ?? [this.conflict(unresolved.demand)], involved };
+      const failure = { diagnostics: firstFailure ?? [this.conflict(unresolved.demand, closure.demands)], involved };
       failed.set(state, failure);
       return failure;
     };
@@ -314,11 +320,7 @@ export class ResolutionSearch {
     const updating = demand.requirements.some((item) => this.isUpdating(item));
     const useLock = same && (!updating || this.options.frozen);
     if (this.options.frozen && !useLock)
-      return fail([
-        createDiagnostic('GIT_LOCK_MISMATCH', 'error', `Git source for "${demand.name}" does not match the lockfile.`, {
-          packageName: demand.name,
-        }),
-      ]);
+      return fail([frozenGitMismatch(demand.name, this.sources.lockedPlugin(demand.name), source, demand.registry)]);
     try {
       const snapshot = await this.sources.git(
         {
@@ -535,8 +537,7 @@ export class ResolutionSearch {
         (!item.source && (catalog ?? owner)) ||
         sha256(JSON.stringify([key, item.range, item.root, catalog ?? item.parent]));
       const cacheKey = JSON.stringify([key, signature, this.isUpdating(item)]);
-      const previous = this.options.previousLockfile?.packages;
-      const prior = previous && Object.hasOwn(previous, name) ? previous[name as keyof typeof previous] : undefined;
+      const prior = this.sources.lockedPlugin(name);
       const locked = !this.isUpdating(item) && prior?.overrideInputs?.[signature];
       let version =
         this.baselineVersions.get(cacheKey) ??
@@ -623,13 +624,15 @@ export class ResolutionSearch {
           // An unconditional source replacement can be used without access to the original.
           const override = this.overrides.hasSelectors(item.name) ? undefined : this.overrides.select(item.name)?.value;
           const source = override && !override.linkOnly && !dep.local ? override : dep;
-          shard = await this.sources.isShard(
+          const kind = await this.sources.isShard(
             item.name,
             source,
             source.registry ?? item.registry,
             !!local,
             parent?.name,
           );
+          if (typeof kind !== 'boolean') return { diagnostics: [kind], involved: involved() };
+          shard = kind;
         } catch (error) {
           return {
             diagnostics: [
@@ -770,7 +773,10 @@ export class ResolutionSearch {
       if (!manifest.ok) return { diagnostics: manifest.diagnostics, involved: this.parents(demand, demands) };
       const entry = versionEntries(manifest.value)[version];
       if (!entry)
-        return { diagnostics: [this.conflict(demand, manifest.value)], involved: this.parents(demand, demands) };
+        return {
+          diagnostics: [this.conflict(demand, demands, manifest.value)],
+          involved: this.parents(demand, demands),
+        };
       const member = local?.member ? demand.name : requirement.member;
       for (const { name, dep, peer } of dependencyRequirements(entry)) {
         queue.push({
@@ -932,28 +938,75 @@ export class ResolutionSearch {
     return [...potential].some((key) => involved.has(key) || names.has((JSON.parse(key) as [string, string])[1]));
   }
 
-  private conflict(demand?: PackageDemand, manifest?: PackageRegistryManifest): Diagnostic {
-    if (!demand) return createVersionNotFoundDiagnostic('(graph)', '*', '(unknown)', []);
+  private conflict(
+    demand: PackageDemand,
+    demands: ReadonlyMap<string, PackageDemand>,
+    manifest?: PackageRegistryManifest,
+  ): Diagnostic {
     if (manifest?.kind === 'shard') return createPackageKindMismatchDiagnostic(demand.name, manifest.kind);
     const local = this.locals.get(demand.name);
-    if (local) {
-      const { version } = local.manifest;
-      const unmet = demand.requirements.filter((item) => !this.matchesRequirement(item, version));
-      const ranges = new Set(unmet.map((item) => item.range));
+    const git = this.gitSnapshots.get(demand.key);
+    if (local || git) {
+      const version = local?.manifest.version ?? git?.manifest?.version;
+      const unmet = demand.requirements.filter((item) =>
+        version === undefined ? item.semver !== false || item.originalRange : !this.matchesRequirement(item, version),
+      );
+      const rangeOf = (item: Requirement) => (version === undefined ? (item.originalRange ?? item.range) : item.range);
+      const ranges = new Set(unmet.map(rangeOf));
       const required = this.requiredVersion(demand);
       if (required && required !== version) ranges.add(required);
-      if (ranges.size) {
+      if (ranges.size && git && demand.source) {
+        const peers = new Map<string, string>();
+        for (const item of unmet) {
+          const parent = item.peer && item.parent && demands.get(item.parent);
+          if (parent) peers.set(parent.name, rangeOf(item));
+        }
+        return gitVersionConflict(
+          demand.name,
+          demand.source,
+          git,
+          [...ranges],
+          [...peers].map(([consumer, range]) => ({ consumer, range })),
+        );
+      }
+      if (ranges.size && local) {
         return createDiagnostic(
           'LOCAL_VERSION_CONFLICT',
           'error',
           `Local package "${demand.name}" at "${local.local}" has version ${version}, which does not satisfy ${[...ranges].join(' and ')}.`,
-          { packageName: demand.name, path: local.local, version, ranges: [...ranges] },
+          { packageName: demand.name, path: local.local, version: local.manifest.version, ranges: [...ranges] },
           'Use a compatible checkout or update the dependency requirements.',
+        );
+      }
+      if (this.options.frozen && local) {
+        const previous = this.sources.lockedPlugin(demand.name);
+        return frozenMismatch(
+          demand.name,
+          previous,
+          { kind: 'local', path: local.local, version: local.manifest.version },
+          previous?.local === local.local ? 'version' : 'source',
+        );
+      }
+      if (this.options.frozen && git && demand.source) {
+        return frozenMismatch(
+          demand.name,
+          this.sources.lockedPlugin(demand.name),
+          { kind: 'git', ...gitLocation(demand.source), commit: git.commit, version },
+          'version',
         );
       }
     }
     const ranges = [...new Set(demand.requirements.map((requirement) => requirement.range))];
     const versions = manifest ? Object.keys(manifest.versions) : [];
+    if (this.options.frozen && !local && !demand.source && versions.some((v) => this.matches(demand, v))) {
+      const previous = this.sources.lockedPlugin(demand.name);
+      return frozenMismatch(
+        demand.name,
+        previous,
+        { kind: 'registry', registry: demand.registry, ranges },
+        previous?.local || previous?.git || previous?.registry !== demand.registry ? 'source' : 'version',
+      );
+    }
     if (
       ranges.length > 1 &&
       versions.length > 0 &&

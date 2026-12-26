@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { PLUGIN_MOUNT_MARKER } from '@uapkg/package-manifest-schema';
 import {
   createCyclicSymlinkDiagnostic,
   createInvalidPathDiagnostic,
@@ -68,6 +69,7 @@ export class FileCrawler {
 
     if (stat.isDirectory()) {
       const entries = fs.readdirSync(resolvedPath).sort();
+      if (entries.some((name) => name.toLowerCase() === PLUGIN_MOUNT_MARKER)) return;
       for (const entry of entries) {
         const childVisible = path.join(visiblePath, entry);
         this.walk(childVisible, pluginRootReal, pluginRoot, files, resolutionStack, bag, excluded);

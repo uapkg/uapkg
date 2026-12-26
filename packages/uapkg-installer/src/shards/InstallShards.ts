@@ -1,4 +1,5 @@
-import { cp, mkdtemp, realpath, rm, stat, unlink } from 'node:fs/promises';
+import { createTemporaryDirectory } from '@uapkg/common';
+import { cp, realpath, rm, stat, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
@@ -110,7 +111,7 @@ export async function withShardUpstream<T>(
   network: Network = { retries: 2, timeoutMs: 300000 },
 ): Promise<T> {
   if (entry.local) throw new Error('Local shards cannot be patched.');
-  const stage = await mkdtemp(join(tmpdir(), 'uapkg-shard-'));
+  const stage = await createTemporaryDirectory(join(tmpdir(), 'uapkg-shard-'));
   try {
     await acquire(core, entry, stage, network);
     return await use(stage);
@@ -409,6 +410,13 @@ export async function installShards(
   const warnings: string[] = [];
   if (options.dryRun) return warnings;
   const workspace = options.manifestRoot;
+  const commit = async (transaction?: string) => {
+    const saved = await options.commitFiles?.(failures?.ignored, transaction);
+    if (saved && !saved.ok) {
+      indexing.diagnostics?.mergeArray(saved.diagnostics);
+      throw new Error(saved.diagnostics.map((item) => item.message).join('\n'));
+    }
+  };
   // A branch switch can remove all shards from both lockfiles while leaving a live project link.
   if (
     !lock.shards &&
@@ -416,8 +424,10 @@ export async function installShards(
     !(await entryIdentity(join(workspace, '.uapkg/bindings/shards/.uapkg-generated'))) &&
     !(await entryIdentity(join(workspace, '.uapkg/state/shard-index-link.json'))) &&
     !(await hasGeneratedRuntime(workspace))
-  )
+  ) {
+    await commit();
     return warnings;
+  }
   const retained = new Set<string>();
   for (const location of bindings.locations.values()) {
     if (!location.entry.local) retained.add(shardPathKey(location));
@@ -453,27 +463,32 @@ export async function installShards(
     },
     standalone ? 'standalone' : options.manifest?.vendor ? 'vendor' : 'project',
     shardInputs(lock, options),
+    async (transaction) => {
+      for (const location of bindings.previousLocations.values()) {
+        const { id, entry } = location;
+        if (entry.local || retained.has(shardPathKey(location))) continue;
+        const saved = await ownedShard(workspace, location);
+        if (!saved) continue;
+        const directory = await shardDestination(workspace, location);
+        if (
+          saved.id !== id ||
+          saved.integrity !== entry.integrity ||
+          saved.digest !== (await gitSnapshotIntegrity(directory))
+        ) {
+          if (options.manifest?.kind === 'project' && options.manifest.vendor)
+            throw new Error(
+              'Preserved modified shard at ' +
+                directory +
+                '. Review its changes before refreshing the vendor inventory.',
+            );
+          warnings.push('Preserved modified shard ' + entry.name + '@' + entry.version + ' in ' + directory + '.');
+          continue;
+        }
+        await publishShard(workspace, location, saved.digest);
+      }
+      await commit(transaction);
+    },
   );
-  for (const location of bindings.previousLocations.values()) {
-    const { id, entry } = location;
-    if (entry.local || retained.has(shardPathKey(location))) continue;
-    const saved = await ownedShard(workspace, location);
-    if (!saved) continue;
-    const directory = await shardDestination(workspace, location);
-    if (
-      saved.id !== id ||
-      saved.integrity !== entry.integrity ||
-      saved.digest !== (await gitSnapshotIntegrity(directory))
-    ) {
-      if (options.manifest?.kind === 'project' && options.manifest.vendor)
-        throw new Error(
-          'Preserved modified shard at ' + directory + '. Review its changes before refreshing the vendor inventory.',
-        );
-      warnings.push('Preserved modified shard ' + entry.name + '@' + entry.version + ' in ' + directory + '.');
-      continue;
-    }
-    await publishShard(workspace, location, saved.digest);
-  }
   return warnings;
 }
 

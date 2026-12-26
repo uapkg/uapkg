@@ -1,22 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import {
-  cp,
-  copyFile,
-  link,
-  lstat,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  writeFile,
-} from 'node:fs/promises';
+import { cp, copyFile, link, lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
+  createTemporaryDirectory,
   installedReceiptPath,
   projectStateDirectory,
   resolveActiveUapkgProfileRoot,
@@ -402,7 +390,7 @@ export class VerifiedReleaseStore {
 
   /** Copy first, then validate and extract those exact bytes into a fresh private directory. */
   async withSnapshot<T>(release: VerifiedRelease, use: (root: string) => Promise<T>): Promise<T> {
-    const temp = await mkdtemp(join(tmpdir(), 'uapkg-verified-'));
+    const temp = await createTemporaryDirectory(join(tmpdir(), 'uapkg-verified-'));
     try {
       if (release.git) {
         const snapshot = await this.gitSource(release);

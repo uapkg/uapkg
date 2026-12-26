@@ -219,3 +219,34 @@ it.each(['redirect', 'binding', 'extra file', '__proto__', 'module'])(
     if (kind === 'redirect') expect(await realpath(link)).toBe(root);
   },
 );
+
+it('keeps new IDE modules out of Unreal discovery until their native rules have committed', async () => {
+  const { game, index, modules, aliases, helper, consumers, nodes, install } = await fixture();
+  await expect(
+    writeShardBindings(game, consumers, nodes, true, undefined, 'project', undefined, async () => {
+      expect(await entryIdentity(helper)).toBeDefined();
+      expect(await entryIdentity(index)).toBeUndefined();
+      throw new Error('failed lock write');
+    }),
+  ).rejects.toThrow('failed lock write');
+  for (const file of [index, modules, aliases, helper]) expect(await entryIdentity(file)).toBeUndefined();
+  await install();
+  expect(await realpath(index)).toBe(modules);
+});
+
+it('keeps installed native rules unchanged while the optional index remains unavailable', async () => {
+  const { index, helper, install, rules, warnings } = await fixture();
+  await put(join(index, 'mine.txt'), 'user files');
+  await install();
+  expect(await rules()).not.toContain('TryIndex');
+  const original = await entryIdentity(helper);
+  expect(original).toBeDefined();
+  await install();
+  expect(warnings).toHaveLength(2);
+  expect(await entryIdentity(helper)).toBe(original);
+  expect(await readFile(join(index, 'mine.txt'), 'utf8')).toBe('user files');
+  await rename(index, index + '-saved');
+  await install();
+  expect(await rules()).toContain('TryIndex');
+  expect(warnings).toHaveLength(2);
+});

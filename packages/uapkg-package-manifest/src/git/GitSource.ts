@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createReadStream } from 'node:fs';
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { resolveActiveUapkgProfileRoot } from '@uapkg/common';
+import { createTemporaryDirectory, resolveActiveUapkgProfileRoot } from '@uapkg/common';
 import {
   effectiveShardBuild,
   PublishedPluginManifestSchema,
@@ -359,7 +359,7 @@ export async function acquireGitSource(
       return cached;
     }
   }
-  const temp = await mkdtemp(join(root, '.fetch-'));
+  const temp = await createTemporaryDirectory(join(root, '.fetch-'));
   try {
     const repo = join(temp, 'repo');
     try {

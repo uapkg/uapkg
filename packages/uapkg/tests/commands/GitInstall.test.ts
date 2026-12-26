@@ -1,3 +1,4 @@
+import { expectPluginMount } from './fixtures/pluginMount.ts';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -372,7 +373,7 @@ describe('Git install and local project state', () => {
     const { game, checkout } = await createGitProject('manifest-game', 'Plugins/PackagedMesh');
     await fixtureCli(game, ['install']);
     await fixtureCli(game, ['link', checkout]);
-    expect(await realpath(join(game, 'Plugins/uapkg/mesh'))).toBe(await realpath(checkout));
+    await expectPluginMount(join(game, 'Plugins/uapkg/mesh'), checkout);
     await fixtureCli(game, ['unlink', 'mesh']);
     await writeFile(join(game, 'Plugins/uapkg/mesh/asset.txt'), 'patched Git asset\n');
     await fixtureCli(game, ['patch', 'update', 'mesh']);

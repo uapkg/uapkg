@@ -1,11 +1,7 @@
-export type LockfileSyncIssueSeverity = 'error' | 'warning' | 'info';
+import type { LockfileIssue } from '@uapkg/diagnostics';
 
-export interface LockfileSyncIssue {
-  readonly severity: LockfileSyncIssueSeverity;
-  readonly code: string;
-  readonly message: string;
-  readonly packageName?: string;
-}
+export type LockfileSyncIssue = LockfileIssue;
+export type LockfileSyncIssueSeverity = LockfileSyncIssue['severity'];
 
 const SEVERITY_ORDER: Readonly<Record<LockfileSyncIssueSeverity, number>> = {
   error: 0,

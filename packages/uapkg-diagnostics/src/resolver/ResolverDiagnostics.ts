@@ -1,4 +1,5 @@
 import type { DiagnosticBase } from '#diagnostics/base/Diagnostic.ts';
+import type { LockfileSource } from '#diagnostics/manifest/ManifestDiagnostics.ts';
 
 // ---------------------------------------------------------------------------
 // Resolver diagnostic codes
@@ -110,10 +111,31 @@ export type OverrideRangeMismatchDiagnostic = DiagnosticBase<
   { packageName: string; version: string; selector: string; consumer: string; range: string }
 >;
 
+interface FrozenDependency {
+  readonly packageName: string;
+  readonly locked: LockfileSource;
+  readonly requested: LockfileSource;
+}
+
 export type ResolverDiagnostic =
+  | DiagnosticBase<'LOCKFILE_PACKAGE_MISSING', Omit<FrozenDependency, 'locked'>>
+  | DiagnosticBase<'LOCKFILE_SOURCE_MISMATCH', FrozenDependency>
+  | DiagnosticBase<'LOCKFILE_VERSION_MISMATCH', FrozenDependency>
+  | DiagnosticBase<
+      'GIT_VERSION_CONFLICT',
+      {
+        packageName: string;
+        url: string;
+        subdirectory?: string;
+        branch?: string;
+        commit: string;
+        version?: string;
+        ranges: string[];
+        peers?: { consumer: string; range: string }[];
+      }
+    >
   | DiagnosticBase<'LOCAL_VERSION_CONFLICT', { packageName: string; path: string; version: string; ranges: string[] }>
   | OverrideRangeMismatchDiagnostic
-  | DiagnosticBase<'GIT_LOCK_MISMATCH', { packageName: string }>
   | DiagnosticBase<'GIT_PACKAGE_NAME_MISMATCH', { packageName: string }>
   | DiagnosticBase<'GIT_SOURCE_FAILED', { packageName: string }>
   | DiagnosticBase<

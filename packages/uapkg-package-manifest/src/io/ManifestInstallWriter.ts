@@ -7,6 +7,11 @@ import { PackageNameSchema } from '@uapkg/common-schema';
 import { createManifestWriteErrorDiagnostic, DiagnosticBag, type Result } from '@uapkg/diagnostics';
 import { patchHash, patchTreePath, validatePatchPath } from '#package-manifest/patch/PluginPatch.ts';
 
+export interface VendorJournalEdit {
+  readonly name: `.uapkg/state/transactions/vendor-${string}.json`;
+  readonly contents: string;
+  readonly expected: string | null;
+}
 interface InstallFile {
   readonly name: 'uapkg.json' | 'uapkg.lock' | `${string}/uapkg.json`;
   readonly contents: string;
@@ -26,10 +31,12 @@ interface Entry {
 interface Journal {
   version: 1;
   entries: Entry[];
+  shards?: string;
   receipt?: { name: string; before: string | null };
 }
 
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
+const generatedName = new RegExp('^shards-' + uuid + '$');
 const transactionName = new RegExp('^manifest-' + uuid + '(\\.preparing|\\.finished)?$');
 const claimName = new RegExp('^manifest-claim-([1-9][0-9]*)-' + uuid + '$');
 const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code;
@@ -62,15 +69,21 @@ async function regular(path: string): Promise<Buffer | null> {
   }
 }
 
+const vendorJournal = new RegExp('^\\.uapkg/state/transactions/vendor-' + uuid + '\\.json$');
 const ledger = '.uapkg/integration-ownership.json';
 function validateName(name: string) {
-  if (name !== ledger) validatePatchPath(name);
+  if (name !== ledger && !vendorJournal.test(name)) validatePatchPath(name);
 }
 
 function readJournal(raw: Buffer | null): Journal {
   const value: unknown = raw && JSON.parse(raw.toString('utf8'));
   if (!isRecord(value) || value.version !== 1 || !Array.isArray(value.entries) || !value.entries.length)
     throw new Error('Invalid manifest transaction journal.');
+  if (
+    value.shards !== undefined &&
+    (typeof value.shards !== 'string' || !generatedName.test(value.shards) || value.receipt !== undefined)
+  )
+    throw new Error('Invalid shard transaction reference.');
   const paths = new Set<string>();
   for (const entry of value.entries) {
     if (
@@ -106,6 +119,10 @@ async function targetPath(workspace: string, name: string, link: string | null) 
       if (patchHash(destination) === link && (await stat(destination))?.isFile()) return destination;
     }
     throw new Error('The project file link changed at ' + path + '. Restore its original destination and retry.');
+  }
+  if (vendorJournal.test(name)) {
+    await projectTransactionsDirectory(workspace, false);
+    return join(workspace, name);
   }
   if (name === ledger) {
     await stateDirectoryExists(join(workspace, '.uapkg'), false);
@@ -328,6 +345,14 @@ async function undo(workspace: string, directory: string, journal: Journal) {
 }
 
 async function recoverJournal(workspace: string, directory: string, journal: Journal) {
+  // Both journals use one decision. A crash after this marker must keep both new generations.
+  if (journal.shards) {
+    const outputs = join(dirname(directory), journal.shards);
+    if ((await stateDirectoryExists(outputs, false)) && (await marked(outputs, 'committed'))) {
+      await retire(directory);
+      return;
+    }
+  }
   if (journal.receipt && (await marked(directory, 'finalizing'))) {
     const receipt = await receiptBytes(workspace, journal.receipt.name);
     if (receipt !== null && digest(receipt) !== journal.receipt.before) {
@@ -371,8 +396,12 @@ export async function recoverManifestTransactions(workspace: string, preview = f
 }
 
 export class ManifestInstallWriter {
-  async write(workspace: string, files: readonly InstallFile[]): Promise<Result<void>> {
-    return this.commit(workspace, files);
+  async write(
+    workspace: string,
+    files: readonly (InstallFile | VendorJournalEdit)[],
+    shards?: string,
+  ): Promise<Result<void>> {
+    return this.commit(workspace, files, undefined, undefined, shards);
   }
 
   async writeCapture(
@@ -380,8 +409,9 @@ export class ManifestInstallWriter {
     files: readonly CaptureFile[],
     finalize: () => Promise<void>,
     receiptPackage?: string,
+    shards?: string,
   ): Promise<Result<void>> {
-    return this.commit(workspace, files, finalize, receiptPackage);
+    return this.commit(workspace, files, finalize, receiptPackage, shards);
   }
 
   private async commit(
@@ -389,6 +419,7 @@ export class ManifestInstallWriter {
     files: readonly (InstallFile | CaptureFile)[],
     finalize?: () => Promise<void>,
     receiptPackage?: string,
+    shards?: string,
   ): Promise<Result<void>> {
     const bag = new DiagnosticBag();
     let activePath = workspace;
@@ -404,7 +435,7 @@ export class ManifestInstallWriter {
         const directory = join(base, 'manifest-' + randomUUID());
         const staging = directory + '.preparing';
         await fs.mkdir(staging, { mode: 0o700 });
-        const journal: Journal = { version: 1, entries: [] };
+        const journal: Journal = { version: 1, entries: [], shards };
         try {
           for (const [i, file] of files.entries()) {
             validateName(file.name);
@@ -459,6 +490,11 @@ export class ManifestInstallWriter {
           }
           if (journal.receipt) await fs.writeFile(join(directory, 'finalizing'), '', { flag: 'wx', mode: 0o600 });
           await finalize?.();
+          if (shards) {
+            const outputs = join(base, shards);
+            if (!(await stateDirectoryExists(outputs, false))) throw new Error('Missing shard transaction: ' + outputs);
+            await mark(outputs, 'committed');
+          }
         } catch (error) {
           bag.add(
             createManifestWriteErrorDiagnostic(activePath, error instanceof Error ? error.message : String(error)),

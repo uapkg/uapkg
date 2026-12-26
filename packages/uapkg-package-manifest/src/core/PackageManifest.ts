@@ -28,7 +28,11 @@ import { LockfileSyncIssueWriter } from '#package-manifest/io/LockfileSyncIssueW
 import { LockfileWriter } from '#package-manifest/io/LockfileWriter.ts';
 import { ManifestReader } from '#package-manifest/io/ManifestReader.ts';
 import { ManifestWriter } from '#package-manifest/io/ManifestWriter.ts';
-import { ManifestInstallWriter, recoverManifestTransactions } from '#package-manifest/io/ManifestInstallWriter.ts';
+import {
+  type VendorJournalEdit,
+  ManifestInstallWriter,
+  recoverManifestTransactions,
+} from '#package-manifest/io/ManifestInstallWriter.ts';
 import { LockfileSync } from '#package-manifest/resolver/LockfileSync.ts';
 import { omitFailedPatchPins, resolveProjectPatchLock } from '#package-manifest/patch/ProjectPatchLock.ts';
 import { Resolver } from '#package-manifest/resolver/Resolver.ts';
@@ -135,9 +139,10 @@ export class PackageManifest {
     return this.lockReader.readOptional(this.manifestRoot);
   }
 
-  async writeLockfile(lockfile: Lockfile): Promise<Result<void>> {
+  async writeLockfile(lockfile: Lockfile, vendor?: VendorJournalEdit): Promise<Result<void>> {
     return this.installWriter.write(this.manifestRoot, [
       { name: 'uapkg.lock', contents: this.lockWriter.serialize(lockfile) },
+      ...(vendor ? [vendor] : []),
     ]);
   }
 
@@ -429,7 +434,11 @@ export class PackageManifest {
       [...Object.values(lockfile.packages), ...Object.values(lockfile.shards ?? {})].some((entry) => entry.patch);
     let commitFiles: ManifestInstallReport['commitFiles'];
     if (!operation && !options.preview && (writeManifest || writeLock || canIgnoreFailures)) {
-      const writeFiles = async (ignoredPatchFailures: readonly string[] = []): Promise<Result<void>> => {
+      const writeFiles = async (
+        ignoredPatchFailures: readonly string[] = [],
+        shardTransaction?: string,
+        vendor?: (lock: Lockfile) => VendorJournalEdit,
+      ): Promise<Result<void>> => {
         let finalLock = lockfile;
         let saveLock = writeLock;
         if (ignoredPatchFailures.length) {
@@ -464,14 +473,19 @@ export class PackageManifest {
                   : { name: 'uapkg.json' as const, contents: this.writer.serialize(manifest) },
               ]
             : []),
+          ...(vendor ? [vendor(finalLock)] : []),
           ...(lockContents != null ? [{ name: 'uapkg.lock' as const, contents: lockContents, expected }] : []),
         ];
-        return files.length ? this.installWriter.write(this.manifestRoot, files) : ok(undefined);
+        return files.length ? this.installWriter.write(this.manifestRoot, files, shardTransaction) : ok(undefined);
       };
       if (
         canIgnoreFailures ||
         (options.deferGitWrites &&
-          (lockfile.lockfileVersion >= SOURCE_LOCKFILE_VERSION ||
+          (options.deferVendorWrites ||
+            (manifest.kind === 'project' && manifest.vendor) ||
+            lockfile.shards ||
+            previous?.shards ||
+            lockfile.lockfileVersion >= SOURCE_LOCKFILE_VERSION ||
             (previous?.lockfileVersion ?? 0) >= SOURCE_LOCKFILE_VERSION ||
             options.allowUnusedPatches ||
             [...Object.values(lockfile.packages), ...Object.values(previous?.packages ?? {})].some(

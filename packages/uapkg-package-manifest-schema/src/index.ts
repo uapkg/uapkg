@@ -20,6 +20,11 @@ export {
 } from '#package-manifest-schema/lockfile/LockfileSchema.ts';
 export { type BaseManifest, BaseManifestSchema } from '#package-manifest-schema/manifest/BaseManifestSchema.ts';
 export {
+  PLUGIN_MOUNT_MARKER,
+  pluginMountName,
+  unrealBuildArtifact,
+} from '#package-manifest-schema/manifest/PluginMount.ts';
+export {
   LifecycleSchema,
   IntegrationEntrySchema,
   CapabilitySchema,

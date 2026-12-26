@@ -13,7 +13,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { INTERNAL_PROFILE_HOME_ENV } from '@uapkg/common';
+import { INTERNAL_PROFILE_HOME_ENV, sha256 } from '@uapkg/common';
 import { ManifestSchema } from '@uapkg/package-manifest-schema';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { fixtureCli } from './fixtures/patchedPluginWorkflow.ts';
@@ -316,4 +316,37 @@ it('reports Git exclusions and byte conversions and leaves project Git files int
   put('uapkg.json', { ...manifest, dependencies: { price: 'local:Shards/Price', missing: '^1' } });
   await run(['vendor', 'verify'], 1);
   expect(read(inventory)).toBe(old);
+});
+
+it('leaves a committed vendor installation for explicit recovery during previews and offline operations', async () => {
+  await run(['install']);
+  const snapshot = read(inventory);
+  const { project, lock } = JSON.parse(snapshot);
+  const journal = '.uapkg/state/transactions/vendor-38641eca-5faa-4b04-af97-fffbb95574fd.json';
+  const stats = lstatSync(join(game, inventory), { bigint: true });
+  put(journal, {
+    version: 1,
+    operation: 'publish',
+    phase: 'install',
+    project,
+    lock,
+    previous: { id: stats.dev + ':' + stats.ino, hash: sha256(snapshot) },
+  });
+  const original = read(journal);
+  for (const args of [
+    ['install', '--dry-run'],
+    ['vendor', 'verify'],
+    ['vendor', 'verify', '--index'],
+    ['sync'],
+    ['update'],
+  ]) {
+    const failure = await run(args, 1);
+    expect(failure.diagnostics[0].code).toBe('VENDOR_FINALIZATION_PENDING');
+    expect(read(journal)).toBe(original);
+    expect(read(inventory)).toBe(snapshot);
+  }
+  await run(['install', '--frozen']);
+  expect(existsSync(join(game, journal))).toBe(false);
+  expect(read(inventory)).toBe(snapshot);
+  await run(['vendor', 'verify']);
 });

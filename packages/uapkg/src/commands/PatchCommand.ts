@@ -6,6 +6,7 @@ import { DiagnosticBag } from '@uapkg/diagnostics';
 import {
   applyPluginPatch,
   assertVendorPatchReady,
+  vendorPatchEdit,
   capturePluginPatch,
   describeGeneratedFiles,
   observePluginLink,
@@ -121,7 +122,7 @@ export class PatchCommand {
     if (manifest.kind !== 'project')
       throw new Error('Run this command from the project where the package is installed.');
     if (manifest.vendor && (this.options.action === 'remove' || this.options.action === 'update'))
-      await assertVendorPatchReady(cwd, manifest, lock);
+      await assertVendorPatchReady(cwd, manifest, lock, name, requested?.revision);
     if (this.options.action === 'remove') {
       if (lockText.status === 'rejected' && (lockText.reason as NodeJS.ErrnoException).code !== 'ENOENT')
         throw lockText.reason;
@@ -222,6 +223,17 @@ export class PatchCommand {
         target.kind,
       );
       const selected = captured.changes.some((change) => change.selected);
+      if (manifest.vendor && this.options.action === 'update' && selected) {
+        const excluded = captured.changes.find(
+          (change) => !change.selected && (!change.generated || target.kind === 'shard'),
+        );
+        if (excluded)
+          throw new Error(
+            'Unsaved vendored edit at ' +
+              excluded.path +
+              '. Include it in this patch or save it separately and restore the file first.',
+          );
+      }
       const sizes =
         this.options.action === 'update' && this.options.dryRun
           ? previewBinaryPatchSizes(captured.changes, captured.files, selected ? captured.text : (saved?.text ?? ''))
@@ -337,18 +349,19 @@ export class PatchCommand {
                 ? PATCHED_LOCKFILE_VERSION
                 : 1,
         };
+        const edits = [
+          ...(saving || saved ? [{ name: file, contents: patchText ?? null, expected: saved?.text ?? null }] : []),
+          ...(attributes ? [attributes.edit] : []),
+          {
+            name: 'uapkg.json',
+            contents: nextManifestText,
+            expected: manifestText.value,
+          },
+          { name: 'uapkg.lock', contents: new LockfileWriter().serialize(nextLock), expected: lockText.value },
+        ];
         const written = await new ManifestInstallWriter().writeCapture(
           cwd,
-          [
-            ...(saving || saved ? [{ name: file, contents: patchText ?? null, expected: saved?.text ?? null }] : []),
-            ...(attributes ? [attributes.edit] : []),
-            {
-              name: 'uapkg.json',
-              contents: nextManifestText,
-              expected: manifestText.value,
-            },
-            { name: 'uapkg.lock', contents: new LockfileWriter().serialize(nextLock), expected: lockText.value },
-          ],
+          manifest.vendor ? [...edits, await vendorPatchEdit(cwd, edits)] : edits,
           async () => {
             await attributes?.verify();
             await source.record(nextEntry, pristine);

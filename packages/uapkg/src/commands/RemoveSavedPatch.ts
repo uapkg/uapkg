@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { useForce } from '@uapkg/common';
 import { InstallPathSchema, VersionRangeSchema, type PackageName } from '@uapkg/common-schema';
 import {
+  vendorPatchEdit,
   observePluginLink,
   removeShardPatch,
   shardLocations,
@@ -270,7 +271,8 @@ export async function removeSavedPatch(
       throw new Error(
         `The project manifest or lockfile changed during patch removal. Retry "uapkg patch remove ${label}".`,
       );
-    const written = await new ManifestInstallWriter().writeCapture(root.cwd, edits, record, receiptPackage);
+    const changes = manifest.vendor ? [...edits, await vendorPatchEdit(root.cwd, edits)] : edits;
+    const written = await new ManifestInstallWriter().writeCapture(root.cwd, changes, record, receiptPackage);
     if (!written.ok) throw new Error(written.diagnostics.map((item) => item.message).join('\n'));
   };
   let reverted = false;

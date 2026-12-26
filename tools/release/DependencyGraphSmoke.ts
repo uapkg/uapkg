@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { mkdir, readFile, writeFile, realpath } from 'node:fs/promises';
+import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -162,7 +162,12 @@ async function gitProject(dir: string, env: NodeJS.ProcessEnv, run: Run) {
     assert.equal(tools.source, 'git');
     assert.equal(tools.git.commit, commit);
     await plugin(client, 'client', { peerDependencies: { tools: '^2' } });
-    assert.match(await run(dir, ['install'], 1), /VERSION_(NOT_FOUND|CONFLICT)/);
+    const [conflict] = JSON.parse(await run(dir, ['install'], 1)).diagnostics;
+    assert.equal(conflict.code, 'GIT_VERSION_CONFLICT');
+    assert.equal(conflict.data.packageName, 'tools');
+    assert.equal(conflict.data.commit, commit);
+    assert.equal(conflict.data.version, version);
+    assert.deepEqual(conflict.data.peers, [{ consumer: 'client', range: '^2' }]);
     await plugin(client, 'client', { dependencies: { tools: { git: url, commit } } });
     await run(dir, ['install']);
     const entry = (await lock(dir)).tools;
@@ -211,13 +216,25 @@ export async function smokeDependencyGraph(temp: string, config: object, env: No
   assert.match(await run(dir, ['install'], 1), /tools.*adapter.*tools/);
   assert.equal(await readFile(file, 'utf8'), before);
   await plugin(checkout, 'tools');
+  const source = join(checkout, 'Source');
+  await mkdir(source);
+  await writeFile(join(source, 'Probe.cpp'), '// local checkout\n');
   const path = join(dir, 'Plugins/uapkg/tools');
+  const marker = join(path, '.uapkg-mount.json');
   await run(dir, ['install']);
+  const mount = await readFile(marker, 'utf8');
   await json(dir, 'uapkg.json', base);
   await run(dir, ['install', '--dry-run']);
-  assert.equal(await realpath(path), await realpath(checkout));
-  await run(dir, ['install']);
+  // Previewing the switch back to the release must leave the isolated mount intact.
+  assert.ok((await lstat(path)).isDirectory());
   assert.notEqual(await realpath(path), await realpath(checkout));
+  assert.equal(await realpath(join(path, 'Source')), await realpath(source));
+  assert.equal(await readFile(marker, 'utf8'), mount);
+  await run(dir, ['install']);
+  assert.ok((await lstat(join(path, 'Tools.uplugin'))).isFile());
+  await assert.rejects(lstat(marker), { code: 'ENOENT' });
+  await assert.rejects(lstat(join(path, 'Source')), { code: 'ENOENT' });
+  assert.equal(await readFile(join(source, 'Probe.cpp'), 'utf8'), '// local checkout\n');
   assert.equal(await readFile(file, 'utf8'), before);
   await run(dir, ['install', '--frozen']);
 

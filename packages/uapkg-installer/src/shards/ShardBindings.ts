@@ -18,7 +18,13 @@ import {
   type ShardManifest,
 } from '@uapkg/package-manifest-schema';
 import { containsPath } from '#installer/core/WorkspaceInstallPath.ts';
-import { generatedTreeFiles, planGeneratedTree, verifyGeneratedTree } from '#installer/shards/GeneratedShardFiles.ts';
+import { publishGeneratedTrees, shardOutputPaths, type CommitShards } from '#installer/shards/ShardTransaction.ts';
+import {
+  generatedTreeFiles,
+  originalMatches,
+  planGeneratedTree,
+  verifyGeneratedTree,
+} from '#installer/shards/GeneratedShardFiles.ts';
 import {
   shardFacade,
   shardHeaders,
@@ -130,8 +136,7 @@ async function wrappers(root: string, id: string, node: ShardBindingNode, files:
   return { paths, reflection, inputs, visible };
 }
 
-const portableRoot = '.uapkg/bindings/shards';
-const rulesRoot = 'Plugins/uapkg/UapkgShardRules';
+const { portable: portableRoot, rules: rulesRoot } = shardOutputPaths;
 type Nodes = Readonly<Record<string, ShardBindingNode>>;
 type Warn = (message: string) => void;
 
@@ -139,7 +144,7 @@ type Warn = (message: string) => void;
 async function renderBindings(workspace: string, consumers: readonly ShardConsumer[], nodes: Nodes, vendor: boolean) {
   const active = consumers.filter(({ shards }) => Object.keys(shards).length);
   const portableDirectory = (directory: string) => toForwardSlash(relative(workspace, directory)) || '.';
-  const root = join(workspace, vendor ? portableRoot : '.uapkg/state/shards');
+  const root = join(workspace, vendor ? portableRoot : shardOutputPaths.bindings);
   const helper = join(workspace, rulesRoot);
   if (vendor) {
     for (const { directory } of [...active, ...Object.values(nodes)]) {
@@ -302,7 +307,7 @@ async function indexPlan(workspace: string, rendered: Rendered, indexing: boolea
   }
 }
 
-/** Publish the optional lookup last. It is never an input to a native compilation. */
+/** Publish the optional lookup after the IDE links. It is never an input to a native compilation. */
 async function publishIndex(workspace: string, graph: string | undefined, index?: ShardIndexPlan) {
   const state = await projectStateDirectory(workspace, index ? 'write' : 'read');
   const root = join(state, 'shard-index');
@@ -322,11 +327,11 @@ async function publishIndex(workspace: string, graph: string | undefined, index?
     // A replaced Source link might still point to the same folder. Disable its stale lookup.
     if (graph) {
       const invalidate = await planGeneratedTree(root, {});
-      await invalidate();
+      await publishGeneratedTrees(workspace, [invalidate]);
     }
     throw error;
   }
-  await publish();
+  await publishGeneratedTrees(workspace, [publish]);
 }
 
 /** Verify before offering any writes. The returned operation affects only local navigation. */
@@ -373,6 +378,7 @@ export async function writeShardBindings(
   warn?: Warn,
   mode: 'project' | 'vendor' | 'standalone' = 'project',
   inputs?: string,
+  commit?: CommitShards,
 ) {
   await checkParents(workspace);
   const vendor = mode === 'vendor';
@@ -394,25 +400,43 @@ export async function writeShardBindings(
   );
   const updateBindings = await planGeneratedTree(root, files);
   const removeOther = await planGeneratedTree(other, {});
-  await updateBindings();
-  await updateRuntime?.();
-  try {
-    await publishIndex(workspace, graph, index);
-  } catch (error) {
-    unavailable(warn, error);
-    // Preserved .Build.cs files can still reference ConfigureIndex after the last shard is removed.
-    if (!active.length) {
-      await removeOther();
-      return rendered.summary;
+  if (!active.length) {
+    // Detach before removing the last helper. Preserved .Build.cs files can
+    // still reference ConfigureIndex if a developer has replaced the link.
+    try {
+      await publishIndex(workspace, graph);
+    } catch (error) {
+      unavailable(warn, error);
+      updateHelper = undefined;
     }
-    if (index && !graph)
-      updateHelper = await planGeneratedTree(
-        helper,
-        shardRules(undefined, rendered.usesReflection, rendered.bootstrap),
-        true,
-      );
   }
-  await updateHelper();
-  await removeOther();
+  // If the installed helper already matches the native fallback, only its IDE
+  // support would change. Keep it intact until the optional views are available.
+  const nativeRules = () => shardRules(undefined, rendered.usesReflection, rendered.bootstrap);
+  const indexOnly =
+    index && !graph && updateHelper && originalMatches(updateHelper, nativeRules()) ? updateHelper : undefined;
+  await publishGeneratedTrees(
+    workspace,
+    [updateBindings, updateRuntime, indexOnly ? undefined : updateHelper, removeOther],
+    commit,
+  );
+  if (active.length) {
+    // Only expose new IDE modules once their native rules and lock have committed.
+    // TryIndex already falls back to native bindings when the views are missing.
+    try {
+      await publishIndex(workspace, graph, index);
+      if (indexOnly) await publishGeneratedTrees(workspace, [indexOnly]);
+    } catch (error) {
+      unavailable(warn, error);
+      if (index && !graph && !indexOnly) {
+        try {
+          const fallback = await planGeneratedTree(helper, nativeRules(), true);
+          await publishGeneratedTrees(workspace, [fallback]);
+        } catch (fallbackError) {
+          unavailable(warn, fallbackError);
+        }
+      }
+    }
+  }
   return rendered.summary;
 }

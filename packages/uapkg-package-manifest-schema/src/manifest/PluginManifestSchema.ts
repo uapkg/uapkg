@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { BaseManifestSchema, dependencyName } from '#package-manifest-schema/manifest/BaseManifestSchema.ts';
 import { DependencySchema, PeerDependencySchema } from '#package-manifest-schema/manifest/DependencySchema.ts';
+import { PluginMountSchema } from '#package-manifest-schema/manifest/PluginMount.ts';
 
 /** Project-wide dependency overrides cannot be supplied by a plugin artifact. */
 export const PluginOverridesSchema = z.object({
@@ -30,6 +31,7 @@ const pluginDependencies = z
 export const PluginManifestSchema = BaseManifestSchema.extend({
   ...PluginOverridesSchema.shape,
   kind: z.literal('plugin'),
+  mount: PluginMountSchema.optional(),
   shardType: z.never({ error: 'Set shardType only on a shard.' }).optional(),
   build: z.never({ error: 'Set build only on a shard.' }).optional(),
   vendor: z.never({ error: 'Set vendor only in the root project manifest.' }).optional(),

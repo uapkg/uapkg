@@ -1,13 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { installedReceiptPath } from '@uapkg/common';
+import { installedReceiptPath, projectTransactionsDirectory, sha256 } from '@uapkg/common';
 import { InstallPathSchema, PackageNameSchema } from '@uapkg/common-schema';
 import { assertProjectPatchLocation, readLocalPackage } from '@uapkg/package-manifest';
 import { LockfileSchema, ProjectManifestSchema, type Lockfile } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+import { syncShards } from '../src/shards/SyncShards.ts';
 import { Installer } from '../src/core/Installer.ts';
 import { LocalPluginLinks } from '../src/core/LocalPluginLinks.ts';
 import { entryIdentity } from '../src/core/LocalPluginCheckout.ts';
@@ -119,6 +121,35 @@ it('leaves an explicitly declared, already visible symlink in place without adop
   expect(await entryIdentity(alias)).toBe(original);
 });
 
+it.each([true, false])('recognizes a visible alias declared transitively (direct dependency %s)', async (direct) => {
+  const child = await plugin('../external', 'items', 'Items');
+  const parent = await plugin('Plugins/Parent', 'mesh', 'Mesh', { items: 'local:../Manual' });
+  const alias = join(workspace, 'Plugins/Manual');
+  await symlink(join(base, 'external'), alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const id = await entryIdentity(alias);
+  const graph = lock({ items: child, mesh: { ...parent, dependencies: { items: '1.2.0' } } });
+  const options = {
+    manifestRoot: workspace,
+    manifest: manifest({ ...(direct && { items: 'local:../external' }), mesh: 'local:./Plugins/Parent' }),
+  };
+  for (const frozen of [false, true]) {
+    const result = await installer.execute(graph, frozen ? graph : null, { ...options, frozen });
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        linkedPlugins: expect.arrayContaining([
+          expect.objectContaining({ packageName: 'items', installedPath: alias }),
+        ]),
+        failed: [],
+      },
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'PLUGIN_LINK_VISIBLE' })]),
+    });
+    expect(existsSync(join(workspace, 'Plugins/uapkg/items'))).toBe(false);
+  }
+  expect(await remove(graph)).toMatchObject({ ok: true, value: { failed: [] } });
+  expect(await entryIdentity(alias)).toBe(id);
+});
+
 it('rejects a local descriptor that would shadow the generated shard build rules at a different path', async () => {
   const entry = await plugin('Plugins/Owned', 'mesh', 'UapkgShardRules');
   const id = 'e'.repeat(64);
@@ -164,7 +195,9 @@ it('mounts external sources at the configured path, respects dry runs, and never
   expect(existsSync(join(workspace, '.uapkg'))).toBe(false);
   expect(existsSync(target)).toBe(false);
   expect(await installer.execute(graph, null, options)).toMatchObject({ ok: true, value: { failed: [] } });
-  expect((await lstat(target)).isSymbolicLink()).toBe(true);
+  expect((await lstat(target)).isDirectory()).toBe(true);
+  expect(await realpath(target)).not.toBe(await realpath(join(base, 'external')));
+  expect(await readFile(join(target, 'user.cpp'), 'utf8')).toBe('edited locally');
   const id = await entryIdentity(target);
   expect(await installer.execute(graph, graph, { ...options, frozen: true })).toMatchObject({
     ok: true,
@@ -188,7 +221,9 @@ it('switches between checkouts and then in place without managing their files', 
     });
   expect(await install(a, null)).toMatchObject({ ok: true, value: { failed: [] } });
   expect(await install(b, a)).toMatchObject({ ok: true, value: { failed: [] } });
-  expect(await realpath(join(workspace, location))).toBe(await realpath(join(base, 'b')));
+  expect(JSON.parse(await readFile(join(workspace, location, '.uapkg-mount.json'), 'utf8')).source).toBe(
+    await realpath(join(base, 'b')),
+  );
   expect(await install(c, b)).toMatchObject({ ok: true, value: { failed: [] } });
   expect(existsSync(join(workspace, location))).toBe(false);
   for (const source of ['../a', '../b', 'Plugins/Owned'])
@@ -242,7 +277,7 @@ it.each(['file', 'folder', 'link'])(
     const options = { manifestRoot: workspace, manifest: manifest({ mesh: 'local:../external' }), force: true };
     const path = join(workspace, location);
     expect(await installer.execute(graph, null, options)).toMatchObject({ ok: true, value: { failed: [] } });
-    await unlink(path);
+    await rename(path, join(base, 'old-projection'));
     if (kind === 'file') await writeFile(path, 'not owned');
     if (kind === 'folder') await mkdir(path);
     if (kind === 'link') {
@@ -313,6 +348,29 @@ it('blocks overlapping managed destinations, removal receipts, development links
   expect(await readFile(join(workspace, 'Plugins/Owned/user.cpp'), 'utf8')).toBe('edited locally');
 });
 
+it.each([location, 'Plugins/Custom/mesh'])(
+  'parks a previous managed plugin at %s intact when switching to an external local dependency',
+  async (original) => {
+    const entry = await plugin(original);
+    const graph = lock({ mesh: await plugin('../shared') });
+    const managed = LockfileSchema.parse({ lockfileVersion: 1, packages: { mesh: { ...entry, local: undefined } } });
+    const releases = new VerifiedReleaseStore();
+    const release = releases.release(workspace, mesh, managed.packages[mesh], 'a'.repeat(64), original);
+    await releases.record(workspace, release, await packageFiles(release.installedPath));
+    await writeFile(join(release.installedPath, 'user.cpp'), 'unsaved changes');
+    const options = { manifestRoot: workspace, manifest: manifest({ mesh: 'local:../shared' }) };
+    const result = await installer.execute(graph, managed, options);
+    expect(result).toMatchObject({ ok: true, value: { failed: [] } });
+    if (!result.ok) throw new Error('expected success');
+    const [saved] = result.value.preservedPaths ?? [];
+    expect(saved).toBeTruthy();
+    expect(await readFile(join(saved!, 'user.cpp'), 'utf8')).toBe('unsaved changes');
+    expect(await readFile(join(workspace, location, 'user.cpp'), 'utf8')).toBe('edited locally');
+    expect(existsSync(installedReceiptPath(workspace, mesh))).toBe(false);
+    expect(await installer.execute(graph, graph, options)).toMatchObject({ ok: true, value: { failed: [] } });
+  },
+);
+
 it('disowns any existing managed inventory when adopting a checkout in place', async () => {
   const entry = await plugin(location);
   const graph = lock({ mesh: entry });
@@ -351,4 +409,200 @@ it('protects the shard index from local dependencies and patches without reservi
   await expect(workspaceInstallEntry(workspace, InstallPathSchema.parse(sibling))).resolves.toBe(
     join(workspace, sibling),
   );
+});
+
+async function mountedGame() {
+  const source = join(base, 'shared');
+  const entry = await plugin('../shared');
+  const graph = lock({ mesh: entry });
+  const project = manifest({ mesh: 'local:../shared' });
+  const options = { manifestRoot: workspace, manifest: project };
+  const target = join(workspace, location);
+  await mkdir(join(source, 'Source'));
+  await writeFile(join(source, 'Source/Mesh.cpp'), 'int A;');
+  await writeFile(
+    join(workspace, 'uapkg.json'),
+    JSON.stringify({ ...game, dependencies: { mesh: 'local:../shared' } }),
+  );
+  await writeFile(join(workspace, 'uapkg.lock'), JSON.stringify(graph));
+  expect(await installer.execute(graph, null, options)).toMatchObject({ ok: true, value: { failed: [] } });
+  return { source, graph, options, target, marker: join(target, '.uapkg-mount.json') };
+}
+
+it('syncs a plugin-only game offline while leaving all live source and build files alone', async () => {
+  const { source, target, marker } = await mountedGame();
+  const locked = await readFile(join(workspace, 'uapkg.lock'));
+  const rootId = await entryIdentity(target);
+  const markerId = await entryIdentity(marker);
+  const linkId = await entryIdentity(join(target, 'Source'));
+  const sdk = 'Binaries/ThirdParty/lib.dll';
+  await mkdir(join(target, 'Binaries/Win64'), { recursive: true });
+  await writeFile(join(target, 'Binaries/Win64/UnrealEditor.modules'), 'game');
+  await writeFile(join(source, 'Source/New.cpp'), 'live');
+  expect(await readFile(join(target, 'Source/New.cpp'), 'utf8')).toBe('live');
+  await syncShards(workspace);
+  expect(await entryIdentity(marker)).toBe(markerId);
+  await mkdir(join(source, 'Data'));
+  await mkdir(join(source, 'Binaries/ThirdParty'), { recursive: true });
+  await writeFile(join(source, sdk), 'first');
+  expect(await syncShards(workspace)).toMatchObject({ mounts: 1, shards: 0 });
+  expect(await realpath(join(target, 'Data'))).toBe(await realpath(join(source, 'Data')));
+  expect(await readFile(join(target, sdk), 'utf8')).toBe('first');
+  await writeFile(join(source, sdk), 'second');
+  await syncShards(workspace);
+  expect(await readFile(join(target, sdk), 'utf8')).toBe('second');
+  await rename(join(source, 'Data'), join(source, 'Schemas'));
+  await rm(join(source, 'Binaries'), { recursive: true });
+  await syncShards(workspace);
+  expect(await entryIdentity(join(target, 'Data'))).toBeUndefined();
+  expect(await realpath(join(target, 'Schemas'))).toBe(await realpath(join(source, 'Schemas')));
+  expect(existsSync(join(target, sdk))).toBe(false);
+  expect(await readFile(join(target, 'Binaries/Win64/UnrealEditor.modules'), 'utf8')).toBe('game');
+  expect(await entryIdentity(target)).toBe(rootId);
+  expect(await entryIdentity(join(target, 'Source'))).toBe(linkId);
+  expect(await readFile(join(workspace, 'uapkg.lock'))).toEqual(locked);
+});
+
+it('requires a fresh install for a new descriptor even when another copy needs refresh', async () => {
+  const { source, target, graph, options } = await mountedGame();
+  await writeFile(join(source, 'Mesh.uplugin'), '{"Version":2}');
+  await writeFile(join(source, 'user.cpp'), 'new bytes');
+  await expect(syncShards(workspace)).rejects.toThrow(/uapkg install/);
+  expect(await installer.execute(graph, graph, { ...options, frozen: true })).toMatchObject({ ok: false });
+  expect(await readFile(join(target, 'Mesh.uplugin'), 'utf8')).toBe('{}');
+  expect(await readFile(join(target, 'user.cpp'), 'utf8')).toBe('edited locally');
+  const { integrity } = await readLocalPackage(workspace, '../shared', 'mesh', 'plugin');
+  const updated = lock({ mesh: { ...graph.packages[mesh], integrity } });
+  expect(await installer.execute(updated, graph, options)).toMatchObject({ ok: true, value: { failed: [] } });
+  expect(await readFile(join(target, 'Mesh.uplugin'), 'utf8')).toBe('{"Version":2}');
+});
+
+it.each(['mounted', 'backup'] as const)(
+  'reports and preserves an in-place edit to the %s entry during interrupted mount recovery',
+  async (entry) => {
+    const { marker, target, graph, options } = await mountedGame();
+    const before = JSON.parse(await readFile(marker, 'utf8'));
+    const key = 'user.cpp';
+    const live = join(target, key);
+    const stage = join(await projectTransactionsDirectory(workspace, true), 'mount-' + sha256('mesh'));
+    await mkdir(stage);
+    const backup = join(stage, 'old-0');
+    const previous = await entryIdentity(live);
+    await rename(live, backup);
+    await writeFile(live, 'incoming');
+    const incoming = await entryIdentity(live);
+    const after = { ...before, generation: randomUUID(), files: { ...before.files, [key]: sha256('incoming') } };
+    const journal = join(stage, 'journal.json');
+    const contents = JSON.stringify({ before, after, created: [], changes: [{ key, previous, incoming }] });
+    await writeFile(journal, contents);
+    const path = entry === 'mounted' ? live : backup;
+    await writeFile(path, 'developer edit');
+    const diagnostic = {
+      code: 'PLUGIN_MOUNT_RECOVERY_CONFLICT',
+      data: { packageName: 'mesh', path, entry },
+      hint: expect.stringContaining('uapkg install'),
+    };
+    await expect(syncShards(workspace)).rejects.toMatchObject({ diagnostics: [diagnostic] });
+    expect(await installer.execute(graph, graph, { ...options, force: true })).toMatchObject({
+      ok: false,
+      diagnostics: [diagnostic],
+    });
+    expect(await readFile(journal, 'utf8')).toBe(contents);
+    expect(await readFile(path, 'utf8')).toBe('developer edit');
+    expect(await entryIdentity(live)).toBe(incoming);
+    expect(await entryIdentity(backup)).toBe(previous);
+    if (entry === 'mounted') await rename(live, join(base, 'saved'));
+    else await writeFile(backup, 'edited locally');
+    expect(await installer.execute(graph, graph, { ...options, frozen: true })).toMatchObject({ ok: true });
+    expect(await readFile(live, 'utf8')).toBe('edited locally');
+    expect(existsSync(stage)).toBe(false);
+  },
+);
+
+it('removes a pre-journal stage under the plugin lock even if the author reverted all changes', async () => {
+  const { marker, target } = await mountedGame();
+  const before = await entryIdentity(marker);
+  const stage = join(await projectTransactionsDirectory(workspace, true), 'mount-' + sha256('mesh'));
+  await mkdir(stage);
+  await writeFile(join(stage, 'new-0'), 'not committed');
+  const result = await syncShards(workspace);
+  expect(result.mounts).toBeUndefined();
+  expect(existsSync(stage)).toBe(false);
+  expect(await entryIdentity(marker)).toBe(before);
+  expect(await readFile(join(target, 'user.cpp'), 'utf8')).toBe('edited locally');
+});
+
+it('records identical edits in both copies without replacing the file, and refuses diverging edits', async () => {
+  const { target, source, marker } = await mountedGame();
+  const copy = join(target, 'user.cpp'),
+    author = join(source, 'user.cpp');
+  const before = await entryIdentity(marker);
+  await writeFile(copy, 'same');
+  await writeFile(author, 'same');
+  const id = await entryIdentity(copy);
+  expect(await syncShards(workspace)).toMatchObject({ mounts: 1 });
+  expect(await entryIdentity(marker)).not.toBe(before);
+  expect(await entryIdentity(copy)).toBe(id);
+  await writeFile(author, 'next');
+  await syncShards(workspace);
+  expect(await readFile(copy, 'utf8')).toBe('next');
+  await writeFile(author, 'source');
+  await writeFile(copy, 'manual');
+  await expect(syncShards(workspace)).rejects.toThrow(/replaced or edited/);
+  expect(await readFile(copy, 'utf8')).toBe('manual');
+});
+
+it('recreates missing links and copies with an intact receipt', async () => {
+  const { target, source } = await mountedGame();
+  await unlink(join(target, 'Source'));
+  await unlink(join(target, 'Mesh.uplugin'));
+  await syncShards(workspace);
+  expect(await realpath(join(target, 'Source'))).toBe(await realpath(join(source, 'Source')));
+  expect(await readFile(join(target, 'Mesh.uplugin'), 'utf8')).toBe('{}');
+});
+
+it.each(['Source', 'Binaries'])('refuses redirected %s entries without writing into either checkout', async (dir) => {
+  const { target, source, graph, options } = await mountedGame();
+  const other = join(base, 'elsewhere');
+  await mkdir(other);
+  if (dir === 'Source') await unlink(join(target, dir));
+  await symlink(other, join(target, dir), process.platform === 'win32' ? 'junction' : 'dir');
+  await mkdir(join(source, 'Binaries/ThirdParty'), { recursive: true });
+  await writeFile(join(source, 'Binaries/ThirdParty/x'), 'file');
+  await expect(syncShards(workspace)).rejects.toThrow();
+  expect(await installer.execute(graph, graph, { ...options, force: true })).toMatchObject({ ok: false });
+  if (dir === 'Source') {
+    const removal = await remove(graph);
+    expect(removal.ok && !removal.value.failed.length).toBe(false);
+    expect(await realpath(join(target, 'Source'))).toBe(await realpath(other));
+  }
+  expect(existsSync(join(other, 'ThirdParty'))).toBe(false);
+  expect(await readFile(join(source, 'Source/Mesh.cpp'), 'utf8')).toBe('int A;');
+});
+
+it('preserves unknown files and independently edited copies on forced removal without retaining live source links', async () => {
+  const { target, graph, source } = await mountedGame();
+  await writeFile(join(target, 'Mesh.uplugin'), 'user edits');
+  await writeFile(join(target, 'notes'), 'mine');
+  await expect(syncShards(workspace)).rejects.toThrow(/replaced or edited/);
+  const result = await remove(graph);
+  expect(result).toMatchObject({ ok: true, value: { failed: [] } });
+  if (!result.ok) throw new Error('expected success');
+  const [saved] = result.value.preservedPaths ?? [];
+  expect(saved).toBeTruthy();
+  expect(await readFile(join(saved!, 'notes'), 'utf8')).toBe('mine');
+  expect(await readFile(join(saved!, 'Mesh.uplugin'), 'utf8')).toBe('user edits');
+  expect(await entryIdentity(join(saved!, 'Source'))).toBeUndefined();
+  expect(await readFile(join(source, 'Mesh.uplugin'), 'utf8')).toBe('{}');
+  expect(existsSync(target)).toBe(false);
+});
+
+it('cannot claim a physical root after losing both independent ownership records', async () => {
+  const { marker, target, graph, options } = await mountedGame();
+  const id = await entryIdentity(target);
+  await rm(join(workspace, '.uapkg/state'), { recursive: true });
+  await unlink(marker);
+  expect(await installer.execute(graph, graph, { ...options, force: true })).toMatchObject({ ok: false });
+  expect(await entryIdentity(target)).toBe(id);
+  expect(await readFile(join(target, 'Source/Mesh.cpp'), 'utf8')).toBe('int A;');
 });

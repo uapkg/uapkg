@@ -1,6 +1,7 @@
 import { useForce } from '@uapkg/common';
 import { DiagnosticBag, type Diagnostic } from '@uapkg/diagnostics';
-import { removeVendorInventory } from '@uapkg/installer';
+import { removeVendorInventory, hasVendorState, planVendorInstall } from '@uapkg/installer';
+import { ManifestInstallWriter } from '@uapkg/package-manifest';
 import { runVendor } from '#cli/commands/VendorCommand.ts';
 import type { ManifestInstallOptions } from '@uapkg/package-manifest';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
@@ -50,6 +51,17 @@ export class InstallCommand implements Command {
         this.options,
         this.root.invocation,
       );
+    const vendorFailure = (error: unknown) => {
+      const bag = new DiagnosticBag();
+      bag.addError('VENDOR_SNAPSHOT_FAILED', error instanceof Error ? error.message : String(error), {});
+      return this.fail([...commandDiagnostics, ...bag.all()]);
+    };
+    let deferVendorWrites = false;
+    try {
+      deferVendorWrites = await hasVendorState(this.root.cwd);
+    } catch (error) {
+      return vendorFailure(error);
+    }
     const resolvePackages = () =>
       pm.installWithReport({
         ...this.options.resolution,
@@ -58,6 +70,7 @@ export class InstallCommand implements Command {
         ...(this.options.resolution && this.root.selection?.all && { allMembers: true }),
         preview: this.options.dryRun,
         deferGitWrites: true,
+        deferVendorWrites,
         frozen: this.options.frozen,
         allowUnusedPatches: this.options.allowUnusedPatches,
         ignorePatchFailures: this.options.ignorePatchFailures,
@@ -82,9 +95,24 @@ export class InstallCommand implements Command {
       ...Object.keys(manifest.peerDependencies ?? {}),
     ].filter((name) => !Object.hasOwn(lockfile.rootShards ?? {}, name));
 
+    const { workspaces, commitFiles } = installResult.value;
+    let vendor;
+    try {
+      if (!this.options.dryRun && manifest.kind === 'project' && (manifest.vendor || deferVendorWrites)) {
+        vendor = await planVendorInstall(this.root.cwd, manifest, workspaces);
+      }
+    } catch (error) {
+      return vendorFailure(error);
+    }
     const execution = this.root.installer.execute(lockfile, previousLockfile, {
       manifest,
       manifestRoot: this.root.cwd,
+      commitFiles: vendor
+        ? (ignored, transaction) =>
+            commitFiles
+              ? commitFiles(ignored, transaction, vendor)
+              : new ManifestInstallWriter().write(this.root.cwd, [vendor(lockfile)], transaction)
+        : commitFiles,
       ...(installResult.value.workspaces && { workspaces: installResult.value.workspaces }),
       ...(this.options.frozen ? { frozen: true } : {}),
       force,
@@ -103,11 +131,6 @@ export class InstallCommand implements Command {
     const plan = report.plan;
     const hasBranchFailures = report.failed.length > 0 || report.skipped.length > 0;
 
-    if (!this.options.dryRun && !hasBranchFailures && installResult.value.commitFiles) {
-      const committed = await installResult.value.commitFiles(report.ignoredPatchFailures);
-      if (!committed.ok)
-        return this.fail([...commandDiagnostics, ...executeResult.diagnostics, ...committed.diagnostics]);
-    }
     const shardLinks = manifest.kind === 'project' ? manifest.overrides : undefined;
     const shards = Object.entries(lockfile.shards ?? {}).map(([id, entry]) => ({
       id,
@@ -186,7 +209,14 @@ export class InstallCommand implements Command {
           await removeVendorInventory(this.root.cwd);
         }
       } catch (error) {
-        bag.addError('VENDOR_SNAPSHOT_FAILED', error instanceof Error ? error.message : String(error), {});
+        const detail = error instanceof Error ? error.message : String(error);
+        bag.addError(
+          'VENDOR_SNAPSHOT_FAILED',
+          'Vendor finalization failed after installation. ' +
+            detail +
+            (detail.includes('uapkg install') ? '' : ' Resolve the issue and run "uapkg install".'),
+          {},
+        );
         hasFailures = true;
       }
       commandDiagnostics.push(...bag.all());

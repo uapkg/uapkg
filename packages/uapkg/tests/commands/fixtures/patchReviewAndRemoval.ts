@@ -1,3 +1,4 @@
+import { expectPluginMount } from './pluginMount.ts';
 import { cp, mkdir, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect } from 'vite-plus/test';
@@ -122,7 +123,7 @@ export async function verifyPatchReviewAndRemoval(
   await mkdir(join(sibling, 'Content'), { recursive: true });
   await writeFile(join(sibling, binaryPath), unsavedAsset);
   await run([...remove, '--exclude', 'asset.txt']);
-  expect(await realpath(installed)).toBe(await realpath(sibling));
+  await expectPluginMount(installed, sibling);
   expect(await readFile(join(sibling, binaryPath))).toEqual(unsavedAsset);
   expect(await run(show)).toContain('+saved while installed');
   await run(['unlink', 'mesh']);
@@ -130,7 +131,7 @@ export async function verifyPatchReviewAndRemoval(
   await expect(readFile(join(installed, binaryPath))).rejects.toMatchObject({ code: 'ENOENT' });
   await run(['link', 'mesh', sibling]);
   await run([...remove, '--include', 'asset.txt']);
-  expect(await realpath(installed)).toBe(await realpath(sibling));
+  await expectPluginMount(installed, sibling);
   expect(await readFile(join(sibling, 'asset.txt'))).toEqual(siblingAsset);
   expect(JSON.parse(await readFile(uri, 'utf8')).patchedDependencies).toBeUndefined();
   expect(JSON.parse(await readFile(lock, 'utf8')).packages.mesh.patch).toBeUndefined();

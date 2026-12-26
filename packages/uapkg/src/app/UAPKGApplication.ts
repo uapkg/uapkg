@@ -3,7 +3,12 @@ import { join, resolve } from 'node:path';
 import { DiagnosticBag } from '@uapkg/diagnostics';
 import { projectStateDirectory, stateDirectoryExists, withForce } from '@uapkg/common';
 import { PackageNameSchema } from '@uapkg/common-schema';
-import { recoverPluginTransactions } from '@uapkg/installer';
+import {
+  assertVendorComplete,
+  recoverVendor,
+  recoverPluginTransactions,
+  recoverShardTransactions,
+} from '@uapkg/installer';
 import { recoverManifestTransactions } from '@uapkg/package-manifest';
 import type { Recorder } from '@uapkg/session';
 import { FileRegistryGrantLock } from '#cli/control-plane/RegistryGrantLock.ts';
@@ -150,7 +155,17 @@ export class UAPKGApplication {
         commandLine.command !== 'vendor' &&
         !(commandLine.command === 'patch' && (commandLine.action === 'show' || commandLine.action === 'status'))) ||
       ['add', 'install', 'update', 'remove', 'pack', 'lifecycle-retry', 'permissions'].includes(commandLine.command);
+    const preview = 'dryRun' in commandLine && commandLine.dryRun;
+    const vendorFailure = (error: unknown) =>
+      reportWorkspaceFailure(root, output, 'VENDOR_FINALIZATION_PENDING', error);
     try {
+      if (commandLine.command === 'vendor' || commandLine.command === 'sync' || (changingWorkspace && preview)) {
+        try {
+          await assertVendorComplete(root.cwd);
+        } catch (error) {
+          return vendorFailure(error);
+        }
+      }
       if (
         changingWorkspace &&
         !('dryRun' in commandLine && commandLine.dryRun) &&
@@ -164,13 +179,28 @@ export class UAPKGApplication {
         });
         return await lock.withLock('workspace', 'install', async () => {
           // Local generation must never replay transactions affecting installed sources.
-          if (commandLine.command === 'vendor' || commandLine.command === 'sync')
+          if (commandLine.command === 'vendor' || commandLine.command === 'sync') {
+            try {
+              await assertVendorComplete(root.cwd);
+            } catch (error) {
+              return vendorFailure(error);
+            }
             return this.dispatch(commandLine, root);
+          }
           try {
             await recoverManifestTransactions(root.cwd);
+            await recoverShardTransactions(root.cwd);
             await recoverPluginTransactions(root.cwd);
           } catch (error) {
             return reportWorkspaceFailure(root, output, 'WORKSPACE_RECOVERY_FAILED', error);
+          }
+          try {
+            await recoverVendor(
+              root.cwd,
+              commandLine.command === 'install' || commandLine.command === 'lifecycle-retry',
+            );
+          } catch (error) {
+            return vendorFailure(error);
           }
           if (!selection) return this.dispatch(commandLine, root);
           // Waiting for another install or recovering a journal can replace a manifest.
@@ -193,6 +223,8 @@ export class UAPKGApplication {
           return this.dispatch(commandLine, compose(refreshed));
         });
       }
+      if (changingWorkspace && 'dryRun' in commandLine && commandLine.dryRun)
+        await recoverShardTransactions(root.cwd, 'preview');
       return await this.dispatch(commandLine, root);
     } catch (error) {
       if (!context && !selection) throw error;

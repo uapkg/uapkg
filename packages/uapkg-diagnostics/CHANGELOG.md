@@ -1,5 +1,13 @@
 # @uapkg/diagnostics
 
+## 1.11.8
+
+### Patch Changes
+
+- Detect duplicate Unreal plugins before applying a temporary link, including copies visible through junctions and additional plugin directories. If a mount refresh was interrupted, `PLUGIN_MOUNT_RECOVERY_CONFLICT` identifies an edited file or backup and explains how to preserve it before retrying.
+
+- Explain stale plugin and registry shard pins in `uapkg install --frozen` with the locked and requested sources or versions. Git peer conflicts now identify the selected revision, the plugin that requires the peer and its version range.
+
 ## 1.11.7
 
 ## 1.11.6

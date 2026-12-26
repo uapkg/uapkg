@@ -1,3 +1,4 @@
+import { vendorRuntimePin, recoverVendor } from '@uapkg/installer';
 import { NodeVersionManager } from '@uapkg/node-version-manager';
 import type { Lockfile } from '@uapkg/package-manifest-schema';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
@@ -21,11 +22,21 @@ export class WorkspaceRuntime {
     const pins = lock.lifecycleRuntimes?.node ?? {};
     const version = await this.manager.resolveVersion(selector, { pins, offline: this.offline, ...this.options });
     if (!this.options.frozen && pins[selector] !== version) {
-      const write = await this.root.packageManifest.writeLockfile({
-        ...lock,
-        lifecycleRuntimes: { node: { ...pins, [selector]: version } },
-      });
+      const next = { ...lock, lifecycleRuntimes: { node: { ...pins, [selector]: version } } };
+      const vendor = await vendorRuntimePin(this.root.cwd, lock, next);
+      const write = await this.root.packageManifest.writeLockfile(next, vendor?.edit);
       if (!write.ok) throw new Error(write.diagnostics.map((d) => d.message).join('\n'));
+      if (vendor?.standalone) {
+        try {
+          await recoverVendor(this.root.cwd);
+        } catch (error) {
+          throw new Error(
+            'The runtime pin was saved. Resolve the vendor inventory error and run "uapkg install". ' +
+              (error instanceof Error ? error.message : String(error)),
+            { cause: error },
+          );
+        }
+      }
     }
     this.resolved.set(selector, version);
     return version;

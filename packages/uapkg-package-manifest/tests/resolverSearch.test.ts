@@ -1,4 +1,4 @@
-import { createPackageNotFoundDiagnostic, fail, ok } from '@uapkg/diagnostics';
+import { DiagnosticBag, createPackageNotFoundDiagnostic, fail, ok } from '@uapkg/diagnostics';
 import { VersionRangeSchema } from '@uapkg/common-schema';
 import { LockfileSchema, ManifestSchema } from '@uapkg/package-manifest-schema';
 import { SemverSelectionPolicy, type PackageRegistryManifest, type RegistryCore } from '@uapkg/registry-core';
@@ -6,6 +6,7 @@ import { PackageRegistryManifestSchema } from '@uapkg/registry-schema';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import type { ResolverOptions } from '../src/contracts/ManifestTypes.ts';
 import { OutdatedChecker } from '../src/core/OutdatedChecker.ts';
+import { LockfileSyncValidator } from '../src/core/LockfileSyncValidator.ts';
 import { LockfileSync } from '../src/resolver/LockfileSync.ts';
 import { Resolver } from '../src/resolver/Resolver.ts';
 import { ResolutionSearch, type Requirement } from '../src/resolver/ResolutionSearch.ts';
@@ -142,6 +143,65 @@ describe('registry package kind', () => {
           hint: expect.stringContaining('only on other shards'),
         },
       ],
+    });
+  });
+
+  it('explains stale transitive shard overrides once, preserving the locked and requested sources', async () => {
+    const f = fixture(
+      { relay: { '1.0.0': entry({ common: '1.0.0' }) }, common: versions },
+      { relay: 'shard', common: 'shard' },
+    );
+    const dependencies = { relay: '1.0.0' };
+    const initial = await resolve(f, dependencies);
+    if (!initial.ok) throw new Error(JSON.stringify(initial.diagnostics));
+    const locked = new LockfileSync().buildLockfile(initial.value);
+    const validator = new LockfileSyncValidator(f.core);
+    for (const registry of ['default', 'other']) {
+      const bag = new DiagnosticBag();
+      const manifest = ManifestSchema.parse({
+        ...project,
+        dependencies,
+        overrides: { common: { version: '2.0.0', registry } },
+      });
+      const issues = await validator.collectIssues(manifest, locked, bag);
+      expect(bag.all()).toEqual([]);
+      expect(issues).toMatchObject([
+        {
+          code: registry === 'default' ? 'LOCKFILE_VERSION_MISMATCH' : 'LOCKFILE_SOURCE_MISMATCH',
+          packageName: 'common',
+          message: expect.stringContaining('game -> relay -> common'),
+          locked: { kind: 'registry', registry: 'default', version: '1.0.0' },
+          requested: { kind: 'registry', registry, ranges: ['2.0.0'] },
+        },
+      ]);
+    }
+  });
+
+  it('distinguishes an unpinned shard from absent releases and a changed archive', async () => {
+    const f = fixture({ common: versions }, { common: 'shard' });
+    const initial = await resolve(f, { common: '1.0.0' });
+    if (!initial.ok) throw new Error(JSON.stringify(initial.diagnostics));
+    const previousLockfile = new LockfileSync().buildLockfile(initial.value);
+    expect(await resolve(f, { common: '1.0.0' }, { previousLockfile: lock({}), frozen: true })).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'LOCKFILE_PACKAGE_MISSING' }],
+    });
+    expect(await resolve(f, { common: '^3' }, { previousLockfile, frozen: true })).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'SOURCE_RESOLUTION_FAILED' }],
+    });
+    const damaged = LockfileSchema.parse({
+      ...previousLockfile,
+      shards: Object.fromEntries(
+        Object.entries(previousLockfile.shards!).map(([id, shard]) => [
+          id,
+          { ...shard, integrity: 'sha256:' + 'b'.repeat(64) },
+        ]),
+      ),
+    });
+    expect(await resolve(f, { common: '1.0.0' }, { previousLockfile: damaged, frozen: true })).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'SOURCE_RESOLUTION_FAILED', message: expect.stringContaining('integrity changed') }],
     });
   });
 

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, expect, it } from 'vite-plus/test';
 import { sha256 } from '@uapkg/common';
 import { ManifestSchema } from '@uapkg/package-manifest-schema';
-import { discoverWorkspace, findWorkspace, prepareWorkspace } from '../src/index.ts';
+import { discoverWorkspace, findWorkspace, prepareWorkspace, readLocalPackage } from '../src/index.ts';
 
 let root: string;
 const project = { name: 'game', kind: 'project', version: '1.0.0' };
@@ -24,6 +24,21 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
+});
+
+it('skips a physical plugin mount and its children after losing installation state', async () => {
+  const path = 'Plugins/Studio/Inventory';
+  await put(path + '/.uapkg-mount.json', {});
+  await put(path + '/uapkg.json', member('inventory'));
+  await put(path + '/Inventory.uplugin', {});
+  await put(path + '/Nested/uapkg.json', { invalid: true });
+  await put('Plugins/Studio/Actual/uapkg.json', member('actual'));
+  for (const pattern of ['Plugins/Studio/*', 'Plugins/**']) {
+    const result = await read([pattern]);
+    expect(result.members.map((m) => m.original.name)).toEqual(['actual']);
+    expect(result.diagnostics).toEqual([]);
+  }
+  await expect(readLocalPackage(root, path, 'inventory', 'plugin')).rejects.toThrow('original checkout');
 });
 
 it('orders, deduplicates and prunes matches before loading any protected manifests', async () => {

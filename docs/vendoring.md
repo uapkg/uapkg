@@ -25,10 +25,15 @@ Set `vendor` in the root project's `uapkg.json`. It defaults to `false`.
 
 Run `uapkg install`. Registry and Git packages stay at their normal destinations,
 including custom paths. Workspace members and local dependencies remain in
-place. Keep all local sources inside the repository and project. Move plugins
-that need a mount under `Plugins/` or configure an in-project Unreal plugin
-search directory. Remove temporary overrides with `uapkg unlink <package>`.
-These checks also apply to transitive dependencies and plugin peers.
+place. Keep all local sources inside the project and commit them with the
+game. Use real directories for local dependencies. A junction or symlink
+back into the project still depends on one machine's filesystem.
+
+Unreal must discover local plugins directly. If a plugin needs a
+[mount](plugin-mounts.md), move it under `Plugins/` or add its in-project
+parent to `AdditionalPluginDirectories` in the `.uproject` file. Remove
+temporary overrides with `uapkg unlink <package>`. These checks also apply
+to transitive dependencies and plugin peers.
 
 Review the project changes before committing. Check the distribution terms
 of any third-party sources you intend to share.
@@ -96,6 +101,11 @@ managed file hashes and generated bindings. It validates the checked-in snapshot
 against the current checkout. It cannot authenticate an upstream package if
 someone has changed both the snapshot and the sources.
 
+If verification reports `VENDOR_FINALIZATION_PENDING`, [finish the interrupted
+update](#finish-an-interrupted-inventory-update) first. For
+`VENDOR_VERIFY_FAILED`, check the reported file or dependency. On a fresh
+checkout, check that Git included the required files and preserved their bytes.
+
 `--index` also refreshes the machine-local [Rider navigation files](shards.md#navigate-shard-source)
 after verification. It honors `install.shardIndexing`. A missing or stale local
 index leaves native builds available. Reopen the solution if Rider selects the
@@ -108,10 +118,25 @@ on a fresh checkout.
 
 ## Update the snapshot
 
-Successful `install`, `add`, `remove`, `update` and patch changes refresh the
-snapshot. Capture intentional edits to installed code with
-`uapkg patch update <package>`. A modified managed source prevents a clean
-snapshot. Local and workspace source edits remain developer-owned. When a local
+Successful `install`, `add`, `remove` and `update` commands refresh the snapshot.
+Capture intentional changes to managed sources one package at a time.
+This example previews and saves edits to the installed `serialization`
+package, then checks the updated snapshot.
+
+```sh
+uapkg patch update serialization --dry-run
+uapkg patch update serialization
+uapkg vendor verify
+```
+
+Include all intended source changes in the patch. If you exclude an edit
+or have changes in another managed package, save those edits separately
+and restore the original files before capturing this patch. Saving or
+removing a patch refreshes the generated bindings and inventory. Review
+the updated managed files, patch, project manifest, lockfile and generated
+outputs together.
+
+Local and workspace source edits remain developer-owned. When a local
 or workspace shard gains or loses a C++ source file, run [`uapkg sync`](shards.md#refresh-c-sources-offline)
 and commit the refreshed bindings and runtime wrappers. Sync works offline
 without installation receipts. It verifies the snapshot inputs before writing
@@ -120,6 +145,33 @@ generated files and leaves the inventory and lockfile unchanged.
 To stop vendoring, remove `vendor` or set it to `false` and run `uapkg install`.
 This switches the generated native bindings back to local state. Review the
 generated removals and adjust Git tracking for managed packages yourself.
+
+## Finish an interrupted inventory update
+
+uapkg records pending work under `.uapkg/state/transactions/` when it saves
+project files. It publishes `.uapkg/vendor.json` after installation hooks and
+integrations succeed, using the final lockfile including any Node.js pins.
+Patch saves, permission approvals and workspace packing also keep the inventory
+in sync when they change the lockfile. Disabling vendoring records the removal
+of the previous inventory.
+
+An install can save `uapkg.lock` and then report `VENDOR_SNAPSHOT_FAILED`.
+A patch command can likewise report that it saved the patch but could
+not refresh the inventory. Keep `.uapkg/state/` intact. While the update
+is pending, `uapkg vendor verify`, `uapkg vendor verify --index`,
+`uapkg sync` and install previews report `VENDOR_FINALIZATION_PENDING`.
+
+1. Correct the reported problem. If a hook failed, follow its lifecycle
+   retry instructions. If the project or lockfile changed after the inventory
+   was prepared, save your new edits separately and restore the expected inputs.
+2. For a conflicting inventory file, move the file named in the error
+   outside the project. Recovery checks file identity as well as contents,
+   so replacing the file with an identical copy can still cause a conflict.
+   `--force` preserves the conflicting file.
+3. Run `uapkg install`, or `uapkg install --frozen` if the locked inputs are
+   current. uapkg rechecks the project before completing the inventory update.
+4. If vendoring is still enabled, run `uapkg vendor verify` before sharing the
+   checkout. If you disabled it, confirm that `.uapkg/vendor.json` was removed.
 
 ## Recover a completed installation
 
@@ -144,7 +196,7 @@ again. Use `--ignore-scripts` to skip hooks and integrations during installation
 Recovery never restores permissions from the vendor inventory.
 
 Never clear state while an operation is in progress or after an interruption.
-Rerun the interrupted command so uapkg can use its journal and rollback copies.
+Follow the reported retry instructions so uapkg can use its journal and rollback copies.
 Deleted journals and unsaved edits cannot be reconstructed from a lockfile.
 New forced-switch backups live in `.uapkg/preserved/`. Check the older
 `.uapkg/state/preserved/` location for existing backups before removing state.

@@ -30,16 +30,34 @@ export type LockfileMissingDiagnostic = DiagnosticBase<
   }
 >;
 
+export type LockfileSource =
+  | { kind: 'local'; path: string; version: string }
+  | { kind: 'registry'; registry: string; version?: string; ranges?: string[] }
+  | {
+      kind: 'git';
+      url: string;
+      branch?: string;
+      commit?: string;
+      subdirectory?: string;
+      version?: string;
+      selectors?: readonly string[];
+      registryContext?: string;
+    };
+
+export interface LockfileIssue {
+  readonly severity: 'error' | 'warning' | 'info';
+  readonly code: string;
+  readonly message: string;
+  readonly packageName?: string;
+  readonly locked?: LockfileSource;
+  readonly requested?: LockfileSource;
+}
+
 /** Lockfile is present but does not match manifest/config expectations. */
 export type LockfileOutOfSyncDiagnostic = DiagnosticBase<
   'LOCKFILE_OUT_OF_SYNC',
   {
-    readonly issues: readonly {
-      readonly severity: 'error' | 'warning' | 'info';
-      readonly code: string;
-      readonly message: string;
-      readonly packageName?: string;
-    }[];
+    readonly issues: readonly LockfileIssue[];
     readonly totalIssues: number;
     readonly additionalIssues: number;
     readonly logFilePath?: string;
@@ -149,16 +167,11 @@ export function createLockfileMissingDiagnostic(
 }
 
 export function createLockfileOutOfSyncDiagnostic(
-  issues: readonly {
-    readonly severity: 'error' | 'warning' | 'info';
-    readonly code: string;
-    readonly message: string;
-    readonly packageName?: string;
-  }[],
+  issues: readonly LockfileIssue[],
   totalIssues: number,
   logFilePath?: string,
 ): LockfileOutOfSyncDiagnostic {
-  const summary = 'Lockfile is out of sync with the current manifest and registry state.';
+  const summary = 'uapkg.lock is out of sync with the current project dependencies.';
   return {
     level: 'error',
     code: 'LOCKFILE_OUT_OF_SYNC',
@@ -169,7 +182,7 @@ export function createLockfileOutOfSyncDiagnostic(
           'The full report could not be saved.',
           ...issues.map((issue) => `[${issue.code}] ${issue.message}`),
         ].join('\n'),
-    hint: 'Run `uapkg install` or `uapkg update` to regenerate the lockfile before using `--frozen`.',
+    hint: 'Run `uapkg install` to update uapkg.lock before using `--frozen`.',
     data: {
       issues,
       totalIssues,

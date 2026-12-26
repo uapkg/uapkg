@@ -89,6 +89,97 @@ describe('lockfile resolution through PackageManifest', () => {
     },
   );
 
+  it.each([
+    ['missing', undefined, 'LOCKFILE_PACKAGE_MISSING'],
+    ['registry', {}, 'LOCKFILE_SOURCE_MISMATCH'],
+    ['Git', { git: { url: 'https://example.test/mesh.git', commit: gitTree } }, 'LOCKFILE_SOURCE_MISMATCH'],
+    ['moved', { local: '../old' }, 'LOCKFILE_SOURCE_MISMATCH'],
+    ['new version', { local: '../mesh', version: '1.0.0' }, 'LOCKFILE_VERSION_MISMATCH'],
+    ['descriptor', { local: '../mesh' }, 'LOCKFILE_INTEGRITY_MISMATCH'],
+  ] as const)('reports one frozen local pin issue for %s and preserves the lock', async (_, prior, code) => {
+    const folder = join(sandbox, 'mesh');
+    await fs.mkdir(folder);
+    await writeFile(join(folder, 'Mesh.uplugin'), '{}');
+    await writeFile(join(folder, 'uapkg.json'), JSON.stringify({ kind: 'plugin', name: 'mesh', version: '1.0.1' }));
+    await writeFile(
+      join(directory, 'uapkg.json'),
+      JSON.stringify({ ...project, dependencies: { mesh: 'local:../mesh' } }),
+    );
+    const packages = prior ? { mesh: { registry: 'default', version: '1.0.1', integrity: hash, ...prior } } : {};
+    const text = JSON.stringify({ lockfileVersion: prior && 'local' in prior ? 4 : 1, packages });
+    const path = join(directory, 'uapkg.lock');
+    await writeFile(path, text);
+    const result = await pm.install({ frozen: true });
+    const [error] = result.diagnostics;
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics).toHaveLength(1);
+    expect(error.code).toBe('LOCKFILE_OUT_OF_SYNC');
+    if (error.code !== 'LOCKFILE_OUT_OF_SYNC') return;
+    expect(error.data.issues).toMatchObject([{ code, packageName: 'mesh' }]);
+    const [issue] = error.data.issues;
+    if (code !== 'LOCKFILE_INTEGRITY_MISMATCH') {
+      expect(issue.requested).toEqual({ kind: 'local', path: '../mesh', version: '1.0.1' });
+      if (prior) expect(issue.locked?.version).toBe('version' in prior ? prior.version : '1.0.1');
+      else expect(issue).not.toHaveProperty('locked');
+    }
+    const report = await readFile(error.data.logFilePath!, 'utf8');
+    expect(report).toContain(issue.message);
+    expect(report).not.toMatch(/VERSION_NOT_FOUND|LOCKFILE_EXPECTED_/);
+    expect(await readFile(path, 'utf8')).toBe(text);
+  });
+
+  it('distinguishes a stale registry pin from an unsatisfiable registry range', async () => {
+    const request = async (mesh: string) => {
+      await writeFile(join(directory, 'uapkg.json'), JSON.stringify({ ...project, dependencies: { mesh } }));
+      return pm.install({ frozen: true });
+    };
+    expect(await request('1.0.0')).toMatchObject({
+      ok: false,
+      diagnostics: [
+        {
+          code: 'LOCKFILE_OUT_OF_SYNC',
+          data: {
+            issues: [
+              {
+                code: 'LOCKFILE_VERSION_MISMATCH',
+                locked: { kind: 'registry', version: '1.0.1' },
+                requested: { kind: 'registry', ranges: ['1.0.0'] },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    expect((await request('^2')).diagnostics[0].code).toBe('VERSION_NOT_FOUND');
+  });
+
+  it('reports switching from Git to the registry even when the locked version is available', async () => {
+    const mesh = {
+      registry: 'default',
+      version: '1.0.1',
+      integrity: hash,
+      git: { url: 'https://example.test/mesh.git', commit: gitTree },
+    };
+    await writeFile(join(directory, 'uapkg.lock'), JSON.stringify({ ...lock, packages: { mesh } }));
+    expect(await pm.install({ frozen: true })).toMatchObject({
+      ok: false,
+      diagnostics: [
+        {
+          code: 'LOCKFILE_OUT_OF_SYNC',
+          data: {
+            issues: [
+              {
+                code: 'LOCKFILE_SOURCE_MISMATCH',
+                locked: { kind: 'git', commit: gitTree },
+                requested: { kind: 'registry', registry: 'default' },
+              },
+            ],
+          },
+        },
+      ],
+    });
+  });
+
   it('reports the saved profile log, or every sync issue when logging fails', async () => {
     const extras = ['extra-a', 'extra-b', 'extra-c', 'extra-d'];
     const packages = { ...lock.packages, ...Object.fromEntries(extras.map((name) => [name, lock.packages.mesh])) };

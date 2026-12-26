@@ -1,4 +1,4 @@
-import { workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
+import { containsPath, workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { safeJsonParse } from '@uapkg/common';
@@ -7,10 +7,10 @@ import { DiagnosticBag, type Result } from '@uapkg/diagnostics';
 import { localPlugins, readLocalPackage, type WorkspaceContext } from '@uapkg/package-manifest';
 import { type Lockfile, type Manifest, ManifestSchema } from '@uapkg/package-manifest-schema';
 import { LocalPluginLinks, type PluginSwitchEffect } from '#installer/core/LocalPluginLinks.ts';
+import { PluginLinkDuplicateError, PluginLinkVisibility } from '#installer/core/PluginLinkVisibility.ts';
 import {
   activeOverride,
   checkPluginShards,
-  declaredLocalPath,
   pluginInstallPath,
   type LocalPluginTarget,
 } from '#installer/core/LocalPluginCheckout.ts';
@@ -33,19 +33,25 @@ export interface DiskStateEntry {
   readonly installedName?: PackageName;
   readonly installedVersion?: PackageVersion;
   readonly restoreIdentity?: string;
-  readonly checkout?: { local: string; descriptor: string; installedPath: string; linked: boolean };
+  readonly checkout?: {
+    local: string;
+    descriptor: string;
+    installedPath: string;
+    linked: boolean;
+    tracked: boolean;
+    needsSync: boolean;
+  };
   readonly local?: LocalPlugin;
 }
 
 /**
  * Determines the current on-disk state of every package referenced in a
- * lockfile. Scoped to lockfile entries only — files outside the lockfile's
- * install paths are never touched or enumerated.
- *
- * This is the entry point that makes the installer non-destructive: we only
- * know about paths we already own.
+ * lockfile. Temporary links also inspect Unreal's search roots for duplicates.
+ * Discovery is read-only and never confers ownership of a visible plugin.
  */
 export class DiskStateInspector {
+  constructor(private readonly mode: 'activate' | 'read' = 'activate') {}
+
   async inspect(
     manifestRoot: string,
     lockfile: Lockfile,
@@ -58,6 +64,7 @@ export class DiskStateInspector {
     ) => ReturnType<LocalPluginLinks['link']>,
     mounts?: ReadonlyMap<PackageName, LocalMount>,
     workspaces?: WorkspaceContext,
+    links = new LocalPluginLinks(new PluginLinkVisibility(manifestRoot)),
   ): Promise<Result<Map<PackageName, DiskStateEntry>>> {
     const result = new Map<PackageName, DiskStateEntry>();
     const bag = new DiagnosticBag();
@@ -94,9 +101,8 @@ export class DiskStateInspector {
           if (link || (manifest?.kind === 'project' && manifest.patchedDependencies?.[pkgName])) {
             throw new Error(`Local dependency ${pkgName} cannot be patched or linked. Edit its checkout directly.`);
           }
-          const pkg = sources
-            ? sources.get(pkgName)
-            : await readLocalPackage(manifestRoot, entry.local, pkgName, 'plugin');
+          const resolved = sources?.get(pkgName);
+          const pkg = sources ? resolved : await readLocalPackage(manifestRoot, entry.local, pkgName, 'plugin');
           if (!pkg)
             throw new Error(`Local dependency ${pkgName} is missing from the project's local dependency graph.`);
           const dependencies = pkg.manifest.dependencies ?? {};
@@ -114,6 +120,12 @@ export class DiskStateInspector {
           ) {
             throw new Error(`Dependencies for local plugin ${pkgName} do not match uapkg.lock. Run "uapkg install".`);
           }
+          const project = await realpath(manifestRoot);
+          const declared =
+            resolved &&
+            [...resolved.declaredPaths].find((path) =>
+              roots!.some((root) => containsPath(root, resolve(project, path))),
+            );
           const local = await inspectLocalPlugin(
             manifestRoot,
             relPath,
@@ -121,9 +133,19 @@ export class DiskStateInspector {
             pkg,
             roots!,
             mount,
-            declaredLocalPath(pkgName, manifest),
+            declared,
             !pkg.member || referenced.has(pkgName),
           );
+          if (!local.mount && (!pkg.member || referenced.has(pkgName)) && !containsPath(project, local.source))
+            bag.addWarning(
+              'PLUGIN_LINK_VISIBLE',
+              'Unreal already discovers the external checkout for ' +
+                pkgName +
+                ' at ' +
+                local.installedPath +
+                '. Build products here can be shared across projects. Remove the manual search path or alias to use an isolated mount.',
+              { packageName: pkgName },
+            );
           if (previewLink && local.recoverIdentity)
             bag.addInfo('PLUGIN_MOUNT_RECOVERY', 'Would restore the local plugin mount receipt at ' + relPath + '.', {
               packageName: pkgName,
@@ -164,7 +186,7 @@ export class DiskStateInspector {
           const effects: PluginSwitchEffect[] = [];
           const found = previewLink
             ? await previewLink(target, link, effects)
-            : await new LocalPluginLinks().inspect(target, link);
+            : await links.inspect(target, link, this.mode);
           if (previewLink && found.recoverIdentity)
             bag.addInfo('PLUGIN_LINK_RECOVERY', 'Would restore the development link receipt at ' + relPath + '.', {
               packageName: pkgName,
@@ -189,6 +211,8 @@ export class DiskStateInspector {
               descriptor: found.descriptor,
               installedPath: found.destination,
               linked: found.linked,
+              tracked: found.tracked,
+              needsSync: found.needsSync,
             },
           });
           continue;
@@ -198,20 +222,28 @@ export class DiskStateInspector {
           result.set(name, { path: relPath, exists: false, hasManifest: false });
           continue;
         }
-        const restoreIdentity = await new LocalPluginLinks().pendingRestore({
-          workspace: manifestRoot,
-          name: pkgName,
-          lockfile,
-          installPath: relPath,
-          manifest,
-        });
-        if (restoreIdentity) {
-          result.set(name, { path: relPath, exists: false, hasManifest: false, restoreIdentity });
+        const restore = await links.pendingRestore(
+          {
+            workspace: manifestRoot,
+            name: pkgName,
+            lockfile,
+            installPath: relPath,
+            manifest,
+          },
+          !!previewLink,
+        );
+        if (restore) {
+          if (restore.warning) bag.add(restore.warning);
+          result.set(name, { path: relPath, exists: false, hasManifest: false, restoreIdentity: restore.identity });
           continue;
         }
         const absPath = await workspaceInstallPath(manifestRoot, relPath);
         result.set(pkgName as PackageName, await this.inspectOne(absPath, relPath));
       } catch (err) {
+        if (err instanceof PluginLinkDuplicateError) {
+          bag.add(err.diagnostic);
+          continue;
+        }
         bag.addError('INSTALL_PATH_INVALID', String(err), { name: pkgName, path: relPath });
         return bag.toFailure();
       }

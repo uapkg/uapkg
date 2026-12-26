@@ -8,6 +8,7 @@ import {
   checkoutDescriptor,
   describeSwitchEffects,
   LocalPluginLinks,
+  PluginLinkDuplicateError,
   pluginInstallPath,
   protectLocalSources,
   preservedPluginName,
@@ -278,22 +279,20 @@ export class LocalPluginCommand implements Command {
         ].filter((file) => file.contents !== file.expected);
         const diagnostics = new DiagnosticBag();
         diagnostics.mergeArray(resolution.diagnostics);
-        const refresh = async () => {
-          const warnings = await this.root.installer.refreshShardBindings(
-            lockfile,
-            previous,
-            {
-              manifestRoot: workspace,
-              manifest: intent,
-              dryRun,
-              force: useForce(),
-            },
-            diagnostics,
-          );
-          for (const warning of warnings) diagnostics.addWarning('SHARD_MODIFIED', warning, {});
-        };
-        if (dryRun) await refresh();
-        else value(await new ManifestInstallWriter().writeCapture(workspace, changes, refresh));
+        const warnings = await this.root.installer.refreshShardBindings(
+          lockfile,
+          previous,
+          {
+            manifestRoot: workspace,
+            manifest: intent,
+            commitFiles: (_, transaction) =>
+              new ManifestInstallWriter().writeCapture(workspace, changes, async () => {}, undefined, transaction),
+            dryRun,
+            force: useForce(),
+          },
+          diagnostics,
+        );
+        for (const warning of warnings) diagnostics.addWarning('SHARD_MODIFIED', warning, {});
         const message =
           command === 'link'
             ? `${dryRun ? 'Would link' : 'Linked'} ${selector} to ${requestedLocal}.`
@@ -391,7 +390,12 @@ export class LocalPluginCommand implements Command {
       };
 
       if (detached) {
-        const result = await links.detach(state, () => save(), preview);
+        const installPath = pluginInstallPath(
+          name,
+          previous && Object.hasOwn(previous.packages, name) ? previous : null,
+          manifest,
+        );
+        const result = await links.detach({ ...state, installPath }, () => save(), preview);
         if (dryRun) await save();
         const inactive = Object.keys(manifest.patchedDependencies ?? {}).filter(
           (key) => splitPatchSelector(key)?.name === name,
@@ -426,6 +430,7 @@ export class LocalPluginCommand implements Command {
       let alreadyLinked = false;
       let local = override?.link;
       let preservedPaths: string[];
+      const warnings = [...resolution.diagnostics];
       if (command === 'link') {
         const reference = await this.root.installer.getLinkReference(this.root.cwd, lockfile, name, manifest, true);
         await links.assertDescriptorAvailable(target, manifest, reference.descriptor);
@@ -438,7 +443,7 @@ export class LocalPluginCommand implements Command {
         if (dryRun) await save(linked.local, reference);
         local = repair ? requestedLocal : linked.local;
         preservedPaths = linked.preservedPaths;
-        alreadyLinked = linked.linked && override?.link === local;
+        alreadyLinked = linked.linked && !linked.needsSync && override?.link === local;
         message = alreadyLinked ? `${name} is already linked to ${local}.` : `Linked ${name} to ${local}.`;
         if (dryRun && !alreadyLinked) message = `Would link "${installPath}" to "${local}".`;
         if (dryRun && lockfile.packages[name].patch && !alreadyLinked)
@@ -468,6 +473,7 @@ export class LocalPluginCommand implements Command {
         );
         if (dryRun) await save(undefined, restored);
         preservedPaths = unlinked.preservedPaths;
+        warnings.push(...unlinked.warnings);
         message = `Unlinked ${name}. Installed ${name}@${lockfile.packages[name].git?.commit ?? lockfile.packages[name].version}${lockfile.packages[name].patch ? ' with its project patch' : ''}.`;
         if (dryRun) {
           const entry = lockfile.packages[name];
@@ -510,14 +516,16 @@ export class LocalPluginCommand implements Command {
         details,
         preview,
         projectFiles,
-        resolution.diagnostics,
+        warnings,
         installRequired || refreshIndex,
       );
     } catch (error) {
       const diagnostics = new DiagnosticBag();
-      diagnostics.addError('PLUGIN_LINK_FAILED', error instanceof Error ? error.message : String(error), {
-        ...(packageName && { packageName }),
-      });
+      if (error instanceof PluginLinkDuplicateError) diagnostics.add(error.diagnostic);
+      else
+        diagnostics.addError('PLUGIN_LINK_FAILED', error instanceof Error ? error.message : String(error), {
+          ...(packageName && { packageName }),
+        });
       if (this.options.outputFormat === 'json') this.root.json.emitError(command, diagnostics.all());
       else this.root.diagnostics.reportAll(diagnostics.all());
       return 1;

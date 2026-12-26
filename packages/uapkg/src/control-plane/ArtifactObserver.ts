@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { createArchiveWriteStream } from '@uapkg/common';
+import { createTemporaryDirectory, createArchiveWriteStream } from '@uapkg/common';
 
 export interface ObservedArtifact {
   /** Exactly `sha256:` + 64 lowercase hex characters. */
@@ -58,7 +58,7 @@ export class ArtifactObserver {
     assetName: string,
   ): Promise<ObservedArtifact> {
     const url = `https://github.com/${repository}/releases/download/${encodeURIComponent(releaseTag)}/${encodeURIComponent(assetName)}`;
-    const tempDir = await mkdtemp(join(tmpdir(), 'uapkg-publish-'));
+    const tempDir = await createTemporaryDirectory(join(tmpdir(), 'uapkg-publish-'));
     const archivePath = join(tempDir, assetName);
     const cleanup = async (): Promise<void> => {
       await rm(tempDir, { recursive: true, force: true });

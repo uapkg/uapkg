@@ -1,7 +1,9 @@
 import type { PluginSwitchEffect } from '#installer/core/LocalPluginLinks.ts';
 
 export function switchRequiresForce(effects: readonly PluginSwitchEffect[]): boolean {
-  return effects.some((effect) => effect.action !== 'remove-link');
+  return effects.some(
+    (effect) => effect.action !== 'remove-link' && !(effect.action === 'preserve' && effect.automatic),
+  );
 }
 
 export function describeSwitchEffects(name: string, effects: readonly PluginSwitchEffect[]): string[] {

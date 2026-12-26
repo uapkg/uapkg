@@ -106,6 +106,26 @@ it('packs a deterministic portable manifest without rewriting any source declara
   expect(readFileSync(join(cwd, 'uapkg.json'), 'utf8')).toBe(JSON.stringify(source));
 });
 
+it('preserves SDK declarations but omits nested physical mounts and rejects packing the mount itself', async () => {
+  const { root, cwd, outFile, write, unpack } = fixture();
+  const mount = { inputs: ['Binaries/Win64/SDK.dll'] };
+  const installed = 'Plugins/Inventory/Plugins/Studio/Mounted';
+  write('Plugins/Inventory/uapkg.json', { ...defaults, mount, dependencies: { common: 'workspace:*' } });
+  write('Plugins/Inventory/Binaries/Win64/SDK.dll', 'author SDK');
+  write(installed + '/.uapkg-mount.json', { identity: 'machine local' });
+  write(installed + '/Mounted.uplugin', {});
+  write(installed + '/uapkg.json', { ...defaults, name: 'mounted' });
+  const result = await pack({ cwd, outFile });
+  expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+  if (!result.ok) return;
+  expect(await unpack()).toMatchObject({ mount, dependencies: { common: '3.1.0' } });
+  expect(result.value.files).toContain('Binaries/Win64/SDK.dll');
+  expect(result.value.files.some((path) => path.includes('Mounted'))).toBe(false);
+  const invalid = await pack({ cwd: join(root, installed), outFile, dryRun: true });
+  expect(invalid.ok).toBe(false);
+  expect(JSON.stringify(invalid.diagnostics)).toContain('original checkout');
+});
+
 it('rewrites named catalog declarations inside a workspace shard', async () => {
   const { root, outFile, unpack } = fixture();
   const result = await pack({ cwd: join(root, 'Shards/Common'), outFile });

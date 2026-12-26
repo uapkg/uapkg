@@ -1,5 +1,7 @@
 # @uapkg/registry-schema
 
+## 1.11.8
+
 ## 1.11.7
 
 ## 1.11.6

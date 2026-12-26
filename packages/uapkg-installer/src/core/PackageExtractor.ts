@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { createTemporaryDirectory } from '@uapkg/common';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { InstallPath } from '@uapkg/common-schema';
@@ -23,7 +24,7 @@ export class PackageExtractor {
 
     try {
       const targetAbs = await workspaceInstallPath(manifestRoot, installPath);
-      tempDir = await mkdtemp(join(tmpdir(), 'uapkg-extract-'));
+      tempDir = await createTemporaryDirectory(join(tmpdir(), 'uapkg-extract-'));
       await tarExtract({ file: tgzPath, cwd: tempDir, strip: 1 });
       await workspaceInstallPath(manifestRoot, installPath);
       const prepared = await prepare?.(tempDir);

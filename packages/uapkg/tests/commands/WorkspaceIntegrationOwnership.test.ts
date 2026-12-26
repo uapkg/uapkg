@@ -1,3 +1,4 @@
+import { expectPluginMount } from './fixtures/pluginMount.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -73,9 +74,9 @@ it('mounts a workspace plugin outside Unreal search paths only on explicit consu
   expect(readFileSync(descriptor)).toEqual(before);
   expect(existsSync(target)).toBe(false);
   expect(lock().workspaces.members.optional.dependencies).toEqual({ editor: '1.0.0' });
-  expect(realpathSync(join(game, 'Plugins', 'uapkg', 'editor'))).toBe(join(root, 'Editor'));
+  await expectPluginMount(join(game, 'Plugins', 'uapkg', 'editor'), join(root, 'Editor'), 'local');
   await fixtureCli(game, ['add', 'optional', '--json']);
-  expect(realpathSync(target)).toBe(member);
+  await expectPluginMount(target, member, 'local');
   await install(['--frozen']);
   await fixtureCli(game, ['remove', 'optional', '--json']);
   expect(existsSync(target)).toBe(false);

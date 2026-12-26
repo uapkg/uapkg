@@ -1,5 +1,11 @@
 # @uapkg/package-manifest-schema
 
+## 1.11.8
+
+### Patch Changes
+
+- Give each game its own Unreal binaries, module manifests and generated headers for external local plugins and temporary links. Keep a shared checkout outside Unreal's plugin search paths. Source and content edits stay live. Run `uapkg sync` in each game to refresh copied SDK files or new top-level directories. Plugin authors can declare additional SDK files in `mount.inputs`.
+
 ## 1.11.7
 
 ## 1.11.6

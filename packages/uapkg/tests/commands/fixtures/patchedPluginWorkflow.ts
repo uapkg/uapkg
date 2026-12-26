@@ -1,17 +1,6 @@
+import { expectPluginMount } from './pluginMount.ts';
 import { execFileSync } from 'node:child_process';
-import {
-  cp,
-  lstat,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  realpath,
-  rename,
-  symlink,
-  unlink,
-  writeFile,
-} from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, symlink, rm, writeFile } from 'node:fs/promises';
 import { patchHash } from '@uapkg/package-manifest';
 import { verifyPatchReviewAndRemoval } from './patchReviewAndRemoval.ts';
 import { basename, dirname, join, relative } from 'node:path';
@@ -53,7 +42,7 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   delete completeLock.packages.mesh;
   await writeFile(lockPath, JSON.stringify(completeLock));
   await fixtureCli(game, ['link', 'mesh', checkout, '--json']);
-  expect(await realpath(installed)).toBe(await realpath(checkout));
+  await expectPluginMount(installed, checkout);
   await fixtureCli(game, ['unlink', 'mesh']);
   expect(JSON.parse(await readFile(lockPath, 'utf8')).packages.mesh).toEqual(expectedMesh);
   expect(await readFile(join(installed, file), 'utf8')).toBe(upstream);
@@ -79,9 +68,9 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   await fixtureCli(game, ['link', 'mesh', checkout, '--json']);
   await writeFile(manifestPath, JSON.stringify(manifest));
   await fixtureCli(game, ['install', '--dry-run', '--json']);
-  expect(await realpath(installed)).toBe(await realpath(checkout));
+  await expectPluginMount(installed, checkout);
   await fixtureCli(game, ['install', '--json']);
-  expect(await realpath(installed)).not.toBe(await realpath(checkout));
+  await expect(lstat(join(installed, '.uapkg-mount.json'))).rejects.toMatchObject({ code: 'ENOENT' });
   expect(await readFile(join(installed, file), 'utf8')).toBe('game patch\n');
   expect(await readFile(join(checkout, file), 'utf8')).toBe(upstream);
   expect((await listedMesh()).patch).toEqual({ path: relativePatch, state: 'installed' });
@@ -116,20 +105,24 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   } else {
     await fixtureCli(invocationDir, ['link', relativeFolder]);
   }
-  expect((await lstat(installed)).isSymbolicLink()).toBe(true);
+  await expectPluginMount(installed, checkout);
   expect(await listedMesh()).toMatchObject({ link: { state: 'linked' }, patch: { state: 'suspended' } });
   const linked = JSON.parse(await readFile(manifestPath, 'utf8'));
   expect(linked.overrides.mesh.slice(5)).toBe(relative(game, checkout).replaceAll('\\', '/'));
   expect(linked.patchedDependencies).toEqual(manifest.patchedDependencies);
   expect(await readFile(join(installed, file), 'utf8')).toBe(upstream);
-  await writeFile(join(installed, file), 'developer edit\n');
-  await unlink(installed);
+  await writeFile(join(checkout, file), 'developer edit\n');
+  expect((await listedMesh()).link.needsSync).toBe(true);
+  await fixtureCli(game, ['sync', '--json']);
+  expect(await readFile(join(installed, file), 'utf8')).toBe('developer edit\n');
+  expect((await listedMesh()).link.needsSync).toBeUndefined();
+  await rm(installed, { recursive: true });
   const repair = JSON.parse(await fixtureCli(invocationDir, ['link', 'mesh', '--json'])).data;
   expect(repair).toMatchObject({ link: linked.overrides.mesh.slice(5), alreadyLinked: false, patchSuspended: true });
   expect((await fixtureCli(invocationDir, ['link', 'mesh'])).trim()).toBe(
     `mesh is already linked to ${linked.overrides.mesh.slice(5)}. The saved patch is suspended while linked.`,
   );
-  expect(await realpath(installed)).toBe(await realpath(checkout));
+  await expectPluginMount(installed, checkout);
   expect(await readFile(join(installed, file), 'utf8')).toBe('developer edit\n');
   expect(JSON.parse(await readFile(manifestPath, 'utf8'))).toEqual(linked);
   const alternate = join(dirname(game), 'OtherMeshTools');
@@ -137,7 +130,7 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   await writeFile(join(alternate, file), 'alternate checkout edit\n');
   const switched = await fixtureCli(game, ['link', 'mesh', '../OtherMeshTools']);
   expect(switched.trim()).toBe('Linked mesh to ../OtherMeshTools. The saved patch is suspended while linked.');
-  expect(await realpath(installed)).toBe(await realpath(alternate));
+  await expectPluginMount(installed, alternate);
   const alternateManifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   expect(alternateManifest.overrides.mesh).toBe('link:../OtherMeshTools');
   expect(await readFile(join(checkout, file), 'utf8')).toBe('developer edit\n');
@@ -146,7 +139,7 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   // A hand-edited link override takes effect on the next install.
   await writeFile(manifestPath, JSON.stringify(linked));
   expect(await fixtureCli(game, ['install', '--json'])).toContain('suspendedPatches');
-  expect(await realpath(installed)).toBe(await realpath(checkout));
+  await expectPluginMount(installed, checkout);
   expect(await readFile(join(alternate, file), 'utf8')).toBe('alternate checkout edit\n');
   await fixtureCli(game, ['install', '--frozen', '--json'], 1);
   await fixtureCli(game, ['patch', 'update', 'mesh'], 1);
@@ -156,7 +149,7 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   expect(broken.diagnostics[0].message).toContain(
     `Cannot read patch file "${relativePatch}". Invalid uapkg patch header.\nUse a .patch file created by uapkg`,
   );
-  expect((await lstat(installed)).isSymbolicLink()).toBe(true);
+  await expectPluginMount(installed, checkout);
   expect(await readFile(lockPath)).toEqual(savedLock);
   // Both the patch contents and its project-relative path may change before unlink.
   const changedPatch = savedPatch
@@ -182,7 +175,7 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   });
   for (const replacement of ['missing', 'redirected', 'occupied']) {
     await fixtureCli(game, ['link', 'mesh', checkout]);
-    await unlink(installed);
+    await rm(installed, { recursive: true });
     if (replacement === 'redirected')
       await symlink(alternate, installed, process.platform === 'win32' ? 'junction' : 'dir');
     if (replacement === 'occupied') {
@@ -219,7 +212,7 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   await writeFile(join(installed, file), 'discard this installed edit\n');
   const forcedLink = JSON.parse(await fixtureCli(game, ['link', 'mesh', checkout, '--force', '--json']));
   expect(forcedLink.data.preservedPaths ?? []).toEqual([]);
-  expect(await realpath(installed)).toBe(await realpath(checkout));
+  await expectPluginMount(installed, checkout);
   expect(await readFile(join(checkout, file), 'utf8')).toBe('developer edit\n');
   await fixtureCli(game, ['unlink', 'mesh']);
   expect(await readFile(join(installed, file), 'utf8')).toBe('updated patch\n');
@@ -250,7 +243,7 @@ export async function patchedPluginRoundTrip(game: string, checkout: string) {
   }
   const forcedInstall = JSON.parse(await fixtureCli(game, ['install', '--force', '--json']));
   expect(forcedInstall.data.preservedPaths ?? []).toEqual([]);
-  expect(await realpath(installed)).toBe(await realpath(checkout));
+  await expectPluginMount(installed, checkout);
   await fixtureCli(game, ['unlink', 'mesh']);
   expect(await readFile(join(installed, file), 'utf8')).toBe('updated patch\n');
   expect(await readFile(join(checkout, file), 'utf8')).toBe('developer edit\n');
@@ -299,7 +292,7 @@ export async function replacementPluginSwitches(game: string, checkout: string) 
     for (const copy of copies) {
       if (action === 'unlink') {
         await fixtureCli(game, ['link', 'mesh', checkout]);
-        await unlink(installed);
+        await rm(installed, { recursive: true });
       } else {
         // Keep the original alive to ensure the filesystem cannot reuse its identity.
         await rename(installed, join(samples, action + '-' + copy));
@@ -363,7 +356,7 @@ export async function replacementPluginSwitches(game: string, checkout: string) 
         }
       }
       if (action === 'link') {
-        expect(await realpath(installed)).toBe(await realpath(checkout));
+        await expectPluginMount(installed, checkout);
         await fixtureCli(game, ['unlink', 'mesh']);
       }
       expect((await lstat(installed)).isSymbolicLink()).toBe(false);

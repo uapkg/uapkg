@@ -1,19 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  cp,
-  link,
-  lstat,
-  mkdir,
-  readFile,
-  readdir,
-  readlink,
-  realpath,
-  rename,
-  rm,
-  unlink,
-  writeFile,
-} from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import {
   formatCliPathArgument,
   projectPreservedDirectory,
@@ -21,10 +8,23 @@ import {
   stateDirectoryExists,
 } from '@uapkg/common';
 import { InstallPathSchema, type PackageName } from '@uapkg/common-schema';
+import { createDiagnostic, type Diagnostic } from '@uapkg/diagnostics';
 import { ManifestInstallWriter, patchTreePath, readProjectPatch } from '@uapkg/package-manifest';
 import { defaultPluginInstallPath, type ProjectManifest } from '@uapkg/package-manifest-schema';
 import type { VerifiedRelease } from '#installer/contracts/InstallerTypes.ts';
-import { createDirectoryLink, directoryLinkTarget } from '#installer/core/DirectoryLink.ts';
+import { PluginLinkDuplicateError, PluginLinkVisibility } from '#installer/core/PluginLinkVisibility.ts';
+import { pluginMountInputs } from '#installer/core/PluginMountInputs.ts';
+import { directoryLinkTarget } from '#installer/core/DirectoryLink.ts';
+import {
+  detachIsolatedLinks,
+  hasIsolatedExtras,
+  readIsolated,
+  reconcileIsolated,
+  recoverIsolated,
+  stageIsolated,
+  verifyIsolated,
+  type IsolatedMount,
+} from '#installer/core/IsolatedPlugin.ts';
 import {
   activeOverride,
   checkoutDescriptor,
@@ -63,6 +63,7 @@ type OperationTarget = Omit<LocalPluginTarget, 'lockfile'> & {
 interface EntryPlan {
   identity?: string;
   symlink?: boolean;
+  isolated?: IsolatedMount;
   files?: OwnedFiles;
   preserve?: boolean;
   discardEdits?: string[];
@@ -73,7 +74,7 @@ interface EntryPlan {
 export type PluginSwitchEffect =
   | { action: 'discard-edits'; path: string; files: string[]; saveCommand?: string }
   | { action: 'discard-copy'; path: string; files: string[] }
-  | { action: 'preserve'; path: string; destination: string; packageName?: string }
+  | { action: 'preserve'; path: string; destination: string; packageName?: string; automatic?: true }
   | { action: 'remove-link'; path: string; source: string };
 
 interface LinkReceipt {
@@ -90,7 +91,8 @@ interface Transition {
   installPath: string;
   previous?: string;
   incoming: string;
-  pendingPublication?: true;
+  incomingGeneration?: string;
+  previousGeneration?: string;
   previousInstallPath?: string;
   previousFiles?: OwnedFiles;
   discardPreviousEdits?: boolean;
@@ -261,41 +263,55 @@ function relinkCommand(name: string, local: string, source: string) {
     : `Run ${displayCommand(`uapkg link ${name} <plugin-folder>`)} from the project folder using "${source}" for <plugin-folder>.`;
 }
 
-async function verifyLink(target: OperationTarget, path: string, receipt: LinkReceipt, allowMissing = false) {
-  const identity = await entryIdentity(path);
-  if (!identity && allowMissing) return false;
-  const pointsTo = identity && (await lstat(path)).isSymbolicLink() ? await directoryLinkTarget(path) : undefined;
-  const sameCheckout = pointsTo && samePath(pointsTo, receipt.source);
-  if (sameCheckout && identity === receipt.identity) return true;
-
-  const local = relative(await realpath(target.workspace), receipt.source)
-    .split(sep)
-    .join('/');
-  const command = relinkCommand(retrySelector(target), local, receipt.source);
-  if (!identity) throw new Error(`The link disappeared from "${path}" while uapkg was creating it.\n${command}`);
-  if (pointsTo && !sameCheckout)
-    throw new Error(
-      `The link at "${path}" changed to "${pointsTo}" while uapkg was linking "${receipt.source}".\n${command}`,
-    );
-  throw new Error(`The entry at "${path}" changed while uapkg was creating the link.\n${command}`);
-}
-
-async function publishWithStagedIdentity(incoming: string, destination: string): Promise<boolean> {
-  // Darwin's link() follows the staged symlink, whose relative target only makes
-  // sense at the final destination. Windows junctions cannot be hard-linked.
-  // Both platforms use exclusive creation and verify the published link instead.
-  if (process.platform === 'darwin' || process.platform === 'win32') return false;
-  try {
-    await link(incoming, destination);
-    return true;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code && ['EXDEV', 'EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EMLINK'].includes(code)) return false;
-    throw error;
+async function readLinkMount(target: OperationTarget, path: string, receipt?: LinkReceipt) {
+  const mount = await readIsolated(path);
+  if (!mount) {
+    if (receipt && (await entryIdentity(path)) === receipt.identity)
+      throw new Error('Missing ownership marker for the development link at ' + path + '. Move it before retrying.');
+    return;
   }
+  if (
+    mount.kind !== 'link' ||
+    mount.name !== target.name ||
+    (receipt && (receipt.identity !== mount.identity || !samePath(receipt.source, mount.source)))
+  )
+    throw new Error('The development link at ' + path + ' changed. Its contents were preserved.');
+  return mount;
 }
 
-async function assertNoProtectedProjectData(path: string) {
+async function verifyLink(target: OperationTarget, path: string, receipt: LinkReceipt) {
+  const mount = await readLinkMount(target, path, receipt);
+  if (!mount) {
+    const local = relative(await realpath(target.workspace), receipt.source)
+      .split(sep)
+      .join('/');
+    throw new Error(
+      'The development link at "' + path + '" changed.\n' + relinkCommand(retrySelector(target), local, receipt.source),
+    );
+  }
+  await verifyIsolated(path, mount, true);
+  return mount;
+}
+
+// State can be rebuilt only from a validated mount at this exact destination. The
+// caller independently checks the requested checkout before updating a link.
+async function restoreReceipt(target: OperationTarget, path: string, saved: string | null) {
+  if (saved !== null) return JSON.parse(saved) as LinkReceipt;
+  const mount = await readIsolated(path);
+  if (mount?.kind !== 'link' || mount.name !== target.name) return;
+  await verifyIsolated(path, mount);
+  const descriptor = Object.keys(mount.files).find((file) => !file.includes('/') && /\.uplugin$/i.test(file));
+  if (!descriptor) throw new Error('No recorded plugin descriptor at ' + path);
+  return {
+    identity: mount.identity,
+    source: mount.source,
+    installPath: target.installPath,
+    descriptor: descriptor.slice(0, -'.uplugin'.length),
+    upstream: undefined,
+  } satisfies LinkReceipt;
+}
+
+export async function assertNoProtectedProjectData(path: string) {
   if (!(await lstat(path)).isDirectory()) return;
   for (const entry of await readdir(path, { withFileTypes: true })) {
     const child = join(path, entry.name);
@@ -342,21 +358,6 @@ async function keepEntry(target: OperationTarget, journal: Transition, slot: str
   const directory = await projectPreservedDirectory(target.workspace, true);
   const to = join(directory, name);
   if (await entryIdentity(to)) throw new Error(`A preserved entry already exists at "${to}".`);
-  // A direct publication may have stopped before recording its identity. Moving a
-  // relative link verbatim would point the backup at a different checkout.
-  if (slot === 'unconfirmed' && (await lstat(from)).isSymbolicLink()) {
-    const identity = await entryIdentity(from);
-    const raw = await readlink(from);
-    const staged = join(work, 'incoming');
-    if (!isAbsolute(raw) && (await entryIdentity(staged)) === journal.incoming && (await readlink(staged)) === raw) {
-      const source = resolve(await realpath(dirname(from)), raw);
-      await createDirectoryLink(source, to);
-      if (!identity || (await entryIdentity(from)) !== identity || (await readlink(from)) !== raw)
-        throw new Error('The plugin link changed while preserving it. Review ' + from + ' and ' + to);
-      await unlink(from);
-      return;
-    }
-  }
   await rename(from, to);
 }
 
@@ -457,6 +458,10 @@ async function withLock<T>(dir: string, use: () => Promise<T>) {
 
 export class ActivePluginLinkError extends Error {}
 
+export async function withPluginLock<T>(workspace: string, name: string, use: () => Promise<T>) {
+  return withLock(await checkStateDirectory({ workspace, name }, true), use);
+}
+
 /** Protect the physical directory for the full write, including the installed ownership receipt. */
 export async function withManagedPluginEntry<T>(workspace: string, name: string, use: () => Promise<T>) {
   const dir = await checkStateDirectory({ workspace, name }, true);
@@ -470,9 +475,42 @@ export async function withManagedPluginEntry<T>(workspace: string, name: string,
   });
 }
 
-/** Moving a directory link always uses rename/unlink on the entry itself. Its checkout never enters a cleanup tree. */
+/** Stage physical mounts beside the switch journal. Their checkout never enters a cleanup tree. */
 export class LocalPluginLinks {
   private readonly releases = new VerifiedReleaseStore();
+
+  constructor(private readonly visibility?: PluginLinkVisibility) {}
+
+  private async assertVisibleOnce(
+    target: LocalPluginTarget,
+    found: { descriptor: string; local: string },
+    receipt?: LinkReceipt,
+  ) {
+    const visibility = this.visibility ?? new PluginLinkVisibility(target.workspace);
+    const conflict = await visibility.check(target, found.descriptor, found.local, receipt?.installPath);
+    if (conflict) throw new PluginLinkDuplicateError(conflict);
+  }
+
+  private async restoreWarning(
+    target: LocalPluginTarget,
+    descriptor: string,
+    checkout: string,
+    previousPath?: string,
+  ): Promise<Diagnostic | undefined> {
+    // Discovery is advisory during recovery. Ownership and release verification
+    // still run independently and must succeed before anything is replaced.
+    const visibility = this.visibility ?? new PluginLinkVisibility(target.workspace);
+    try {
+      return await visibility.check(target, descriptor, checkout, previousPath, 'warning');
+    } catch (error) {
+      return createDiagnostic(
+        'PLUGIN_LINK_DISCOVERY_FAILED',
+        'warning',
+        `Could not check Unreal's search paths for another ${descriptor}.uplugin. ${String(error)}`,
+        { packageName: target.name },
+      );
+    }
+  }
 
   async retainedDescriptor(target: LocalPluginTarget, upstream: string): Promise<string | undefined> {
     const dir = await checkStateDirectory(target, false);
@@ -481,14 +519,7 @@ export class LocalPluginLinks {
     const receipt = JSON.parse(data) as LinkReceipt;
     if (receipt.upstream !== upstream) return undefined;
     const work = join(dir, 'switch');
-    if (await entryIdentity(work)) {
-      await stateDirectoryExists(work, false);
-      const saved = await readOptional(join(work, 'journal.json'));
-      const journal = saved ? (JSON.parse(saved) as Transition) : undefined;
-      if (!journal?.pendingPublication || journal.linkReceipt !== data) return undefined;
-      if (journal.previous && (await entryIdentity(join(work, 'previous'))) !== journal.previous) return undefined;
-      return receipt.descriptor;
-    }
+    if (await entryIdentity(work)) return undefined;
     return receipt.descriptor;
   }
 
@@ -511,10 +542,11 @@ export class LocalPluginLinks {
       if (entry.local) {
         taken = (await checkoutDescriptor(resolve(target.workspace, entry.local))).toLowerCase() === name;
       } else if (local) {
+        // This lookup must not prevent recovery when several links have visible duplicates.
         const found = await this.inspect(
           { ...target, name: other, installPath, expectedDescriptor: undefined, force: false },
           local,
-          true,
+          'read',
         );
         taken ||= found.descriptor.toLowerCase() === name;
       } else {
@@ -529,19 +561,29 @@ export class LocalPluginLinks {
     }
   }
 
-  async pendingRestore(target: LocalPluginTarget) {
+  async pendingRestore(target: LocalPluginTarget, preview = false) {
     const dir = await checkStateDirectory(target, false);
     const saved = await readOptional(join(dir, 'link.json'));
-    if (saved === null) return;
+    const destination = await workspaceInstallEntry(target.workspace, target.installPath);
+    const receipt = await restoreReceipt(target, destination, saved);
+    if (!receipt) return;
     if (await entryIdentity(join(dir, 'switch')))
       throw new Error('Retry uapkg unlink ' + target.name + ' to finish the interrupted switch.');
-    const receipt = JSON.parse(saved) as LinkReceipt;
-    const destination = await workspaceInstallEntry(target.workspace, target.installPath);
     const origin = await previousLinkPath(target, destination, receipt);
     await verifyLink(target, origin, receipt);
     if (!samePath(origin, destination) && (await entryIdentity(destination)))
       throw new Error('Restore destination is occupied: ' + destination);
-    return receipt.identity;
+    const warning = preview
+      ? await this.restoreWarning(
+          target,
+          lockedPlugin(target.lockfile, target.name).git?.descriptor ?? receipt.descriptor,
+          relative(await realpath(target.workspace), receipt.source)
+            .split(sep)
+            .join('/'),
+          receipt.installPath,
+        )
+      : undefined;
+    return { identity: receipt.identity, warning };
   }
 
   async hasState(target: Pick<LocalPluginTarget, 'workspace' | 'name'>): Promise<boolean> {
@@ -549,7 +591,11 @@ export class LocalPluginLinks {
     return !!((await entryIdentity(join(dir, 'switch'))) || (await entryIdentity(join(dir, 'link.json'))));
   }
 
-  async inspect(target: LocalPluginTarget, checkout: string, _allowMissing = false) {
+  async inspect(
+    target: LocalPluginTarget & { dryRun?: boolean },
+    checkout: string,
+    mode: 'activate' | 'read' = 'activate',
+  ) {
     const found = await identifyCheckout(target, checkout);
     const dir = await checkStateDirectory(target, false);
     const saved = await readOptional(join(dir, 'link.json'));
@@ -558,7 +604,8 @@ export class LocalPluginLinks {
         `An earlier link operation for ${target.name} was interrupted. Retry ${commandFor(target, 'link', found.local)}.`,
       );
     }
-    const receipt = saved === null ? undefined : (JSON.parse(saved) as LinkReceipt);
+    const receipt = await restoreReceipt(target, found.destination, saved);
+    if (mode === 'activate') await this.assertVisibleOnce(target, found, receipt);
     const changedUpstream =
       receipt?.upstream && target.upstream && target.expectedDescriptor && receipt.upstream !== target.upstream;
     if (receipt && !changedUpstream && receipt.descriptor.toLowerCase() !== found.descriptor.toLowerCase()) {
@@ -567,39 +614,33 @@ export class LocalPluginLinks {
       );
     }
     const origin = receipt ? await previousLinkPath(target, found.destination, receipt) : found.destination;
-    const prior = await this.planEntry(target, origin, 'link', found.local, !receipt);
+    const prior = await this.planEntry(target, origin, 'link', found.local, !receipt, receipt);
     if (!samePath(origin, found.destination)) {
       const other = await this.planEntry(target, found.destination, 'link', found.local, false);
       if (target.automatic && other.symlink) throw new Error('A link already occupies ' + found.destination);
     }
-    let recoverIdentity: string | undefined;
-    if (target.automatic && prior.symlink && prior.identity) {
-      if (receipt) await verifyLink(target, origin, receipt);
-      else {
-        // identifyCheckout has checked the lock, descriptor and dependency requirements.
-        // Never infer ownership from a redirected alias or from an existing mismatching receipt.
-        if (
-          !samePath(await directoryLinkTarget(origin), found.source) ||
-          !samePath(await realpath(origin), found.source) ||
-          prior.identity !== (await entryIdentity(origin))
-        )
-          throw new Error(
-            'The link at "' + origin + '" does not match the declared checkout. Move it before retrying.',
-          );
-        recoverIdentity = prior.identity;
-      }
-    }
+    if (target.automatic && prior.symlink)
+      throw new Error(
+        'The link at "' + origin + '" changed or does not match the declared checkout. Move it before retrying.',
+      );
+    if (!saved && prior.isolated && !samePath(prior.isolated.source, found.source))
+      throw new Error('The mount at "' + origin + '" does not match the declared checkout. Move it before retrying.');
     if (prior.files && (await checkoutDescriptor(origin)).toLowerCase() !== found.descriptor.toLowerCase())
-      throw new Error(`The installed plugin in "${origin}" uses a different .uplugin file than "${found.local}".`);
-    const linked =
-      !!receipt &&
-      !(target.upstream && receipt.upstream !== target.upstream) &&
-      prior.symlink &&
-      prior.identity === receipt.identity &&
-      samePath(origin, found.destination) &&
-      samePath(found.source, receipt.source) &&
-      samePath(await directoryLinkTarget(origin), receipt.source);
-    return { ...found, linked: !!linked, tracked: !!receipt, recoverIdentity };
+      throw new Error(
+        'The installed plugin in "' + origin + '" uses a different .uplugin file than "' + found.local + '".',
+      );
+    const current =
+      prior.isolated && samePath(origin, found.destination) && samePath(found.source, prior.isolated.source);
+    if (!current && target.dryRun) await pluginMountInputs(found.source);
+    const needsSync =
+      current && prior.isolated ? await reconcileIsolated(target.workspace, origin, prior.isolated, true) : false;
+    return {
+      ...found,
+      linked: !!current && !!saved && !(target.upstream && receipt?.upstream !== target.upstream),
+      tracked: !!saved,
+      needsSync,
+      recoverIdentity: !saved && current ? prior.identity : undefined,
+    };
   }
 
   private async planEntry(
@@ -608,11 +649,20 @@ export class LocalPluginLinks {
     operation: Transition['operation'],
     local: string,
     checkManaged: boolean,
+    receipt?: LinkReceipt,
   ): Promise<EntryPlan> {
     const identity = await entryIdentity(path);
     if (!identity) return {};
     const info = await lstat(path);
     if (info.isSymbolicLink()) return { identity, symlink: true };
+    if (info.isDirectory()) {
+      const mount = await readLinkMount(target, path, receipt);
+      if (mount) {
+        if (!receipt) throw new Error('Unverified existing development mount at ' + path);
+        await verifyIsolated(path, mount, operation === 'link');
+        return { identity, isolated: mount };
+      }
+    }
     let owned = false;
     if (checkManaged && info.isDirectory()) {
       try {
@@ -754,12 +804,15 @@ export class LocalPluginLinks {
   ) {
     // Validate the checkout before creating any game state.
     const validated = await identifyCheckout(target, checkout);
+    const state = await checkStateDirectory(target, false);
+    const previous = await readOptional(join(state, 'link.json'));
+    await this.assertVisibleOnce(target, validated, previous ? JSON.parse(previous) : undefined);
     return this.runSwitch(target, 'link', validated.local, preview, async (dir, recovered) => {
       const save = async (local: string) => {
         if (commit) await withLock(dirname(dir), () => commit(local));
       };
       const context = { ...target, dryRun: !!preview };
-      const found = await this.inspect(context, checkout, true);
+      const found = await this.inspect(context, checkout, 'read');
       const record = async (identity: string) => {
         const receipt: LinkReceipt = {
           source: found.source,
@@ -771,12 +824,24 @@ export class LocalPluginLinks {
         await verifyLink(target, found.destination, receipt);
         await writeState(join(dir, 'link.json'), JSON.stringify(receipt));
       };
-      if (found.recoverIdentity) {
-        if (!preview) await record(found.recoverIdentity);
-        return { ...found, preservedPaths: recovered };
-      }
-      if (found.linked) {
-        if (!preview) await save(found.local);
+      if (found.recoverIdentity || found.linked) {
+        if (!preview) {
+          const active = await readLinkMount(target, found.destination);
+          if (
+            !active ||
+            !samePath(active.source, found.source) ||
+            (found.recoverIdentity && found.recoverIdentity !== active.identity)
+          )
+            throw new Error('The development mount changed during refresh: ' + found.destination);
+          if (found.linked) {
+            const data = await readOptional(join(dir, 'link.json'));
+            if (!data) throw new Error('The development link receipt disappeared for ' + target.name);
+            await verifyLink(target, found.destination, JSON.parse(data) as LinkReceipt);
+          }
+          await reconcileIsolated(target.workspace, found.destination, active);
+          if (found.recoverIdentity) await record(active.identity);
+          await save(found.local);
+        }
         return { ...found, preservedPaths: recovered };
       }
       const saved = await this.switch(
@@ -784,12 +849,11 @@ export class LocalPluginLinks {
         found.local,
         'link',
         async (incoming) => {
-          await createDirectoryLink(found.source, incoming, await realpath(dirname(found.destination)));
+          await stageIsolated(incoming, found.destination, found.source, target.name);
           return record;
         },
         () => save(found.local),
         preview,
-        found.source,
       );
       return { ...found, preservedPaths: [...recovered, ...saved] };
     });
@@ -805,20 +869,24 @@ export class LocalPluginLinks {
     if (lockedPlugin(target.lockfile, target.name).local)
       throw new Error(`Cannot unlink local dependency ${target.name}. Change its local: path instead.`);
     return this.runSwitch(target, 'unlink', local ?? '', preview, async (dir, recovered) => {
+      const warnings: Diagnostic[] = [];
       const save = () => withLock(dirname(dir), commit);
       const saved = await readOptional(join(dir, 'link.json'));
       const destination = await workspaceInstallEntry(target.workspace, target.installPath);
-      if (target.restoreIdentity && (!saved || (JSON.parse(saved) as LinkReceipt).identity !== target.restoreIdentity))
+      const receipt = await restoreReceipt(target, destination, saved);
+      if (target.restoreIdentity && receipt?.identity !== target.restoreIdentity)
         throw new Error('Development link receipt changed during install for ' + target.name);
-      if (saved === null && !local) {
+      if (!receipt && !local) {
         if (!preview) await save();
-        return { preservedPaths: recovered };
+        return { preservedPaths: recovered, warnings };
       }
-      const receipt = saved === null ? undefined : (JSON.parse(saved) as LinkReceipt);
       const game = await realpath(target.workspace);
       await withSource(async (root, release) => {
         const upstream = JSON.stringify([release.registryId, release.version, release.integrity]);
         const descriptor = await checkoutDescriptor(root);
+        const checkout = local ?? relative(game, receipt!.source).split(sep).join('/');
+        const conflict = await this.restoreWarning(target, descriptor, checkout, receipt?.installPath);
+        if (conflict) warnings.push(conflict);
         if (
           receipt &&
           (!receipt.upstream || receipt.upstream === upstream) &&
@@ -831,7 +899,7 @@ export class LocalPluginLinks {
         recovered.push(
           ...(await this.switch(
             { ...target, expectedDescriptor: descriptor, dryRun: !!preview },
-            local ?? relative(game, receipt!.source),
+            checkout,
             'unlink',
             async (incoming) => {
               await cp(root, incoming, { recursive: true, errorOnExist: true, force: false });
@@ -846,24 +914,30 @@ export class LocalPluginLinks {
           )),
         );
       });
-      return { preservedPaths: recovered };
+      return { preservedPaths: recovered, warnings };
     });
   }
 
   async detach(
-    target: Pick<LocalPluginTarget, 'workspace' | 'name' | 'force'>,
+    target: Pick<LocalPluginTarget, 'workspace' | 'name' | 'force'> & Partial<Pick<LocalPluginTarget, 'installPath'>>,
     commit: () => Promise<void>,
     preview?: PluginSwitchEffect[],
   ) {
-    const base = { ...target, installPath: defaultPluginInstallPath(target.name), dryRun: !!preview };
+    const base = {
+      ...target,
+      installPath: target.installPath ?? defaultPluginInstallPath(target.name),
+      dryRun: !!preview,
+    };
     return this.runSwitch(base, 'detach', '', preview, async (dir, recovered) => {
       const save = () => withLock(dirname(dir), commit);
       const saved = await readOptional(join(dir, 'link.json'));
-      if (!saved) {
+      const receipt = saved
+        ? (JSON.parse(saved) as LinkReceipt)
+        : await restoreReceipt(base, await workspaceInstallEntry(base.workspace, base.installPath), null);
+      if (!receipt) {
         if (!preview) await save();
         return { preservedPaths: recovered };
       }
-      const receipt = JSON.parse(saved) as LinkReceipt;
       const operation = { ...base, installPath: InstallPathSchema.parse(receipt.installPath) };
       const kept = await this.switch(
         operation,
@@ -895,19 +969,38 @@ export class LocalPluginLinks {
         );
       return use(dir, []);
     }
-    return withLock(dir, async () => use(dir, await this.recover(target, operation, local)));
+    return withLock(dir, async () => {
+      const recovered = await this.recover(target, operation, local);
+      const saved = await readOptional(join(dir, 'link.json'));
+      const installPath = saved
+        ? InstallPathSchema.parse((JSON.parse(saved) as LinkReceipt).installPath)
+        : target.installPath;
+      const origin = await workspaceInstallEntry(target.workspace, installPath);
+      const mount = await readIsolated(origin);
+      if (mount?.kind === 'link' && mount.name === target.name) await recoverIsolated(target.workspace, origin, mount);
+      return use(dir, recovered);
+    });
   }
 
   private async previewEntry(target: OperationTarget, path: string, plan: EntryPlan, effects: PluginSwitchEffect[]) {
     if (!plan.identity) return;
     const relativePath = relative(target.workspace, path).split(sep).join('/');
-    if (plan.preserve) {
+    if (plan.isolated) {
+      const source =
+        relative(await realpath(target.workspace), plan.isolated.source)
+          .split(sep)
+          .join('/') || '.';
+      effects.push({ action: 'remove-link', path: relativePath, source });
+      if (!(await hasIsolatedExtras(path, plan.isolated))) return;
+    }
+    if (plan.preserve || plan.isolated) {
       const name = await preservedName(target.workspace, plan.identity, relativePath);
       effects.push({
         action: 'preserve',
         path: relativePath,
         destination: '.uapkg/preserved/' + name,
         packageName: await readPluginPackageName(path),
+        ...(plan.isolated ? { automatic: true as const } : {}),
       });
     } else if (plan.replacement) {
       // Name the files in the copy even when a project has no inventory for that directory.
@@ -937,7 +1030,6 @@ export class LocalPluginLinks {
     prepare: (incoming: string) => Promise<(identity: string) => Promise<void>>,
     commit: () => Promise<void>,
     preview?: PluginSwitchEffect[],
-    linkSource?: string,
   ) {
     const dir = stateDirectory(target);
     const work = join(dir, 'switch');
@@ -945,33 +1037,25 @@ export class LocalPluginLinks {
     const incoming = join(work, 'incoming');
     const previous = join(work, 'previous');
     const linkReceipt = await readOptional(join(dir, 'link.json'));
-    const receipt = linkReceipt ? (JSON.parse(linkReceipt) as LinkReceipt) : undefined;
+    const receipt = await restoreReceipt(target, destination, linkReceipt);
     const { check } = target.lockfile
       ? await protectLocalSources(target.workspace, target.manifest, target.lockfile)
       : await protectRecordedSources(target.workspace);
     check(target.installPath);
     if (receipt) check(receipt.installPath);
     const origin = receipt ? await previousLinkPath(target, destination, receipt) : destination;
-    const owned =
-      operation === 'detach' &&
-      receipt &&
-      (await entryIdentity(origin)) === receipt.identity &&
-      (await lstat(origin)).isSymbolicLink() &&
-      samePath(await directoryLinkTarget(origin), receipt.source);
-    const prior =
-      operation === 'detach'
-        ? { identity: owned ? receipt!.identity : undefined, symlink: !!owned }
-        : await this.planEntry(target, origin, operation, local, !receipt);
+    const prior: EntryPlan =
+      operation === 'detach' && (!receipt || (await entryIdentity(origin)) !== receipt.identity)
+        ? {}
+        : await this.planEntry(target, origin, operation, local, !receipt, receipt);
     const before = prior.identity;
     const other = samePath(origin, destination)
       ? undefined
       : await this.planEntry(target, destination, operation, local, false);
     if (target.automatic) {
-      if (target.restoreIdentity && (!prior.symlink || prior.identity !== target.restoreIdentity || other?.identity))
+      if (target.restoreIdentity && (!prior.isolated || prior.identity !== target.restoreIdentity || other?.identity))
         throw new Error('Development link or destination changed during install for ' + target.name);
-      if (other?.symlink || (prior.symlink && !receipt))
-        throw new Error('Plugin link changed during install: ' + destination);
-      if (prior.symlink && receipt) await verifyLink(target, origin, receipt);
+      if (other?.symlink || prior.symlink) throw new Error('Plugin link changed during install: ' + destination);
     }
     if (preview) {
       await this.previewEntry(target, origin, prior, preview);
@@ -986,8 +1070,12 @@ export class LocalPluginLinks {
       const activate = await prepare(incoming);
       const identity = operation === 'detach' ? 'detached' : await entryIdentity(incoming);
       if (!identity) throw new Error('Plugin disappeared during switch: ' + incoming);
+      const staged = operation === 'link' ? await readIsolated(incoming, destination) : undefined;
+      if (operation === 'link' && !staged) throw new Error('Staged plugin mount disappeared: ' + incoming);
       journal = {
         operation,
+        incomingGeneration: staged?.generation,
+        previousGeneration: prior.isolated?.generation,
         local,
         installPath: target.installPath,
         previousInstallPath: receipt?.installPath,
@@ -1009,6 +1097,7 @@ export class LocalPluginLinks {
         await rename(origin, previous);
         if ((await entryIdentity(previous)) !== before)
           throw new Error('Plugin directory changed during switch: ' + origin);
+        if (prior.isolated) await verifyIsolated(previous, prior.isolated);
         if (prior.files) await assertCleanPluginTree(previous, prior.files);
         if (prior.preserve || prior.discardEdits || prior.replacement) await assertNoProtectedProjectData(previous);
       }
@@ -1020,34 +1109,7 @@ export class LocalPluginLinks {
         if (other.preserve || other.replacement) await assertNoProtectedProjectData(occupied);
       }
       await workspaceInstallEntry(target.workspace, target.installPath);
-      if (operation === 'link') {
-        try {
-          if (!(await publishWithStagedIdentity(incoming, destination))) {
-            if (!linkSource) throw new Error('Missing source for ' + destination);
-            // Direct creation is exclusive, but the new link's identity is known only after creation.
-            journal.pendingPublication = true;
-            await writeState(join(work, 'journal.json'), JSON.stringify(journal));
-            await createDirectoryLink(linkSource, destination);
-            const published = await entryIdentity(destination);
-            if (!published) throw new Error('Plugin disappeared during switch: ' + destination);
-            await verifyLink(target, destination, {
-              installPath: target.installPath,
-              descriptor: target.expectedDescriptor ?? '',
-              source: linkSource,
-              identity: published,
-            });
-            journal.incoming = published;
-            delete journal.pendingPublication;
-            await writeState(join(work, 'journal.json'), JSON.stringify(journal));
-          }
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-            delete journal.pendingPublication;
-            throw occupiedDestination(target, destination, operation, local);
-          }
-          throw error;
-        }
-      } else if (operation !== 'detach') {
+      if (operation !== 'detach') {
         if (await entryIdentity(destination)) {
           throw occupiedDestination(target, destination, operation, local);
         }
@@ -1131,14 +1193,15 @@ export class LocalPluginLinks {
     };
     const id = await entryIdentity(destination);
     const discarded = join(work, 'discard');
-    if (journal.pendingPublication && id && !(samePath(origin, destination) && id === journal.previous)) {
-      await preserveConflict('unconfirmed', destination, destination);
-    } else if (id === journal.incoming) {
+    if (id === journal.incoming) {
       if (journal.incomingFiles && (await changedPluginEntries(destination, journal.incomingFiles)).length)
         await preserveConflict('editedInstall', destination, destination);
       else await rename(destination, discarded);
     }
     const discardedId = await entryIdentity(discarded);
+    if (discardedId && discardedId === journal.incoming && journal.incomingGeneration) {
+      await this.retireMount(target, journal, 'discard', discarded, journal.installPath, journal.incomingGeneration);
+    }
     if (
       discardedId &&
       (discardedId !== journal.incoming ||
@@ -1173,6 +1236,26 @@ export class LocalPluginLinks {
     }
   }
 
+  /** Recheck the parked mount, including edits made after publication. No release cleanup may follow a checkout link. */
+  private async retireMount(
+    target: OperationTarget,
+    journal: Transition,
+    slot: string,
+    path: string,
+    original: string,
+    generation: string,
+  ) {
+    const destination = await workspaceInstallEntry(target.workspace, InstallPathSchema.parse(original));
+    const mount = await readIsolated(path, destination);
+    if (!mount || mount.kind !== 'link' || mount.name !== target.name || mount.generation !== generation)
+      throw new Error('Staged development mount changed. Its contents were preserved at ' + path);
+    // The switch has committed. Save late edits to a held copy instead of
+    // failing cleanup or discarding them. Link targets are rechecked separately.
+    const extra = await hasIsolatedExtras(path, mount).catch(() => true);
+    await detachIsolatedLinks(path, mount);
+    if (extra) await keepEntry(target, journal, slot, path, original);
+  }
+
   private async finish(target: OperationTarget, journal: Transition) {
     const work = join(stateDirectory(target), 'switch');
     for (const slot of ['previous', 'occupied'] as const) {
@@ -1183,6 +1266,8 @@ export class LocalPluginLinks {
       const keep = slot === 'previous' ? journal.keepPrevious : journal.keepOccupied;
       const copy = slot === 'previous' ? journal.previousCopy : journal.occupiedCopy;
       if (keep || id !== journal[slot]) await keepEntry(target, journal, slot, path, original);
+      else if (slot === 'previous' && journal.previousGeneration)
+        await this.retireMount(target, journal, slot, path, original, journal.previousGeneration);
       else if (copy) {
         // A staged folder can still be edited before commit or while a switch is interrupted.
         await assertNoProtectedProjectData(path);

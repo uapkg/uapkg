@@ -87,13 +87,19 @@ export interface ManifestInstallReport {
   readonly heldBack: readonly HeldBackRelease[];
   readonly minimumReleaseAge: string;
   /** Save the final lock, omitting patch pins for packages installed after an ignored patch failure. */
-  readonly commitFiles?: (ignoredPatchFailures?: readonly string[]) => Promise<Result<void>>;
+  readonly commitFiles?: (
+    ignoredPatchFailures?: readonly string[],
+    shardTransaction?: string,
+    vendor?: (lock: Lockfile) => import('#package-manifest/io/ManifestInstallWriter.ts').VendorJournalEdit,
+  ) => Promise<Result<void>>;
 }
 
 export interface ManifestInstallOptions extends ResolverOptions {
   /** Plan in memory without recovering interrupted writes or committing project files. */
   readonly preview?: boolean;
   readonly deferGitWrites?: boolean;
+  /** The project has a previous vendor inventory to retire on successful installation. */
+  readonly deferVendorWrites?: boolean;
   /** Warn for a valid patch whose exact target is absent from the resolved graph. */
   readonly allowUnusedPatches?: boolean;
   /** Defer patch metadata until the installer reports any failures it ignored. */

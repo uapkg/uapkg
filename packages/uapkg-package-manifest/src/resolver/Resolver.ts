@@ -32,7 +32,7 @@ import { overrideWarning, OverrideSelection } from '#package-manifest/resolver/O
 import { localPlugins } from '#package-manifest/resolver/LocalPackage.ts';
 import { isWorkspace, prepareWorkspace } from '#package-manifest/workspaces/Workspace.ts';
 import { workspaceLock } from '#package-manifest/resolver/WorkspaceLock.ts';
-import { resolveShards, ShardKindMismatch } from '#package-manifest/resolver/ShardResolver.ts';
+import { resolveShards, ShardResolutionError } from '#package-manifest/resolver/ShardResolver.ts';
 import {
   ResolutionSearch,
   versionEntries,
@@ -83,7 +83,7 @@ export class Resolver {
       );
       return ok(workspaces ? { ...result, workspaces: workspaceLock(workspaces, result) } : result, diagnostics);
     } catch (error) {
-      if (error instanceof ShardKindMismatch || error instanceof ExperimentError) return fail([error.diagnostic]);
+      if (error instanceof ShardResolutionError || error instanceof ExperimentError) return fail([error.diagnostic]);
       const reason = error instanceof Error ? error.message : String(error);
       return fail([createDiagnostic('SOURCE_RESOLUTION_FAILED', 'error', reason, { reason })]);
     }

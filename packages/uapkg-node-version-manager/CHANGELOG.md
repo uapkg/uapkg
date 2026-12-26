@@ -1,5 +1,7 @@
 # @uapkg/node-version-manager
 
+## 1.11.8
+
 ## 1.11.7
 
 ## 1.11.6

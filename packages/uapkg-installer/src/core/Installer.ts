@@ -33,8 +33,10 @@ import { StatusStream } from '#installer/status/StatusStream.ts';
 import { ClaimsVerifier, type ClaimsVerificationInput } from '#installer/core/ClaimsVerifier.ts';
 import { DiskStateInspector } from '#installer/core/DiskStateInspector.ts';
 import { ActivePluginLinkError, LocalPluginLinks, withManagedPluginEntry } from '#installer/core/LocalPluginLinks.ts';
+import { PluginLinkDuplicateError, PluginLinkVisibility } from '#installer/core/PluginLinkVisibility.ts';
 import {
   activeOverride,
+  entryIdentity,
   checkoutDescriptor,
   lockedPlugin,
   pluginInstallPath,
@@ -48,9 +50,17 @@ import { PackageRemover } from '#installer/core/PackageRemover.ts';
 
 import { workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
 import { changePluginTree, PluginTreeConflict, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
+import { PluginMountRecoveryConflict } from '#installer/core/IsolatedPlugin.ts';
 import { recoverPluginTransactions } from '#installer/core/PluginTransaction.ts';
-import { activateLocalPlugin, localMounts, removeMount, type LocalMount } from '#installer/core/LocalPluginMounts.ts';
+import {
+  activateLocalPlugin,
+  localMounts,
+  recoverMountTransactions,
+  removeMount,
+  type LocalMount,
+} from '#installer/core/LocalPluginMounts.ts';
 import { protectLocalSources } from '#installer/core/LocalSources.ts';
+import { recoverShardTransactions, preflightShardStorage } from '#installer/shards/ShardTransaction.ts';
 import { inspectShardDestinations, installShards } from '#installer/shards/InstallShards.ts';
 import { canRecoverShardIndex } from '#installer/shards/ShardIndexStore.ts';
 import { assertVendorSources, assertVendorMounts, VendorSourceError } from '#installer/vendor/VendorSources.ts';
@@ -115,7 +125,8 @@ export interface InstallerConstructorOptions {
  * Emits no console output. Progress flows through the status stream.
  */
 export class Installer {
-  private readonly inspector = new DiskStateInspector();
+  // Shard-only switches and release verification read plugin state without activating links.
+  private readonly inspector = new DiskStateInspector('read');
   private readonly releases = new VerifiedReleaseStore();
   private readonly planner: InstallPlanner;
   private readonly downloader = new PackageDownloader();
@@ -572,6 +583,7 @@ export class Installer {
   ): Promise<Result<InstallReport>> {
     const bag = new DiagnosticBag();
     // 1. Inspect disk
+    const preservedPaths: string[] = [];
     let mounts, assertManaged, localSources;
     try {
       options = await this.workspaceOptions(lockfile, previousLockfile, options);
@@ -585,14 +597,18 @@ export class Installer {
         lockfile,
         previousLockfile,
       ));
+      await recoverShardTransactions(options.manifestRoot, options.dryRun ? 'preview' : 'install');
       if (!options.dryRun) await recoverPluginTransactions(options.manifestRoot, assertManaged);
+      if (!options.dryRun) await recoverMountTransactions(options.manifestRoot, assertManaged, preservedPaths);
       mounts = await localMounts(options.manifestRoot);
       for (const mount of mounts.values()) assertManaged(mount.path);
     } catch (error) {
-      if (error instanceof VendorSourceError) return bag.add(error.diagnostic).toFailure();
+      if (error instanceof VendorSourceError || error instanceof PluginMountRecoveryConflict)
+        return bag.add(error.diagnostic).toFailure();
       return this.unexpectedFailure('plugin state', error);
     }
-    const diskResult = await this.inspector.inspect(
+    const links = new LocalPluginLinks(new PluginLinkVisibility(options.manifestRoot));
+    const diskResult = await new DiskStateInspector().inspect(
       options.manifestRoot,
       lockfile,
       options.manifest,
@@ -605,7 +621,7 @@ export class Installer {
               target.name,
               options.manifest,
             );
-            return new LocalPluginLinks().link(
+            return links.link(
               { ...target, expectedDescriptor: reference.descriptor, upstream: reference.upstream },
               local,
               undefined,
@@ -615,6 +631,7 @@ export class Installer {
         : undefined,
       mounts,
       options.workspaces,
+      links,
     );
     if (!diskResult.ok) return diskResult as Result<never>;
     if (options.manifest?.kind === 'project' && options.manifest.vendor) {
@@ -700,6 +717,16 @@ export class Installer {
         }
         // A project adopting an installed folder as its own must relinquish the old file inventory.
         const prior = resolve(options.manifestRoot, receipt.path);
+        if (plugin.mount && relative(prior, plugin.source)) {
+          assertManaged(receipt.path);
+          if (plugin.release || (plugin.current && mounts.has(name) && !relative(prior, plugin.installedPath)))
+            continue;
+          const identity = await entryIdentity(prior);
+          if (identity && (await this.releases.canRemove(options.manifestRoot, name, receipt.path, identity))) {
+            plugin.release = { path: receipt.path, identity };
+            continue;
+          }
+        }
         if (
           relative(prior, plugin.source) &&
           (await lstat(prior).catch((error: NodeJS.ErrnoException) => {
@@ -795,6 +822,20 @@ export class Installer {
       return ok(this.emptyReport(plan), bag.all());
     }
 
+    if (lockfile.shards || previousLockfile?.shards) {
+      try {
+        await preflightShardStorage(
+          options.manifestRoot,
+          lockfile,
+          options.manifest?.kind === 'project' && !!options.manifest.vendor,
+        );
+      } catch (error) {
+        bag.addError('SHARD_INSTALL_FAILED', error instanceof Error ? error.message : String(error), {
+          workspace: options.manifestRoot,
+        });
+        return bag.toFailure();
+      }
+    }
     try {
       // A normal install can reuse every existing receipt without writing another one.
       await projectStateDirectory(options.manifestRoot, 'backfill');
@@ -832,7 +873,6 @@ export class Installer {
 
     const verified = new Set<string>();
     const ignoredPatchFailures: string[] = [];
-    const preservedPaths: string[] = [];
 
     const pending = new Map<string, InstallAction>();
     for (const action of allowedActions) {
@@ -862,6 +902,7 @@ export class Installer {
                   lockfile.packages[name],
                   plugin,
                   mounts.get(name),
+                  preservedPaths,
                 );
                 if (orphaned.has(name)) await this.releases.forget(options.manifestRoot, name);
                 return ok(undefined);
@@ -884,7 +925,7 @@ export class Installer {
                   action.packageName,
                   options.manifest,
                 );
-                const linked = await new LocalPluginLinks().link(
+                const linked = await links.link(
                   {
                     workspace: options.manifestRoot,
                     lockfile,
@@ -910,7 +951,7 @@ export class Installer {
             if (state?.restoreIdentity) {
               const name = action.packageName;
               try {
-                await new LocalPluginLinks().unlink(
+                const restored = await links.unlink(
                   {
                     workspace: options.manifestRoot,
                     name,
@@ -935,6 +976,7 @@ export class Installer {
                     ),
                   async () => {},
                 );
+                bag.mergeArray(restored.warnings);
                 verified.add(name);
                 outcomes.set(name, 'installed');
               } catch (error) {
@@ -987,6 +1029,7 @@ export class Installer {
                 seeds.has(action.packageName) ? 'direct' : 'transitive',
                 options,
                 mounts.get(action.packageName),
+                preservedPaths,
               );
             });
             if (result.ok) {
@@ -1034,7 +1077,7 @@ export class Installer {
       const result = await this.withManagedEntry(options.manifestRoot, action.packageName, async () => {
         if (!action.local) return this.executeRemove(options.manifestRoot, action, runtime);
         const mount = mounts.get(action.packageName);
-        if (mount) await removeMount(options.manifestRoot, mount);
+        if (mount) await removeMount(options.manifestRoot, mount, preservedPaths);
         return ok(undefined);
       });
       outcomes.set(action.packageName, result.ok ? 'removed' : 'failed');
@@ -1087,13 +1130,11 @@ export class Installer {
       ...(ignoredPatchFailures.length ? { ignoredPatchFailures: ignoredPatchFailures.sort() } : {}),
     };
     return ok(
-      linkedPlugins.length
-        ? {
-            ...report,
-            linkedPlugins,
-            ...(preservedPaths.length ? { preservedPaths: preservedPaths.sort() } : {}),
-          }
-        : report,
+      {
+        ...report,
+        ...(linkedPlugins.length ? { linkedPlugins } : {}),
+        ...(preservedPaths.length ? { preservedPaths: preservedPaths.sort() } : {}),
+      },
       [...failureDiagnostics, ...bag.all()],
     );
   }
@@ -1289,6 +1330,7 @@ export class Installer {
     dependencyType: 'direct' | 'transitive',
     patchOptions: Pick<InstallerOptions, 'ignorePatchFailures' | 'suggestIgnorePatchFailures'>,
     previousMount?: LocalMount,
+    preservedPaths?: string[],
   ): Promise<Result<VerifiedRelease>> {
     const { slots, stream } = runtime;
 
@@ -1343,7 +1385,7 @@ export class Installer {
         const installed = await this.releases.withSnapshot(release, async (root) => {
           const prepared = await prepare(root);
           if (!prepared.ok) return prepared;
-          if (previousMount) await removeMount(manifestRoot, previousMount);
+          if (previousMount) await removeMount(manifestRoot, previousMount, preservedPaths);
           const target = await workspaceInstallPath(manifestRoot, action.path);
           const old = await this.releases.ownedFiles(manifestRoot, action.packageName, action.path);
           await changePluginTree(
@@ -1433,7 +1475,7 @@ export class Installer {
       slots.update(slotId, { state: 'extracting' });
       stream.publish();
       await this.releases.keepArchive(release, dl.value.tempPath);
-      if (previousMount) await removeMount(manifestRoot, previousMount);
+      if (previousMount) await removeMount(manifestRoot, previousMount, preservedPaths);
       const owned = await this.releases.ownedFiles(manifestRoot, action.packageName, action.path);
       const ex = await this.extractor.extract(
         action.packageName,
@@ -1487,6 +1529,7 @@ export class Installer {
 
   private unexpectedFailure(packageName: string, err: unknown): Result<never> {
     const bag = new DiagnosticBag();
+    if (err instanceof PluginLinkDuplicateError) return bag.add(err.diagnostic).toFailure();
     bag.addError(
       'INSTALL_UNEXPECTED_ERROR',
       `Unexpected installer error for "${packageName}": ${err instanceof Error ? err.message : String(err)}`,

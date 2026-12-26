@@ -5,6 +5,10 @@ import type { ObservedPluginLink } from '@uapkg/installer';
 export function describePluginLink(link: ObservedPluginLink, path: string, name: string): string {
   switch (link.state) {
     case 'linked':
+      return (
+        `${path} points to "${link.actual}".` +
+        (link.needsSync ? ' Run "uapkg sync" to refresh its managed inputs.' : '')
+      );
     case 'redirected':
     case 'unconfigured':
       return `${path} points to "${link.actual}".`;

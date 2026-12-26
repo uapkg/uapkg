@@ -1,6 +1,7 @@
+import { createTemporaryDirectory } from '@uapkg/common';
 import { isUtf8 } from 'node:buffer';
 import { execFile } from 'node:child_process';
-import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { lstat, readFile, rm } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -50,7 +51,7 @@ async function sharedTextIsUnset(repo: string, file: string) {
   const stdout = await git(['rev-parse', '--git-path', 'info/attributes'], repo);
   if (!(await exists(resolve(repo, stdout.trimEnd())))) return true;
   // With a local override, ask Git to evaluate the same worktree without .git/info/attributes.
-  const gitDir = await mkdtemp(join(tmpdir(), 'uapkg-patch-attributes-'));
+  const gitDir = await createTemporaryDirectory(join(tmpdir(), 'uapkg-patch-attributes-'));
   try {
     await git(['init', '--bare', '--template=', gitDir], gitDir);
     return (await textAttribute(repo, file, gitDir)) === 'unset';

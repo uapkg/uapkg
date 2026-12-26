@@ -102,7 +102,7 @@ export async function refreshPatchVendor(root: CompositionRoot) {
     await runVendor(root, 'patch', bag);
   } catch (error) {
     throw new Error(
-      'The patch change was saved, but refreshing the vendor snapshot failed. ' +
+      'The patch change was saved. Resolve the vendor inventory error and run "uapkg install". ' +
         (error instanceof Error ? error.message : String(error)),
       { cause: error },
     );

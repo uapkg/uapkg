@@ -892,6 +892,17 @@ distinct destinations. When two requirements resolve to the same source and
 version, their consumers share the instance within a module. Forcing both to
 one version therefore also merges their counters in that module.
 
+Suppose `uapkg.lock` pins Common at 2.2.0 and the registry has 2.3.1.
+After you add the override above, `uapkg install --frozen` leaves the pin
+intact and reports `LOCKFILE_OUT_OF_SYNC`. In JSON output, the diagnostic's
+`data.issues` array includes a `LOCKFILE_VERSION_MISMATCH` with the locked
+version, requested range and dependency path through Pricing. Switching
+registries can produce `LOCKFILE_SOURCE_MISMATCH`.
+
+If the override is intentional, run `uapkg install` and review `uapkg.lock`
+before retrying the frozen install. If the release is missing or its
+integrity has changed, investigate the registry error first.
+
 To try a checkout temporarily, use the selector from the override.
 
 ```sh
@@ -915,9 +926,11 @@ uapkg patch remove common@1.0.0
 ```
 
 Use the full commit for Git sources. A bare name works for an unambiguous
-instance. Patches belong to the project in `patchedDependencies`. Run
-`uapkg install` after adding or removing C++ source files or entry headers to regenerate wrappers.
-Patch capture includes new files under `include/` and `src/` by default.
+instance. Patches belong to the project in `patchedDependencies`. Patch capture
+includes new files under `include/` and `src/` by default. If saving or removing
+a patch changes the list of C++ sources or entry headers, run `uapkg sync`
+to regenerate the wrappers. In a [vendored project](vendoring.md#update-the-snapshot),
+the patch command refreshes the bindings and inventory automatically.
 
 ## Runtime lifecycle
 
@@ -1284,8 +1297,10 @@ Plugins/uapkg/.shards/
 The suffix starts with the first eight hex digits of the full shard ID in
 `uapkg.lock`. If two sources would use the same folder, uapkg adds four more
 digits at a time until the names are unique. Build rules still refer to the
-shard by name. A custom `path` sets the entire installation directory, and
-`local:`, `link:` and `workspace:` use their checkouts directly.
+shard by name. A custom `path` sets the entire shard installation directory.
+For shards, `local:`, `link:` and `workspace:` use their checkouts directly.
+Local Unreal plugins that consume shards may have a separate
+[project-owned plugin directory](plugin-mounts.md) for each game's build outputs.
 
 For standard installations, keep generated plugin directories out of source control. A changed copy triggers
 a warning and remains on disk even after an upgrade. Frozen installs reject
@@ -1300,22 +1315,57 @@ Add Unreal build output directories such as `Intermediate/` to `.uapkgignore`. C
 obtain those dependencies through their own install. Registry support also requires a
 registry that understands shard metadata.
 
+## Recover an interrupted shard install
+
+Keep `.uapkg/state/` intact. Run `uapkg install` to recover an interrupted
+installation, or rerun `uapkg sync` for an interrupted offline refresh.
+Sync asks you to finish a pending installation first. A dry run reports
+unfinished work and leaves the project unchanged.
+
+uapkg prepares the bindings, runtime modules and rules plugin together under
+`.uapkg/state/transactions/`. Keep generated outputs on the same volume as
+this directory. uapkg keeps the previous generated files until the
+project manifest and lockfile changes commit. Recovery restores the previous
+generation before the commit point and finishes cleanup after it. Unreal's
+`Binaries` and `Intermediate` directories stay in place in a built rules plugin.
+
+If recovery reports a changed file, save your edits outside the generated
+directories. Move a conflicting live file aside before retrying. For a
+changed backup, restore the original contents in place. uapkg checks file
+identity as well as contents. `--force` leaves conflicting edits intact.
+
+This recovery covers generated shard outputs and their project file writes.
+Plugin installation, downloaded packages, IDE navigation and lifecycle
+hooks have separate update steps. For `VENDOR_FINALIZATION_PENDING`, follow
+the [vendor recovery instructions](vendoring.md#finish-an-interrupted-inventory-update).
+
+On Windows, uapkg supports long paths when creating temporary directories.
+Use a shorter checkout path if Windows cannot start a process in the
+project folder or a build tool rejects a path.
+
 ## Refresh C++ sources offline
 
-| Change                                                                          | Next step                    |
-| ------------------------------------------------------------------------------- | ---------------------------- |
-| Edit an implementation or an ordinary embedded shard header                     | Build normally               |
-| Change a reflection header or a runtime header under `include/`                 | Run `uapkg sync` and rebuild |
-| Add, rename, move or remove a `.cpp` under `src/`                               | Run `uapkg sync` and rebuild |
-| Change dependencies, aliases or module settings, or lose the installation state | Run `uapkg install`          |
+| Change                                                            | Next step                    |
+| ----------------------------------------------------------------- | ---------------------------- |
+| Edit an implementation or an ordinary embedded shard header       | Build normally               |
+| Change a reflection header or a runtime header under `include/`   | Run `uapkg sync` and rebuild |
+| Add, rename, move or remove a `.cpp` under `src/`                 | Run `uapkg sync` and rebuild |
+| Change dependencies, aliases or module settings                   | Run `uapkg install`          |
+| Lose local installation state in a standard, non-vendored project | Run `uapkg install`          |
 
 Run `uapkg sync` from the host project or a workspace member. It uses the
 installed graph and regenerates wrappers, runtime modules and enabled IDE
 navigation locally. It leaves the manifest and lockfile untouched and skips
-registry requests, lifecycle hooks and host integrations. `uapkg sync --json`
-reports the number of bound shards, runtimes and consumers. A vendored
-project must pass its inventory checks first. Capture edits to managed
-sources as patches. Commit updated vendored bindings with your source changes.
+registry requests, lifecycle hooks and host integrations. A vendored project
+must pass its inventory checks first. Its checked-in snapshot lets you
+sync without local installation receipts. Capture edits to managed sources
+as patches. Commit updated vendored bindings with your source changes.
+
+The same command [refreshes local plugin mounts](plugin-mounts.md#keeping-each-game-current)
+even when the project has no shards. For example, run it after adding a
+top-level plugin folder or replacing a copied SDK file. `uapkg sync --json`
+reports the number of bound shards, runtimes and consumers, and includes
+`data.mounts` when it refreshes one or more plugin mounts.
 
 When UnrealBuildTool evaluates module rules, it compares the selected shard
 source lists with the generated bindings. The diagnostic identifies the

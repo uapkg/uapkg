@@ -141,6 +141,8 @@ export interface InstallReport {
  * the installer reads `network.maxConcurrentDownloads` from config.
  */
 export interface InstallerOptions {
+  /** Publish deferred project files only once all required outputs are ready. */
+  readonly commitFiles?: import('@uapkg/package-manifest').ManifestInstallReport['commitFiles'];
   readonly workspaces?: import('@uapkg/package-manifest').WorkspaceContext;
   readonly manifest?: Manifest;
   readonly frozen?: boolean;

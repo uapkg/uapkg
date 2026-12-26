@@ -5,6 +5,7 @@ import type { Lockfile, Manifest } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import type { ResolverOptions } from '#package-manifest/contracts/ManifestTypes.ts';
 import { LockfileSync } from '#package-manifest/resolver/LockfileSync.ts';
+import { frozenMismatch, lockedSource } from '#package-manifest/resolver/DependencyDiagnostics.ts';
 import { Resolver } from '#package-manifest/resolver/Resolver.ts';
 import { resolveProjectPatchLock } from '#package-manifest/patch/ProjectPatchLock.ts';
 import { LockfileDiffer } from '#package-manifest/core/LockfileDiffer.ts';
@@ -52,13 +53,23 @@ export class LockfileSyncValidator {
       frozen: true,
       overrides: options?.overrides ?? (manifest.kind === 'project' ? manifest.overrides : undefined),
     });
-    diagnostics?.mergeArray(graph.diagnostics);
-    if (!graph.ok) {
-      for (const diagnostic of graph.diagnostics.filter((item) => item.level === 'error')) {
-        issues.push({ severity: 'error', code: `LOCKFILE_EXPECTED_${diagnostic.code}`, message: diagnostic.message });
+    for (const diagnostic of graph.diagnostics) {
+      const { code, message } = diagnostic;
+      // Pin failures belong in the lock report only. Keep real resolution failures
+      // available to callers with their original diagnostic and hint.
+      if (
+        diagnostic.code === 'LOCKFILE_PACKAGE_MISSING' ||
+        diagnostic.code === 'LOCKFILE_SOURCE_MISMATCH' ||
+        diagnostic.code === 'LOCKFILE_VERSION_MISMATCH'
+      ) {
+        issues.push({ severity: 'error', code, message, ...diagnostic.data });
+        continue;
       }
-      return sortLockfileSyncIssues(issues);
+      diagnostics?.add(diagnostic);
+      if (!graph.ok && diagnostic.level === 'error')
+        issues.push({ severity: 'error', code: `LOCKFILE_EXPECTED_${code}`, message });
     }
+    if (!graph.ok) return sortLockfileSyncIssues(issues);
 
     const upstream = this.lockSync.buildLockfile(graph.value);
     const patched = await resolveProjectPatchLock(this.workspace, manifest, upstream, lockfile, this.registryCore);
@@ -103,6 +114,16 @@ export class LockfileSyncValidator {
       });
     }
     for (const { name, previous, current } of diff.updated) {
+      // A registry release can have the same version as a previous Git pin.
+      if (
+        previous &&
+        current &&
+        (previous.local !== current.local || !!previous.git !== !!current.git || previous.registry !== current.registry)
+      ) {
+        const mismatch = frozenMismatch(name, previous, lockedSource(current), 'source');
+        issues.push({ severity: 'error', code: mismatch.code, message: mismatch.message, ...mismatch.data });
+        continue;
+      }
       let field = 'dependency graph';
       let code = 'LOCKFILE_PACKAGE_MISMATCH';
       if (previous?.integrity !== current?.integrity) {

@@ -22,6 +22,7 @@ export { stableStringify } from '#common/json/stableStringify.ts';
 // Normalization
 export { normalizeUrl } from '#common/normalize/normalizeUrl.ts';
 // Paths
+export { createTemporaryDirectory } from '#common/paths/TemporaryDirectory.ts';
 export { normalizePath, toForwardSlash } from '#common/paths/forwardSlash.ts';
 export {
   installedReceiptPath,

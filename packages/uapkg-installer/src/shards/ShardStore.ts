@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { cp, link, lstat, mkdtemp, readFile, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { cp, link, lstat, readFile, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { projectStateDirectory, sha256, stateDirectoryExists } from '@uapkg/common';
+import { createTemporaryDirectory, projectStateDirectory, sha256, stateDirectoryExists } from '@uapkg/common';
 import { gitSnapshotIntegrity } from '@uapkg/package-manifest';
 import { readManagedShard } from '#installer/shards/ManagedShard.ts';
 import type { ShardLocation } from '#installer/shards/ShardLocation.ts';
@@ -152,7 +152,7 @@ export async function publishShard(
   desired?: { directory: string; trackedDigest: string },
 ) {
   const directory = await shardDestination(workspace, location, !!desired);
-  const temp = await mkdtemp(join(dirname(directory), '.uapkg-shard-'));
+  const temp = await createTemporaryDirectory(join(dirname(directory), '.uapkg-shard-'));
   const backup = join(temp, 'old');
   const staged = join(temp, 'new');
   try {

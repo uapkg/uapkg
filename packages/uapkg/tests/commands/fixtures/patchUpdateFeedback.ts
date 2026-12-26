@@ -1,4 +1,5 @@
-import { mkdir, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
+import { expectPluginMount } from './pluginMount.ts';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect } from 'vite-plus/test';
 
@@ -115,7 +116,7 @@ export async function verifyPatchUpdateFeedback(
   expect(await readFile(lockPath)).toEqual(beforeSwitch);
   for (const file of compiled) expect(await readFile(join(plugin, file))).toEqual(Buffer.from([0, 1]));
   await run([...link, '--force']);
-  expect(await realpath(plugin)).toBe(await realpath(checkout));
+  await expectPluginMount(plugin, checkout);
   await run(['unlink', 'mesh']);
   expect(await readFile(join(plugin, text), 'utf8')).toBe('tested after building\n');
   for (const file of compiled) await expect(readFile(join(plugin, file))).rejects.toMatchObject({ code: 'ENOENT' });
