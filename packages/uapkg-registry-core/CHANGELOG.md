@@ -1,5 +1,11 @@
 # @uapkg/registry-core
 
+## 1.11.9
+
+### Patch Changes
+
+- Fix intermittent `EPERM` failures on Windows when concurrent installs or registry refreshes share a cache. uapkg now retries lock access while another process releases the lock. If access remains blocked, the error identifies the lock file and explains when to retry and when to check permissions.
+
 ## 1.11.8
 
 ## 1.11.7

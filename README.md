@@ -166,6 +166,22 @@ For example, `uapkg permissions approve mesh --capability integration` approves 
 integration from `default`. Repeat the original install command to apply it. For authoring,
 see the [integration package](packages/uapkg-integration/README.md).
 
+### Concurrent registry updates
+
+Projects using the same uapkg profile share a cache for each registry. When
+`uapkg install` or `uapkg registry refresh` needs to update a registry, it waits
+up to ten seconds for the cache lock. On Windows, uapkg automatically retries
+temporary access denials (`EPERM`) during that same wait.
+
+- If you see `LOCK_ACQUISITION_FAILED`, wait for the other registry operation
+  to finish, then rerun your command.
+- If you see `IO_ERROR` with `EPERM` on the registry's `.lock` file, retry once
+  the other operation finishes. If the error persists, check your permissions
+  on the reported cache path.
+
+The cache lock is separate from your project's `uapkg.lock`. Keep `uapkg.lock`
+in place and never delete an active registry lock.
+
 ### Install from Git
 
 `uapkg add https://github.com/example/game-tools.git --subdirectory Plugins/Mesh --branch ue5`

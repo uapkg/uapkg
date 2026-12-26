@@ -25,7 +25,7 @@ it('waits for a writer even when its newly created lock is still empty', async (
   expect(await readFile(file, 'utf8')).toBe('');
   const pending = lock.acquire(2000);
   await unlink(file);
-  expect((await pending).ok).toBe(true);
+  expect(await pending).toEqual({ ok: true, value: true, diagnostics: [] });
   expect(JSON.parse(await readFile(file, 'utf8')).pid).toBe(process.pid);
 });
 

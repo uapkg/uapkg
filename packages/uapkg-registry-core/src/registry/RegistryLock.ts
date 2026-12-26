@@ -13,6 +13,8 @@ import type { RegistryLockData } from '#registry-core/contracts/RegistryCoreType
 
 const HEARTBEAT_STALE_SECONDS = 30;
 const HEARTBEAT_INTERVAL_MS = 5_000;
+const LOCK_POLL_MS = 50;
+const INITIAL_RETRY_MS = 5;
 
 /** File-based lock for registry updates. Only an exclusive create grants ownership. */
 export class RegistryLock {
@@ -22,41 +24,72 @@ export class RegistryLock {
   constructor(private readonly lockPath: string) {}
 
   async acquire(waitMs = 0): Promise<Result<boolean>> {
-    const deadline = performance.now() + waitMs;
     try {
-      await mkdir(dirname(this.lockPath), { recursive: true });
-      for (;;) {
-        let handle: FileHandle;
-        try {
-          handle = await open(this.lockPath, 'wx');
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-          const pid = await this.owner();
-          if (pid === undefined) continue;
-          if (performance.now() >= deadline) return fail([createLockAcquisitionFailedDiagnostic(this.lockPath, pid)]);
-          await delay(50);
-          continue;
-        }
-        this.handle = handle;
-        const startedAt = nowTimestamp();
-        // Write via the original handle. A late heartbeat must never recreate
-        // a released lock or overwrite another process's owner record.
-        const heartbeat = async () => {
-          const data: RegistryLockData = { pid: process.pid, startedAt, heartbeat: nowTimestamp() };
-          await handle.write(JSON.stringify(data), 0);
-        };
-        try {
-          await heartbeat();
-        } catch (error) {
-          await this.release();
-          throw error;
-        }
-        this.heartbeatTimer = setInterval(() => void heartbeat().catch(() => {}), HEARTBEAT_INTERVAL_MS);
-        this.heartbeatTimer.unref();
-        return ok(true);
+      const acquired = await this.acquireHandle(waitMs);
+      if (!acquired.ok) return acquired;
+      const handle = acquired.value;
+      this.handle = handle;
+      const startedAt = nowTimestamp();
+      // Write via the original handle. A late heartbeat must never recreate
+      // a released lock or overwrite another process's owner record.
+      const heartbeat = async () => {
+        const data: RegistryLockData = { pid: process.pid, startedAt, heartbeat: nowTimestamp() };
+        await handle.write(JSON.stringify(data), 0);
+      };
+      try {
+        await heartbeat();
+      } catch (error) {
+        await this.release();
+        throw error;
       }
+      this.heartbeatTimer = setInterval(() => void heartbeat().catch(() => {}), HEARTBEAT_INTERVAL_MS);
+      this.heartbeatTimer.unref();
+      return ok(true);
     } catch (error) {
       return fail([createIoErrorDiagnostic(this.lockPath, String(error))]);
+    }
+  }
+
+  private async acquireHandle(waitMs: number): Promise<Result<FileHandle>> {
+    const deadline = performance.now() + waitMs;
+    await mkdir(dirname(this.lockPath), { recursive: true });
+    let retryMs = INITIAL_RETRY_MS;
+    for (;;) {
+      let pid: number | undefined;
+      try {
+        const handle = await this.tryCreate();
+        if (handle) return ok(handle);
+        pid = await this.owner();
+      } catch (error) {
+        // Windows can deny both creation and owner inspection during deletion.
+        // Always restart with exclusive creation. Never retry a failed stale-lock unlink.
+        const { code, syscall } = error as NodeJS.ErrnoException;
+        if (process.platform !== 'win32' || code !== 'EPERM' || syscall === 'unlink' || waitMs <= 0) throw error;
+        if (!(await waitForRetry(deadline, retryMs))) {
+          return fail([
+            {
+              ...createIoErrorDiagnostic(this.lockPath, String(error)),
+              message: `Could not access the registry lock at "${this.lockPath}" within ${waitMs} ms.`,
+              hint: 'Another process may be releasing the lock. Retry after other registry operations finish. If the problem persists, check the registry cache permissions.',
+            },
+          ]);
+        }
+        retryMs = Math.min(retryMs * 2, LOCK_POLL_MS);
+        continue;
+      }
+      if (pid === undefined) continue;
+      if (!(await waitForRetry(deadline, LOCK_POLL_MS))) {
+        return fail([createLockAcquisitionFailedDiagnostic(this.lockPath, pid)]);
+      }
+    }
+  }
+
+  private async tryCreate(): Promise<FileHandle | undefined> {
+    try {
+      return await open(this.lockPath, 'wx');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return undefined;
+      throw error;
     }
   }
 
@@ -102,6 +135,13 @@ export class RegistryLock {
       throw error;
     }
   }
+}
+
+async function waitForRetry(deadline: number, intervalMs: number): Promise<boolean> {
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) return false;
+  await delay(Math.min(intervalMs, remaining));
+  return performance.now() < deadline;
 }
 
 function nowTimestamp(): UnixTimestamp {
