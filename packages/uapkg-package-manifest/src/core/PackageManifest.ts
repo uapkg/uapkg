@@ -9,6 +9,8 @@ import {
   createIntegrityMismatchDiagnostic,
   createLockfileOutOfSyncDiagnostic,
   createManifestWriteErrorDiagnostic,
+  TransactionFailure,
+  reportRecoveryFailure,
   DiagnosticBag,
   fail,
   ok,
@@ -216,6 +218,11 @@ export class PackageManifest {
       await recoverManifestTransactions(this.manifestRoot, preview);
       return ok(undefined);
     } catch (error) {
+      if (error instanceof TransactionFailure) {
+        const bag = new DiagnosticBag();
+        reportRecoveryFailure(bag, this.manifestRoot, error);
+        return bag.toFailure();
+      }
       return fail([
         createManifestWriteErrorDiagnostic(this.manifestRoot, error instanceof Error ? error.message : String(error)),
       ]);
@@ -479,6 +486,7 @@ export class PackageManifest {
         return files.length ? this.installWriter.write(this.manifestRoot, files, shardTransaction) : ok(undefined);
       };
       if (
+        options.deferProjectWrites ||
         canIgnoreFailures ||
         (options.deferGitWrites &&
           (options.deferVendorWrites ||

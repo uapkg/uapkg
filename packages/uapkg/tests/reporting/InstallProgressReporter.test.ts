@@ -27,12 +27,12 @@ async function* iter(...snaps: DownloadStatusSnapshot[]): AsyncIterable<Download
 }
 
 describe('InstallProgressReporter', () => {
-  it('emits a progress line when bytesDone advances', async () => {
+  it('reports preparation while bytes advance, before anything has been installed', async () => {
     const sink = new MemoryTextSink();
     const reporter = new InstallProgressReporter(sink);
     await reporter.consume(iter(snap(10, 100), snap(50, 100), snap(100, 100)));
     expect(sink.lines.length).toBeGreaterThanOrEqual(1);
-    expect(sink.lines.every((l) => l.includes('installing'))).toBe(true);
+    expect(sink.lines.every((l) => l.includes('preparing'))).toBe(true);
   });
 
   it('dedups identical ticks (no duplicate lines when state unchanged)', async () => {

@@ -164,10 +164,7 @@ describe('PackageDownloader', () => {
     });
     expect(rejected.ok).toBe(false);
     if (rejected.ok) return;
-    expect(rejected.diagnostics.map((diagnostic) => diagnostic.code)).toEqual([
-      'DOWNLOAD_FAILED',
-      'NETWORK_RETRIES_EXHAUSTED',
-    ]);
+    expect(rejected.diagnostics.map((diagnostic) => diagnostic.code)).toEqual(['DOWNLOAD_FAILED']);
     expect(rejected.diagnostics[0]?.message).toContain('redirect limit of 5 exceeded');
     expect(requestCounts.get('/too/6')).toBeUndefined();
   });
@@ -195,7 +192,7 @@ describe('PackageDownloader', () => {
   it.each([
     ['missing location', undefined, 'missing a Location header'],
     ['invalid location', 'http://[', 'invalid Location header'],
-    ['unsupported scheme', 'file:///tmp/package.tgz', 'scheme "file:" is not supported'],
+    ['unsupported scheme', 'file:///tmp/package.tgz', 'scheme is not supported'],
     ['credential-bearing target', 'https://user:secret@example.test/package.tgz', 'must not contain credentials'],
   ])('rejects a %s redirect', async (_label, location, expectedReason) => {
     const responseHeaders = location === undefined ? undefined : { location };
@@ -203,7 +200,7 @@ describe('PackageDownloader', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const result = await downloader.download('test-package', 'https://example.test/start', {
-      retries: 0,
+      retries: 2,
       timeoutMs: 5_000,
     });
 
@@ -217,17 +214,19 @@ describe('PackageDownloader', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
-    for (const url of ['file:///tmp/package.tgz', 'http://user:secret@example.test/package.tgz']) {
+    for (const url of [
+      'secret',
+      'data:text/plain,secret',
+      'file:///tmp/secret.tgz',
+      'http://user:secret@example.test/package.tgz',
+    ]) {
       const result = await downloader.download('test-package', url, {
         retries: 2,
         timeoutMs: 5_000,
       });
       expect(result.ok).toBe(false);
       if (result.ok) continue;
-      expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toEqual([
-        'DOWNLOAD_FAILED',
-        'NETWORK_RETRIES_EXHAUSTED',
-      ]);
+      expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toEqual(['DOWNLOAD_FAILED']);
       expect(JSON.stringify(result.diagnostics)).not.toContain('secret');
     }
     expect(fetchMock).not.toHaveBeenCalled();
@@ -254,7 +253,7 @@ describe('PackageDownloader', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it.each([304, 400, 404])('rejects terminal HTTP %i after the configured retries', async (status) => {
+  it.each([304, 400, 401, 403, 404, 410, 501])('rejects terminal HTTP %i without retrying', async (status) => {
     const fetchMock = vi.fn(async () => new Response(null, { status }));
     vi.stubGlobal('fetch', fetchMock);
 
@@ -265,11 +264,9 @@ describe('PackageDownloader', () => {
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toEqual([
-      'DOWNLOAD_HTTP_STATUS',
-      'NETWORK_RETRIES_EXHAUSTED',
-    ]);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toEqual(['DOWNLOAD_HTTP_STATUS']);
+    expect(result.diagnostics[0]?.data).toMatchObject({ status, attempt: 1, stage: 'response', retryable: false });
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it('retries HTTP 5xx responses and reports exhausted retries', async () => {
@@ -302,7 +299,7 @@ describe('PackageDownloader', () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.diagnostics[0]?.message).toContain('response body is missing');
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it('retries network errors while preserving the successful attempt number in progress', async () => {
@@ -350,10 +347,13 @@ describe('PackageDownloader', () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(aborted).toBe(true);
-    expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toEqual([
-      'NETWORK_TIMEOUT',
-      'NETWORK_RETRIES_EXHAUSTED',
-    ]);
+    expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toEqual(['NETWORK_TIMEOUT']);
+    expect(result.diagnostics[0]?.data).toMatchObject({
+      attempt: 1,
+      stage: 'request',
+      timeoutSeconds: 0.01,
+      errorCode: 'ETIMEDOUT',
+    });
   });
 
   it('uses GitHub asset media headers only for the strict legacy API URL and follows its redirect', async () => {

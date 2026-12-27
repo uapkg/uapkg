@@ -99,7 +99,7 @@ export class LockfileDiffer {
     if (a.integrity !== b.integrity) return false;
     if (a.gitTree !== b.gitTree) return false;
     if (!isDeepStrictEqual(a.patch, b.patch)) return false;
-    if (JSON.stringify(a.git) !== JSON.stringify(b.git)) return false;
+    if (!isDeepStrictEqual(a.git, b.git)) return false;
     return this.isSameChildMap(a.dependencies, b.dependencies);
   }
 

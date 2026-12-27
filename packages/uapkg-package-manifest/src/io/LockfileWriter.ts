@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { stableStringify } from '@uapkg/common';
 import { createManifestWriteErrorDiagnostic, DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
 import type { Lockfile } from '@uapkg/package-manifest-schema';
 
@@ -27,6 +28,7 @@ export class LockfileWriter {
   }
 
   serialize(lockfile: Lockfile): string {
-    return `${JSON.stringify(lockfile, null, 2)}\n`;
+    // Resolving a graph and editing a parsed lock can insert the same fields in different orders.
+    return `${stableStringify(lockfile, 2)}\n`;
   }
 }

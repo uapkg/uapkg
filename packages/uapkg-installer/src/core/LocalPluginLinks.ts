@@ -13,6 +13,7 @@ import { ManifestInstallWriter, patchTreePath, readProjectPatch } from '@uapkg/p
 import { defaultPluginInstallPath, type ProjectManifest } from '@uapkg/package-manifest-schema';
 import type { VerifiedRelease } from '#installer/contracts/InstallerTypes.ts';
 import { PluginLinkDuplicateError, PluginLinkVisibility } from '#installer/core/PluginLinkVisibility.ts';
+import { currentInstall } from '#installer/core/InstallContext.ts';
 import { pluginMountInputs } from '#installer/core/PluginMountInputs.ts';
 import { directoryLinkTarget } from '#installer/core/DirectoryLink.ts';
 import {
@@ -165,6 +166,11 @@ async function writeState(path: string, value: string | null) {
   } finally {
     await rm(temp, { force: true });
   }
+}
+
+async function writeReceipt(workspace: string, path: string, value: string | null) {
+  await currentInstall(workspace)?.saveState(path, value);
+  await writeState(path, value);
 }
 
 const stateParts = ['.uapkg', 'state', 'links'];
@@ -822,7 +828,7 @@ export class LocalPluginLinks {
           upstream: target.upstream,
         };
         await verifyLink(target, found.destination, receipt);
-        await writeState(join(dir, 'link.json'), JSON.stringify(receipt));
+        await writeReceipt(target.workspace, join(dir, 'link.json'), JSON.stringify(receipt));
       };
       if (found.recoverIdentity || found.linked) {
         if (!preview) {
@@ -906,7 +912,7 @@ export class LocalPluginLinks {
               const files = await packageFiles(incoming);
               return async () => {
                 await this.releases.record(target.workspace, { ...release, installedPath: destination }, files);
-                await writeState(join(dir, 'link.json'), null);
+                await writeReceipt(target.workspace, join(dir, 'link.json'), null);
               };
             },
             save,
@@ -944,8 +950,8 @@ export class LocalPluginLinks {
         '',
         'detach',
         async () => async () => {
-          await writeState(installedReceiptPath(target.workspace, target.name), null);
-          await writeState(join(dir, 'link.json'), null);
+          await writeReceipt(target.workspace, installedReceiptPath(target.workspace, target.name), null);
+          await writeReceipt(target.workspace, join(dir, 'link.json'), null);
         },
         save,
         preview,
@@ -1064,6 +1070,8 @@ export class LocalPluginLinks {
     }
     if (operation !== 'detach') await mkdir(dirname(destination), { recursive: true });
     await mkdir(work);
+    const install = currentInstall(target.workspace);
+    let enrolled = false;
     let journal: Transition | undefined;
     try {
       const managedReceipt = await readOptional(installedReceiptPath(target.workspace, target.name));
@@ -1093,6 +1101,10 @@ export class LocalPluginLinks {
         linkReceipt,
       };
       await writeState(join(work, 'journal.json'), JSON.stringify(journal));
+      if (install) {
+        await install.enroll('link', target.name);
+        enrolled = true;
+      }
       if (before) {
         await rename(origin, previous);
         if ((await entryIdentity(previous)) !== before)
@@ -1120,8 +1132,10 @@ export class LocalPluginLinks {
       await activate(journal.incoming);
       await writeFile(join(work, 'prepared'), '', { flag: 'wx' });
       await commit();
+      if (enrolled) return [];
       await writeFile(join(work, 'committed'), '', { flag: 'wx' });
     } catch (error) {
+      if (enrolled) throw error;
       if (journal) await this.rollback(target, journal, operation, local);
       await rm(work, { recursive: true, force: true });
       if (journal && preservedPaths(journal).length)
@@ -1133,6 +1147,41 @@ export class LocalPluginLinks {
     }
     await this.finish(target, journal);
     return preservedPaths(journal);
+  }
+
+  /** Automatic link switches share the install decision. Explicit link commands retain their own journal. */
+  static async finishInstallLink(
+    this: void,
+    workspace: string,
+    name: string,
+    committed: boolean,
+    check: (path: string) => void,
+    preserved: string[],
+    retired: string,
+  ) {
+    await withPluginLock(workspace, name, async () => {
+      const work = join(stateDirectory({ workspace, name }), 'switch');
+      if (!(await stateDirectoryExists(work, false))) return;
+      const raw = await readOptional(join(work, 'journal.json'));
+      if (!raw) throw new Error('Missing development link journal in ' + work);
+      const journal = JSON.parse(raw) as Transition;
+      const target = { workspace, name, installPath: InstallPathSchema.parse(journal.installPath) };
+      check(target.installPath);
+      if (journal.previousInstallPath) check(InstallPathSchema.parse(journal.previousInstallPath));
+      const links = new LocalPluginLinks();
+      if (committed) {
+        const destination = await workspaceInstallEntry(workspace, target.installPath);
+        if (journal.operation !== 'detach' && (await entryIdentity(destination)) !== journal.incoming)
+          throw new Error(
+            'The plugin destination changed during installation. Its contents were preserved at ' + destination,
+          );
+        await links.finish(target, journal, retired);
+      } else {
+        await links.rollback(target, journal, journal.operation, journal.local, true);
+        await rename(work, retired);
+      }
+      preserved.push(...preservedPaths(journal));
+    });
   }
 
   private async recover(target: OperationTarget, operation: Transition['operation'], local: string): Promise<string[]> {
@@ -1178,6 +1227,7 @@ export class LocalPluginLinks {
     journal: Transition,
     operation: Transition['operation'],
     local: string,
+    coordinated = false,
   ) {
     const dir = stateDirectory(target);
     const work = join(dir, 'switch');
@@ -1187,6 +1237,12 @@ export class LocalPluginLinks {
       InstallPathSchema.parse(journal.previousInstallPath ?? journal.installPath),
     );
     const preserveConflict = async (slot: string, path: string, original: string) => {
+      if (coordinated)
+        throw new Error(
+          'The plugin changed during installation. Move the conflicting entry at "' +
+            path +
+            '" aside and retry "uapkg install".',
+        );
       if (!(await lstat(path)).isSymbolicLink() && !target.force)
         throw occupiedDestination(target, path, operation, local, true);
       await keepEntry(target, journal, slot, path, original);
@@ -1214,10 +1270,14 @@ export class LocalPluginLinks {
       ['occupied', destination],
     ] as const) {
       const held = join(work, slot);
-      if (!(await entryIdentity(held))) continue;
+      const identity = await entryIdentity(held);
+      if (!identity) continue;
+      if (coordinated && identity !== journal[slot]) throw new Error('The saved plugin was replaced at ' + held);
       if (await entryIdentity(original)) await preserveConflict(slot + 'Conflict', original, original);
       await rename(held, original);
     }
+    // The install journal rechecks and restores state files itself, and never applies link-command manifest edits.
+    if (coordinated) return;
     await writeState(installedReceiptPath(target.workspace, target.name), journal.managedReceipt);
     await writeState(join(dir, 'link.json'), journal.linkReceipt);
     const edits =
@@ -1256,7 +1316,7 @@ export class LocalPluginLinks {
     if (extra) await keepEntry(target, journal, slot, path, original);
   }
 
-  private async finish(target: OperationTarget, journal: Transition) {
+  private async finish(target: OperationTarget, journal: Transition, retired?: string) {
     const work = join(stateDirectory(target), 'switch');
     for (const slot of ['previous', 'occupied'] as const) {
       const path = join(work, slot);
@@ -1282,6 +1342,9 @@ export class LocalPluginLinks {
       } else if ((await lstat(path)).isSymbolicLink()) await unlink(path);
       else await keepEntry(target, journal, slot, path, original);
     }
-    await rm(work, { recursive: true, force: true });
+    if (retired) await rename(work, retired);
+    else await rm(work, { recursive: true, force: true });
   }
 }
+
+export const finishInstallLink = LocalPluginLinks.finishInstallLink;

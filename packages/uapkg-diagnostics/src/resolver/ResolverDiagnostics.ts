@@ -5,13 +5,22 @@ import type { LockfileSource } from '#diagnostics/manifest/ManifestDiagnostics.t
 // Resolver diagnostic codes
 // ---------------------------------------------------------------------------
 
-/** Two or more registries resolve the same package name to different versions (single-version kind). */
+interface ConflictRequirement {
+  readonly consumer: string;
+  readonly range: string;
+  readonly peer?: boolean;
+  readonly override?: string;
+}
+
+/** A single plugin version must satisfy all of its consumers. */
 export type VersionConflictDiagnostic = DiagnosticBase<
   'VERSION_CONFLICT',
   {
     readonly packageName: string;
     readonly versions: readonly string[];
     readonly registry: string;
+    readonly requirements?: readonly ConflictRequirement[];
+    readonly rejectedVersion?: string;
   }
 >;
 
@@ -162,13 +171,31 @@ export function createVersionConflictDiagnostic(
   packageName: string,
   versions: readonly string[],
   registry: string,
+  requirements?: readonly ConflictRequirement[],
+  rejectedVersion?: string,
 ): VersionConflictDiagnostic {
+  const message = [
+    rejectedVersion
+      ? `Cannot use ${packageName} ${rejectedVersion} from registry "${registry}" with these requirements.`
+      : `Version conflict for "${packageName}" in registry "${registry}".`,
+  ];
+  for (const { consumer, range, peer, override } of requirements ?? []) {
+    const source = override ? ` (override "${override}")` : '';
+    message.push(`  ${consumer} requires ${packageName} ${range}${peer ? ' as a peer dependency' : ''}${source}.`);
+  }
+  if (!requirements) message.push(`  Conflicting versions are ${versions.join(' and ')}.`);
   return {
     level: 'error',
     code: 'VERSION_CONFLICT',
-    message: `Version conflict for "${packageName}" in registry "${registry}": resolved to [${versions.join(', ')}].`,
-    hint: 'Single-version packages cannot coexist at multiple versions. Pin an explicit version or use overrides.',
-    data: { packageName, versions, registry },
+    message: message.join('\n'),
+    hint: 'Choose compatible dependency requirements or use a project override.',
+    data: {
+      packageName,
+      versions,
+      registry,
+      ...(requirements && { requirements }),
+      ...(rejectedVersion && { rejectedVersion }),
+    },
   };
 }
 

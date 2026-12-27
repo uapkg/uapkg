@@ -1,3 +1,4 @@
+import { entryIdentityOf } from '#installer/core/FileIdentity.ts';
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
@@ -331,7 +332,7 @@ async function sameRequirement(
 export async function entryIdentity(path: string): Promise<string | undefined> {
   try {
     const stat = await lstat(path, { bigint: true });
-    return [stat.dev, stat.ino, stat.birthtimeNs].join(':');
+    return entryIdentityOf(stat);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }

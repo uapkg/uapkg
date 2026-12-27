@@ -4,6 +4,8 @@ import type { DiagnosticBase } from '#diagnostics/base/Diagnostic.ts';
 // Installer diagnostic codes
 // ---------------------------------------------------------------------------
 
+export type DownloadStage = 'prepare' | 'policy' | 'request' | 'response' | 'write';
+
 /** HTTP download of a package .tgz asset failed. */
 export type DownloadFailedDiagnostic = DiagnosticBase<
   'DOWNLOAD_FAILED',
@@ -12,6 +14,9 @@ export type DownloadFailedDiagnostic = DiagnosticBase<
     readonly url: string;
     readonly reason: string;
     readonly attempt: number;
+    readonly stage: DownloadStage;
+    readonly errorCode?: string;
+    readonly retryable: boolean;
   }
 >;
 
@@ -22,6 +27,11 @@ export type DownloadHttpStatusDiagnostic = DiagnosticBase<
     readonly packageName: string;
     readonly url: string;
     readonly status: number;
+    readonly stage: 'response';
+    readonly attempt: number;
+    readonly retryable: boolean;
+    readonly retryAfterMs?: number;
+    readonly retryAfterExceeded?: boolean;
   }
 >;
 
@@ -32,6 +42,10 @@ export type NetworkTimeoutDiagnostic = DiagnosticBase<
     readonly packageName: string;
     readonly url: string;
     readonly timeoutSeconds: number;
+    readonly stage: 'request' | 'response';
+    readonly errorCode: 'ETIMEDOUT';
+    readonly attempt: number;
+    readonly retryable: true;
   }
 >;
 
@@ -75,7 +89,19 @@ export type DiskRemoveFailedDiagnostic = DiagnosticBase<
   }
 >;
 
+interface ArchiveCacheFailure {
+  readonly packageName: string;
+  readonly version: string;
+  readonly path: string;
+  readonly reason: string;
+}
+
 export type InstallerDiagnostic =
+  | import('#diagnostics/installer/TransactionFailure.ts').TransactionDiagnostic
+  | DiagnosticBase<'WORKSPACE_RECOVERY_FAILED', { workspace: string; journalPath?: string }>
+  | DiagnosticBase<'ARCHIVE_CACHE_CONFLICT', ArchiveCacheFailure>
+  | DiagnosticBase<'ARCHIVE_CACHE_PUBLISH_FAILED', ArchiveCacheFailure>
+  | DiagnosticBase<'ARCHIVE_CACHE_REPAIR_FAILED', ArchiveCacheFailure>
   | DiagnosticBase<'PLUGIN_MOUNT_RECOVERY_CONFLICT', { packageName: string; path: string; entry: 'mounted' | 'backup' }>
   | DiagnosticBase<'PLUGIN_LINK_DISCOVERY_FAILED', { packageName: string }>
   | DiagnosticBase<
@@ -95,45 +121,45 @@ export type InstallerDiagnostic =
 // Factories
 // ---------------------------------------------------------------------------
 
-export function createDownloadFailedDiagnostic(
-  packageName: string,
-  url: string,
-  reason: string,
-  attempt: number,
-): DownloadFailedDiagnostic {
+export function createDownloadFailedDiagnostic(data: DownloadFailedDiagnostic['data']): DownloadFailedDiagnostic {
+  const { packageName, stage, attempt, reason, errorCode } = data;
+  const local = stage === 'write' || stage === 'prepare';
   return {
     level: 'error',
     code: 'DOWNLOAD_FAILED',
-    message: `Download of "${packageName}" failed (attempt ${attempt}): ${reason}.`,
-    hint: 'Check your network connection and registry URL.',
-    data: { packageName, url, reason, attempt },
+    message: `Download of "${packageName}" failed during ${stage} (attempt ${attempt}). ${reason}${errorCode ? ' (' + errorCode + ')' : ''}.`,
+    hint: local
+      ? 'Check free space and write access to the temporary directory.'
+      : stage === 'policy'
+        ? 'Check the artifact URL and its redirects.'
+        : 'Check the artifact server and your network connection.',
+    data,
   };
 }
 
 export function createDownloadHttpStatusDiagnostic(
-  packageName: string,
-  url: string,
-  status: number,
+  data: DownloadHttpStatusDiagnostic['data'],
 ): DownloadHttpStatusDiagnostic {
+  const { packageName, status, attempt } = data;
   return {
     level: 'error',
     code: 'DOWNLOAD_HTTP_STATUS',
-    message: `Download of "${packageName}" returned HTTP ${status}.`,
-    data: { packageName, url, status },
+    message: `Download of "${packageName}" returned HTTP ${status} (response, attempt ${attempt}).`,
+    ...(data.retryAfterExceeded && {
+      hint: 'The server requested a longer wait than the automatic retry limit. Try again later.',
+    }),
+    data,
   };
 }
 
-export function createNetworkTimeoutDiagnostic(
-  packageName: string,
-  url: string,
-  timeoutSeconds: number,
-): NetworkTimeoutDiagnostic {
+export function createNetworkTimeoutDiagnostic(data: NetworkTimeoutDiagnostic['data']): NetworkTimeoutDiagnostic {
+  const { packageName, stage, attempt, timeoutSeconds, errorCode } = data;
   return {
     level: 'error',
     code: 'NETWORK_TIMEOUT',
-    message: `Download of "${packageName}" timed out after ${timeoutSeconds}s.`,
-    hint: 'Increase `network.timeout` in your uapkg config.',
-    data: { packageName, url, timeoutSeconds },
+    message: `Download of "${packageName}" timed out after ${timeoutSeconds}s during ${stage} (attempt ${attempt}, ${errorCode}).`,
+    hint: 'Check the artifact server or increase `network.timeout` in your uapkg config.',
+    data,
   };
 }
 

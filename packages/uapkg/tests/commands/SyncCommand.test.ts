@@ -1,8 +1,21 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { INTERNAL_PROFILE_HOME_ENV } from '@uapkg/common';
+import { INTERNAL_PROFILE_HOME_ENV, sha256 } from '@uapkg/common';
+import { ManifestInstallWriter } from '@uapkg/package-manifest';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+import { FileRegistryGrantLock } from '../../src/control-plane/RegistryGrantLock.ts';
 import { fixtureCli } from './fixtures/patchedPluginWorkflow.ts';
 
 let root: string, game: string;
@@ -22,8 +35,106 @@ beforeEach(() => {
   put('Game.uproject', { FileVersion: 3, Modules: [{ Name: 'Game', Type: 'Runtime' }] });
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
+});
+
+const transactions = '.uapkg/state/transactions';
+function projectSnapshot() {
+  const files = new Map<string, { content: string; ino: bigint; mtimeNs: bigint }>();
+  for (const entry of readdirSync(game, { recursive: true, withFileTypes: true })) {
+    const path = join(entry.parentPath, entry.name);
+    const { ino, mtimeNs } = lstatSync(path, { bigint: true });
+    const content = entry.isSymbolicLink() ? readlinkSync(path) : entry.isFile() ? sha256(readFileSync(path)) : 'dir';
+    files.set(path, { content, ino, mtimeNs });
+  }
+  return files;
+}
+
+async function expectSyncBlocked(...options: string[]) {
+  const result = JSON.parse(await fixtureCli(game, ['sync', ...options, '--json'], 1));
+  expect(result).toMatchObject({
+    command: 'sync',
+    status: 'error',
+    diagnostics: [{ code: 'SHARD_SYNC_FAILED', message: expect.stringContaining('uapkg install') }],
+  });
+  expect(result.diagnostics[0].message).not.toContain('--dry-run');
+}
+
+it('never refreshes a plugin mount from a provisional lock with only a manifest journal left', async () => {
+  put('uapkg.json', { ...project, dependencies: { mesh: 'local:../External' } });
+  const source = (version: string) => {
+    put('../External/uapkg.json', { kind: 'plugin', name: 'mesh', version });
+    put('../External/Mesh.uplugin', { FileVersion: 3, VersionName: version });
+  };
+  put('../External/Source/Mesh.cpp', '// local plugin');
+  source('1.1.0');
+  await fixtureCli(game, ['install']);
+  const provisional = read('uapkg.lock');
+  source('1.0.0');
+  await fixtureCli(game, ['install']);
+  const committed = read('uapkg.lock');
+  source('1.1.0');
+
+  // Interrupt publication after the new lock becomes visible, retaining the original for rollback.
+  const rename = fs.rename;
+  const interrupt = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (String(to).endsWith('.finished')) throw new Error('simulated interruption');
+    return rename(from, to);
+  });
+  const result = await new ManifestInstallWriter().write(game, [{ name: 'uapkg.lock', contents: provisional }]);
+  interrupt.mockRestore();
+  expect(result.ok).toBe(false);
+  expect(read('uapkg.lock')).toBe(provisional);
+  const descriptor = 'Plugins/uapkg/mesh/Mesh.uplugin';
+  expect(JSON.parse(read(descriptor)).VersionName).toBe('1.0.0');
+  expect(readdirSync(join(game, transactions))).toEqual([expect.stringMatching(/^manifest-/)]);
+  const pending = projectSnapshot();
+  for (const args of [[], ['--index']]) {
+    await expectSyncBlocked(...args);
+    expect(projectSnapshot()).toEqual(pending);
+  }
+
+  source('1.0.0');
+  await fixtureCli(game, ['install', '--frozen']);
+  expect(read('uapkg.lock')).toBe(committed);
+  expect(readdirSync(join(game, transactions))).toEqual([]);
+  for (const args of [[], ['--index']]) {
+    put('../External/notes.txt', ['sync', ...args].join(' '));
+    const summary = JSON.parse(await fixtureCli(game, ['sync', ...args, '--json']));
+    expect(summary.data.mounts).toBe(1);
+    expect(read('Plugins/uapkg/mesh/notes.txt')).toBe(read('../External/notes.txt'));
+    expect(read(descriptor)).toBe(read('../External/Mesh.uplugin'));
+  }
+});
+
+it('rechecks recovery after waiting for the workspace lock and enables indexing on request after recovery', async () => {
+  put('uapkg.json', { ...project, dependencies: { common: 'local:Shards/Common' } });
+  put('Shards/Common/uapkg.json', { kind: 'shard', shardType: 'embedded', name: 'common', version: '1.0.0' });
+  put('Shards/Common/include/shard.h', 'namespace UAPKG_EMBEDDED {}\n');
+  put('.uapkg/config.json', { install: { shardIndexing: false } });
+  await fixtureCli(game, ['install']);
+  const index = join(game, 'Source/UapkgIndex');
+  expect(existsSync(index)).toBe(false);
+  let pending: ReturnType<typeof projectSnapshot> | undefined;
+  vi.spyOn(FileRegistryGrantLock.prototype, 'withLock').mockImplementationOnce(
+    async (_issuer, _registry, operation) => {
+      mkdirSync(join(game, transactions, 'install-2cc6f1bc-d0d7-4b4f-9042-adab45038e7d'));
+      pending = projectSnapshot();
+      return operation();
+    },
+  );
+  await expectSyncBlocked('--index');
+  expect(projectSnapshot()).toEqual(pending);
+  await expectSyncBlocked();
+  expect(projectSnapshot()).toEqual(pending);
+  await fixtureCli(game, ['install', '--frozen']);
+  expect(readdirSync(join(game, transactions))).toEqual([]);
+  await fixtureCli(game, ['sync']);
+  expect(existsSync(index)).toBe(false);
+  await fixtureCli(game, ['sync', '--index']);
+  expect(existsSync(index)).toBe(true);
 });
 
 it('syncs new and removed translation units from a workspace subfolder using the project config', async () => {

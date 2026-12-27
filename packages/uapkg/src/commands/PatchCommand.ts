@@ -4,6 +4,7 @@ import { useForce } from '@uapkg/common';
 import { PackageNameSchema } from '@uapkg/common-schema';
 import { DiagnosticBag } from '@uapkg/diagnostics';
 import {
+  DownloadFailure,
   applyPluginPatch,
   assertVendorPatchReady,
   vendorPatchEdit,
@@ -67,6 +68,11 @@ export class PatchCommand {
     try {
       return await this.run();
     } catch (error) {
+      if (error instanceof DownloadFailure) {
+        if (this.options.json) this.root.json.emitError('patch', error.diagnostics);
+        else this.root.diagnostics.reportAll(error.diagnostics);
+        return 1;
+      }
       return this.reportError(error instanceof Error ? error.message : String(error));
     }
   }
@@ -121,9 +127,8 @@ export class PatchCommand {
     const lock = lockResult.value;
     if (manifest.kind !== 'project')
       throw new Error('Run this command from the project where the package is installed.');
-    if (manifest.vendor && (this.options.action === 'remove' || this.options.action === 'update'))
-      await assertVendorPatchReady(cwd, manifest, lock, name, requested?.revision);
     if (this.options.action === 'remove') {
+      if (manifest.vendor) await assertVendorPatchReady(cwd, manifest, lock, name, requested?.revision);
       if (lockText.status === 'rejected' && (lockText.reason as NodeJS.ErrnoException).code !== 'ENOENT')
         throw lockText.reason;
       if ((lockText.status === 'fulfilled') !== !!lock)
@@ -162,6 +167,8 @@ export class PatchCommand {
     const target = targets[0]!;
     const { entry } = target;
     if (entry.local) throw new Error('Local dependencies cannot be patched.');
+    if (manifest.vendor && this.options.action === 'update')
+      await assertVendorPatchReady(cwd, manifest, lock, name, requested?.revision);
     const selector = patchSelector(name, entry);
     const checkout = manifest.overrides?.[entry.override ?? name]?.link;
     if (target.kind === 'shard' && checkout) {

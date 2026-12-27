@@ -1,17 +1,6 @@
-import type { CircularDepDiagnostic, Diagnostic, VersionConflictDiagnostic } from '@uapkg/diagnostics';
+import type { CircularDepDiagnostic, Diagnostic } from '@uapkg/diagnostics';
 import type { FormatterMap } from '#diagnostics-format/contracts/FormatterTypes.ts';
-
-function formatVersionConflict(d: Diagnostic): string {
-  const data = (d as VersionConflictDiagnostic).data;
-  const lines = [
-    `[ERROR VERSION_CONFLICT]: ${d.message}`,
-    `  Package : ${data.packageName}`,
-    `  Registry: ${data.registry}`,
-    `  Versions: ${data.versions.join(', ')}`,
-  ];
-  if (d.hint) lines.push(`  → ${d.hint}`);
-  return lines.join('\n');
-}
+import { formatPlainText } from '#diagnostics-format/formatters/PlainTextFormatter.ts';
 
 function formatCircularDep(d: Diagnostic): string {
   const data = (d as CircularDepDiagnostic).data;
@@ -21,6 +10,6 @@ function formatCircularDep(d: Diagnostic): string {
 }
 
 export const resolverFormatters: FormatterMap = {
-  VERSION_CONFLICT: formatVersionConflict,
+  VERSION_CONFLICT: formatPlainText,
   CIRCULAR_DEP: formatCircularDep,
 };

@@ -1,3 +1,5 @@
+import { entryIdentityOf, fileIdentityOf, isEntryIdentity } from '#installer/core/FileIdentity.ts';
+import { currentInstall } from '#installer/core/InstallContext.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   constants,
@@ -17,6 +19,7 @@ import {
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { installedReceiptPath, projectTransactionsDirectory, stateDirectoryExists } from '@uapkg/common';
 import { InstallPathSchema, PackageNameSchema } from '@uapkg/common-schema';
+import { TransactionFailure } from '@uapkg/diagnostics';
 import { hashPluginFile, isOwnedFiles, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
 import { workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
 import { protectRecordedSources } from '#installer/core/LocalSources.ts';
@@ -46,15 +49,6 @@ async function entry(path: string) {
     if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
     return undefined;
   });
-}
-
-function identity(info: NonNullable<Awaited<ReturnType<typeof entry>>>) {
-  return [info.dev, info.ino, info.birthtimeNs].join(':');
-}
-
-// On Windows, replacing a destination can preserve its creation time. The file ID follows the staged file.
-function fileId(info: NonNullable<Awaited<ReturnType<typeof entry>>>) {
-  return [info.dev, info.ino].join(':');
 }
 
 function digest(value: string | Buffer) {
@@ -104,7 +98,7 @@ function validJournal(value: unknown): value is Journal {
     safePath(j.target) &&
     (j.packageName === null || PackageNameSchema.safeParse(j.packageName).success) &&
     [j.receiptBefore, j.inventoryAfter].every((h) => h === null || (typeof h === 'string' && digestPattern.test(h))) &&
-    (j.rootBefore === null || (typeof j.rootBefore === 'string' && /^\d+:\d+:-?\d+$/.test(j.rootBefore))) &&
+    (j.rootBefore === null || isEntryIdentity(j.rootBefore)) &&
     [j.original, j.incoming].every((files) => isOwnedFiles(files) && Object.keys(files).every(safePath)) &&
     [j.createdDirectories, j.removedDirectories, j.pruneDirectories].every(
       (dirs) => Array.isArray(dirs) && dirs.every(safePath),
@@ -179,14 +173,14 @@ async function createDirectory(target: string, directory: string, key: string) {
   const path = join(target, key);
   if (key && (await liveEntry(target, key))) throw new Error('Plugin directory appeared during update: ' + path);
   await mkdir(path);
-  await writeFile(directoryRecord(directory, key), identity((await entry(path))!), { flag: 'wx' });
+  await writeFile(directoryRecord(directory, key), entryIdentityOf((await entry(path))!), { flag: 'wx' });
 }
 
 async function removeCreatedDirectory(target: string, directory: string, key: string) {
   const marker = await readOrdinary(directoryRecord(directory, key));
   if (!marker) return;
   const existing = key ? await liveEntry(target, key) : await entry(target);
-  if (existing?.isDirectory() && identity(existing) === marker.toString()) await removeEmpty(join(target, key));
+  if (existing?.isDirectory() && entryIdentityOf(existing) === marker.toString()) await removeEmpty(join(target, key));
 }
 
 function hardLinkUnavailable(error: unknown): boolean {
@@ -196,7 +190,7 @@ function hardLinkUnavailable(error: unknown): boolean {
 async function reserveTarget(path: string, directory: string, key: string, restoring: boolean) {
   const handle = await open(path, 'wx');
   try {
-    const placeholder = identity(await handle.stat({ bigint: true }));
+    const placeholder = entryIdentityOf(await handle.stat({ bigint: true }));
     await writeFile(
       snapshotName(directory, 'new', key) + (restoring ? '.restore-placeholder' : '.placeholder'),
       placeholder,
@@ -209,7 +203,7 @@ async function reserveTarget(path: string, directory: string, key: string, resto
 
 async function replaceReservation(staged: string, path: string, placeholder: string) {
   const live = await entry(path);
-  if (!live?.isFile() || live.size !== 0n || identity(live) !== placeholder)
+  if (!live?.isFile() || live.size !== 0n || entryIdentityOf(live) !== placeholder)
     throw new Error('Plugin file appeared during update: ' + path);
   await rename(staged, path);
 }
@@ -222,7 +216,7 @@ async function publish(staged: string, path: string, directory: string, key: str
     return;
   } catch (error) {
     if (hardLinkUnavailable(error)) {
-      await writeFile(record, 'central:' + fileId((await entry(staged))!));
+      await writeFile(record, 'central:' + fileIdentityOf((await entry(staged))!));
       placeholder = await reserveTarget(path, directory, key, restoring);
       try {
         await replaceReservation(staged, path, placeholder);
@@ -236,7 +230,7 @@ async function publish(staged: string, path: string, directory: string, key: str
   await writeFile(record, 'copying');
   await copyFile(staged, temp, constants.COPYFILE_EXCL);
   // Only EXDEV needs a completed copy on the destination volume. Record its identity before publishing it.
-  await writeFile(record, fileId((await entry(temp))!));
+  await writeFile(record, fileIdentityOf((await entry(temp))!));
   try {
     if (placeholder) {
       await replaceReservation(temp, path, placeholder);
@@ -262,7 +256,8 @@ async function clearLocalStage(target: string, directory: string, key: string, r
     const temp = localStage(directory, path, key, restoring);
     const relativeTemp = relative(target, temp).split(sep).join('/');
     const info = await liveEntry(target, relativeTemp);
-    if (info?.isFile() && (record.toString() === 'copying' || fileId(info) === record.toString())) await unlink(temp);
+    if (info?.isFile() && (record.toString() === 'copying' || fileIdentityOf(info) === record.toString()))
+      await unlink(temp);
     else if (info) throw new Error('Temporary plugin file changed: ' + temp);
   }
   const placeholder = await readOrdinary(
@@ -270,16 +265,28 @@ async function clearLocalStage(target: string, directory: string, key: string, r
   );
   if (placeholder) {
     const live = await liveEntry(target, key);
-    if (live?.isFile() && live.size === 0n && identity(live) === placeholder.toString()) await unlink(path);
+    if (live?.isFile() && live.size === 0n && entryIdentityOf(live) === placeholder.toString()) await unlink(path);
   }
 }
 
 async function restore(workspace: string, directory: string, j: Journal) {
   const target = await workspaceInstallPath(workspace, InstallPathSchema.parse(j.target));
+  const conflict = (filePath: string, detail: string) =>
+    TransactionFailure.at(
+      {
+        participant: 'installation',
+        phase: 'rollback',
+        operation: 'restore the plugin entry',
+        filePath,
+        journalPath: directory,
+      },
+      new Error(detail + ': ' + filePath),
+    );
   const info = await entry(target);
-  if (j.rootBefore && (!info || identity(info) !== j.rootBefore)) throw new Error('Plugin folder changed: ' + target);
+  if (j.rootBefore && (!info || entryIdentityOf(info) !== j.rootBefore))
+    throw conflict(target, 'Plugin folder changed');
   if (info && (!info.isDirectory() || (await entry(join(target, '.git')))))
-    throw new Error('Protected plugin folder: ' + target);
+    throw conflict(target, 'Protected plugin folder');
   const publishing = await readOrdinary(join(directory, 'publishing'));
   for (const key of Object.keys(j.original)) await clearLocalStage(target, directory, key, true);
   for (const [key, expected] of publishing ? Object.entries(j.incoming) : []) {
@@ -289,18 +296,18 @@ async function restore(workspace: string, directory: string, j: Journal) {
     if (live.isDirectory() && j.removedDirectories.includes(key)) continue;
     if (!live.isFile()) {
       if (!Object.hasOwn(j.original, key) && !j.removedDirectories.includes(key)) continue;
-      throw new Error('Plugin file changed: ' + join(target, key));
+      throw conflict(join(target, key), 'Plugin file changed');
     }
     const current = await hashPluginFile(join(target, key));
     if (Object.hasOwn(j.original, key) && current === j.original[key]) continue;
     const staged = await entry(snapshotName(directory, 'new', key));
     const transferred = await readOrdinary(transferRecord(directory, key, false));
     const ours =
-      (staged?.isFile() && fileId(staged) === fileId(live)) ||
-      transferred?.toString().replace(/^central:/, '') === fileId(live);
+      (staged?.isFile() && fileIdentityOf(staged) === fileIdentityOf(live)) ||
+      transferred?.toString().replace(/^central:/, '') === fileIdentityOf(live);
     if (!ours || current !== expected) {
       if (!Object.hasOwn(j.original, key) && !j.removedDirectories.includes(key)) continue;
-      throw new Error('File edited during update: ' + join(target, key));
+      throw conflict(join(target, key), 'File edited during update');
     }
     await unlink(join(target, key));
   }
@@ -309,7 +316,7 @@ async function restore(workspace: string, directory: string, j: Journal) {
   }
   for (const key of [...j.removedDirectories].sort((a, b) => a.length - b.length)) {
     const existing = await liveEntry(target, key);
-    if (existing && !existing.isDirectory()) throw new Error('Directory changed during update: ' + join(target, key));
+    if (existing && !existing.isDirectory()) throw conflict(join(target, key), 'Directory changed during update');
     if (!existing) await mkdir(join(target, key));
   }
   for (const [key, expected] of Object.entries(j.original)) {
@@ -317,10 +324,10 @@ async function restore(workspace: string, directory: string, j: Journal) {
     const originals = join(directory, 'original');
     const saved = await liveEntry(originals, key);
     if (!saved) continue; // The original had not been moved when the process stopped.
-    if (!saved.isFile() || (await hashPluginFile(backup)) !== expected) throw new Error('Backup changed: ' + backup);
+    if (!saved.isFile() || (await hashPluginFile(backup)) !== expected) throw conflict(backup, 'Backup changed');
     const live = await liveEntry(target, key);
     if (live?.isFile() && (await hashPluginFile(join(target, key))) === expected) continue;
-    if (live) throw new Error('File edited during update: ' + join(target, key));
+    if (live) throw conflict(join(target, key), 'File edited during update');
     // Keep the backup independent of the working file if another path still needs manual recovery.
     const restoring = join(directory, 'restoring-' + digest(key));
     await rm(restoring, { force: true });
@@ -342,7 +349,7 @@ async function removeEmpty(path: string) {
 async function prune(workspace: string, j: Journal) {
   const target = await workspaceInstallPath(workspace, InstallPathSchema.parse(j.target));
   const info = await entry(target);
-  if (!info || (j.rootBefore && identity(info) !== j.rootBefore)) return;
+  if (!info || (j.rootBefore && entryIdentityOf(info) !== j.rootBefore)) return;
   for (const key of j.pruneDirectories) {
     if ((await liveEntry(target, key))?.isDirectory()) await removeEmpty(join(target, key));
   }
@@ -415,6 +422,34 @@ export async function recoverPluginTransactions(workspace: string, checkDestinat
   }
 }
 
+/** A group decision supersedes the receipt-based decision used by standalone edits. */
+export async function finishInstallPlugin(
+  workspace: string,
+  name: string,
+  committed: boolean,
+  check: (path: string) => void,
+  lock: (workspace: string, name: string, use: () => Promise<void>) => Promise<void>,
+) {
+  if (!activeName.test(name)) throw new Error('Invalid participant in installation journal.');
+  const directory = join(await projectTransactionsDirectory(workspace, false), name);
+  if (!(await stateDirectoryExists(directory, false))) return;
+  const bytes = await readOrdinary(join(directory, 'journal.json'));
+  if (!bytes) throw new Error('Missing plugin journal at ' + directory);
+  const journal: unknown = JSON.parse(bytes.toString());
+  if (!validJournal(journal)) throw new Error('Invalid plugin journal at ' + directory);
+  check(journal.target);
+  const finish = async () => {
+    if (committed) await prune(workspace, journal);
+    else await restore(workspace, directory, journal);
+  };
+  // A terminated activation may still have a per-plugin claim. Reclaim
+  // only dead owners, even on a frozen retry which will never reach planning.
+  if (journal.packageName && !committed) await lock(workspace, journal.packageName, finish);
+  else await finish();
+  // Retain the recovery record until rollback has also released its claim.
+  await discard(directory);
+}
+
 export async function updatePluginFiles(input: {
   workspace: string;
   target: string;
@@ -444,12 +479,14 @@ export async function updatePluginFiles(input: {
     incoming,
     receiptBefore: receipt && digest(receipt),
     inventoryAfter: source ? inventoryDigest(input.after) : null,
-    rootBefore: rootInfo ? identity(rootInfo) : null,
+    rootBefore: rootInfo ? entryIdentityOf(rootInfo) : null,
     removedDirectories: input.removedDirectories,
     createdDirectories: input.createdDirectories,
     pruneDirectories: input.pruneDirectories,
   };
   if (!validJournal(journal)) throw new Error('Invalid plugin transaction for ' + target);
+  const group = currentInstall(workspace);
+  let enrolled = false;
   active.add(directory);
   try {
     await mkdir(directory, { mode: 0o700 });
@@ -467,6 +504,10 @@ export async function updatePluginFiles(input: {
         await handle.close();
       }
       await rename(join(directory, 'journal.pending'), join(directory, 'journal.json'));
+      if (group) {
+        await group.enroll('plugin', basename(directory));
+        enrolled = true;
+      }
       for (const [key, expected] of Object.entries(original)) {
         if (!(await liveEntry(target, key))?.isFile()) throw new Error('Plugin file changed: ' + key);
         const backup = snapshotName(directory, 'old', key);
@@ -493,9 +534,10 @@ export async function updatePluginFiles(input: {
       await writeFile(join(directory, 'prepared'), '1', { flag: 'wx' });
       await input.commit?.(input.after);
     } catch (error) {
-      await recover(workspace, directory);
+      if (!enrolled) await recover(workspace, directory);
       throw error;
     }
+    if (group) return;
     await writeFile(join(directory, 'committed'), '1', { flag: 'wx' });
     await prune(workspace, journal);
     await discard(directory);

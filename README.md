@@ -182,6 +182,39 @@ temporary access denials (`EPERM`) during that same wait.
 The cache lock is separate from your project's `uapkg.lock`. Keep `uapkg.lock`
 in place and never delete an active registry lock.
 
+### Shared plugin archives
+
+Projects using the same profile share a cache of verified registry plugin
+archives. Before storing a download, uapkg checks the size and SHA-256 of
+any existing copy. If it matches, other projects can keep reading it, even
+on Windows. If the copy is damaged, only one writer at a time can repair it.
+
+If a directory or link occupies an archive path, `ARCHIVE_CACHE_CONFLICT`
+identifies the entry. Inspect it and move it aside before retrying. For
+`ARCHIVE_CACHE_PUBLISH_FAILED` or `ARCHIVE_CACHE_REPAIR_FAILED`, check the
+reported path for write access, free space and programs holding the file open.
+
+### Package download retries
+
+For HTTP(S) plugin and shard archives, the default is five concurrent
+downloads with a 300-second timeout per attempt. After a temporary connection
+failure, interrupted response or HTTP 408, 429, 500, 502, 503 or 504, uapkg
+waits 100–200 ms before the first retry and 250–500 ms before the second.
+The randomized waits help simultaneous installs avoid reconnecting together.
+If the server requests a longer wait in `Retry-After`, uapkg honors it up to
+30 seconds. For a longer delay, automatic retries stop. Try again later.
+
+Set `network.retries` to `0` to disable retries. The default is `2` after
+the initial request. Additional retries use increasing waits capped at 30
+seconds. `network.timeout` is in seconds and `network.maxConcurrentDownloads`
+controls parallel downloads.
+
+Invalid URLs, rejected redirects, HTTP 401, 403 or 404 responses and local
+write failures stop immediately. Check the final attempt, transfer stage and
+reported error code in the terminal or JSON output. For `ECONNREFUSED`, check
+that the archive server is accepting connections. For `ENOSPC`, free space
+on the drive containing your temporary directory.
+
 ### Install from Git
 
 `uapkg add https://github.com/example/game-tools.git --subdirectory Plugins/Mesh --branch ue5`
@@ -244,6 +277,10 @@ resolution inputs and plugin descriptor. You can edit local C++ without refreshi
 lockfile. A teammate or CI worker needs the same relative checkout layout.
 Use registry or Git declarations before packing a distributable package.
 
+When uapkg writes a changed lockfile, it sorts JSON object keys consistently
+across commands. Your next update may reorder existing keys once. Array order
+is preserved.
+
 Package names such as `my-plugin` and `@my-team/my-shard` use lowercase letters
 and digits with single interior hyphens. Neither part may start or end with a
 hyphen or contain consecutive hyphens. The full name can contain up to 214 characters.
@@ -289,6 +326,8 @@ Use `Uapkg.AddShards(this, ConditionalAddModuleDirectory, "common", "pricing")`
 to select several shards. Shards can [request Unreal modules](docs/shards.md#request-unreal-modules-for-embedded-code)
 through `build`. After adding, renaming or deleting a shard `.cpp`, run
 [`uapkg sync`](docs/shards.md#refresh-c-sources-offline) to refresh generated files offline.
+Use `uapkg sync --index` to refresh IDE navigation once without changing
+`install.shardIndexing`.
 
 Ignore `/Source/UapkgShardRuntime/` for normal installs. [Vendored projects](docs/vendoring.md)
 commit that directory so Unreal can build runtime shards from a clean checkout.
@@ -505,15 +544,59 @@ Commit `.uapkg/integration-ownership.json` with the Unreal descriptor or source 
 uapkg manages. This lets another checkout remove those edits while preserving the
 project's own plugin settings and source code.
 
-uapkg extracts package archives in the system temporary directory. During an update,
-it stages changes and rollback copies under `.uapkg/state/transactions/`. Files on
-another volume can require staging on that volume for an atomic replacement. If an
-update is interrupted, rerun it. If recovery finds a conflicting edit, uapkg keeps
-the backup and reports the conflict.
+#### If an install fails
+
+uapkg prepares the dependency graph before replacing installed plugins or shards.
+If a required package fails to download or verify, the previous installation and
+lockfile stay in place. On a first install, uapkg leaves no partially installed
+plugins or shards. Verified archives and empty work directories can remain.
+
+If an update stops while writing files, **keep `.uapkg/state/` intact and run
+`uapkg install` before opening Unreal**. The journal in `.uapkg/state/transactions/`
+records whether the update committed. Recovery restores the previous installation
+before that point and finishes cleanup after it. A preview reports pending
+recovery without applying it.
+
+If restoring files also fails, uapkg lists the original error first, followed by
+each distinct recovery error. For example, a locked `uapkg.lock` can prevent
+publication and a separate lock on `uapkg.json` can prevent restoration.
+`WORKSPACE_RECOVERY_FAILED` means recovery is still pending. Save conflicting
+edits separately, resolve each reported problem and rerun `uapkg install`.
+Both `uapkg sync` and `uapkg sync --index` stop before refreshing files while
+an installation or manifest update needs recovery.
+
+When staging generated shard files fails validation, the error identifies the
+affected entry and metadata field. If cleanup also fails, uapkg reports the
+remaining staging path separately. If a saved shard journal is invalid, keep
+the transaction directory intact for recovery. The error identifies the
+journal file.
+
+Installation hooks and Unreal project integration run after the packages commit.
+If setup fails, the installed packages stay in place. Follow the retry instructions
+in the diagnostic. Check any external changes made by a failed hook before
+running it again. uapkg cannot undo those changes.
 
 For recovery steps, see [a conflicting plugin file or backup](docs/plugin-mounts.md#ownership-and-recovery),
 [an interrupted shard install](docs/shards.md#recover-an-interrupted-shard-install)
 or [an unfinished vendor inventory](docs/vendoring.md#finish-an-interrupted-inventory-update).
+
+#### Read an installation report
+
+In `uapkg install --json`, check `status` and `diagnostics` first. Some errors
+stop the command before it can produce an installation report. When a report
+is available, use these fields to decide what to retry.
+
+| Field               | Meaning                                                                                                                                                |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `data.transaction`  | `unchanged` means activation never started. `rolled_back` means the old installation was restored. `committed` means the new installation is in place. |
+| `data.prepared`     | Plugins prepared but withheld when the install failed.                                                                                                 |
+| `data.installed`    | Plugins activated by this command.                                                                                                                     |
+| `data.shards`       | Planned shard actions. Check the transaction outcome to see whether they took effect.                                                                  |
+| `data.finalization` | `lifecycle_failed` or `vendor_failed` identifies the setup step that failed after commit.                                                              |
+
+For a failed file operation, look in `diagnostics[].data` for `phase`,
+`operation`, `filePath` and `journalPath`. A rename also includes `sourcePath`.
+Check `reason` and, when available, `fsCode` for the underlying error.
 
 ### Save and reproduce a plugin patch
 

@@ -625,6 +625,89 @@ it('syncs a saved shard patch, changed digest and removal without reinstalling',
   }, 'runtime');
 }, 60000);
 
+it('does not suggest an exact selector shared by two vendored registry sources', async () => {
+  await withRegistryProject(async (game) => {
+    const config = join(game, '.uapkg/config.json');
+    const { registries } = JSON.parse(await readFile(config, 'utf8'));
+    await json(config, {
+      registries: { ...registries, mirror: { ...registries.default, url: registries.default.url + '-mirror' } },
+    });
+    const core = new CompositionRoot({ cwd: game }).registryCore;
+    const original = core.getOrCreateRegistry('default');
+    const mirror = core.getOrCreateRegistry('mirror');
+    if (!original.ok || !mirror.ok) throw new Error('Missing fixture registry.');
+    const { id, shortId } = mirror.value;
+    const repo = getRegistryRepoPath(shortId);
+    await json(getRegistryMetadataPath(shortId), {
+      registryIdentifier: id,
+      lastRegistrySyncAt: Math.floor(Date.now() / 1000),
+    });
+    await json(join(repo, '.uapkg/registry.meta.json'), {
+      schemaVersion: 1,
+      registry: { id: '00000000-0000-4000-a000-000000000021', name: 'Mirror', registryType: 'private' },
+    });
+    const segments = getRegistryPackagePathSegments('common');
+    const common = JSON.parse(await readFile(join(getRegistryRepoPath(original.value.shortId), ...segments), 'utf8'));
+    await json(join(repo, ...segments), common);
+    await json(join(game, 'uapkg.json'), {
+      name: 'game',
+      kind: 'project',
+      version: '1.0.0',
+      vendor: true,
+      dependencies: { mesh: { version: '^1', registry: 'default' }, common: { version: '^1', registry: 'mirror' } },
+    });
+    await fixtureCli(game, ['install']);
+    const lock = JSON.parse(await readFile(join(game, 'uapkg.lock'), 'utf8'));
+    expect(lock.rootShards.common).not.toBe(lock.packages.mesh.shards.common);
+    const header = join(
+      game,
+      'Plugins/uapkg/.shards/common',
+      '1.0.0-' + lock.rootShards.common.slice(0, 8),
+      'include/shard.h',
+    );
+    await writeFile(header, '// dirty\n');
+    const blocked = await fixtureCli(game, ['vendor', 'verify', '--json'], 1);
+    expect(blocked).toContain('Multiple sources match common@1.0.0');
+    expect(blocked).not.toContain('patch update');
+    expect(await fixtureCli(game, ['patch', 'update', 'common@1.0.0', '--json'], 1)).toContain(
+      'Multiple sources match',
+    );
+    expect(await readFile(header, 'utf8')).toBe('// dirty\n');
+  }, true);
+}, 60000);
+
+it('only recommends an unambiguous vendored patch when other sources are clean', async () => {
+  await withRegistryProject(async (game) => {
+    await json(join(game, 'uapkg.json'), {
+      name: 'game',
+      kind: 'project',
+      version: '1.0.0',
+      vendor: true,
+      dependencies: { mesh: '^1', common: '^2' },
+    });
+    await fixtureCli(game, ['install']);
+    const lock = JSON.parse(await readFile(join(game, 'uapkg.lock'), 'utf8'));
+    const header = (id: string) =>
+      join(game, 'Plugins/uapkg/.shards/common', lock.shards[id].version + '-' + id.slice(0, 8), 'include/shard.h');
+    const one = header(lock.packages.mesh.shards.common);
+    const two = header(lock.rootShards.common);
+    const original = await readFile(one, 'utf8');
+    await writeFile(one, '// one\n' + original);
+    await writeFile(two, '// two\n' + original);
+    const blocked = await fixtureCli(game, ['vendor', 'verify', '--json'], 1);
+    expect(blocked).toContain('one package at a time');
+    expect(blocked).not.toContain('patch update');
+    expect(await fixtureCli(game, ['patch', 'update', 'common', '--json'], 1)).toContain('Choose the exact package');
+    expect(await fixtureCli(game, ['patch', 'update', 'common@2.0.0', '--json'], 1)).toContain(
+      'Save that edit separately',
+    );
+    await writeFile(one, original);
+    expect(await fixtureCli(game, ['sync', '--index', '--json'], 1)).toContain('uapkg patch update common@2.0.0');
+    await fixtureCli(game, ['patch', 'update', 'common@2.0.0']);
+    await fixtureCli(game, ['vendor', 'verify']);
+  }, true);
+}, 60000);
+
 it('keeps registry shard patches isolated by version and suspends them for a development link', async () => {
   await withRegistryProject(async (game) => {
     const lock = async () => JSON.parse(await readFile(join(game, 'uapkg.lock'), 'utf8'));

@@ -100,6 +100,8 @@ export interface ManifestInstallOptions extends ResolverOptions {
   readonly deferGitWrites?: boolean;
   /** The project has a previous vendor inventory to retire on successful installation. */
   readonly deferVendorWrites?: boolean;
+  /** Keep even registry-only edits private until the installer publishes the full graph. */
+  readonly deferProjectWrites?: boolean;
   /** Warn for a valid patch whose exact target is absent from the resolved graph. */
   readonly allowUnusedPatches?: boolean;
   /** Defer patch metadata until the installer reports any failures it ignored. */

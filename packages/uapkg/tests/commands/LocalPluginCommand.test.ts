@@ -4,7 +4,7 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 import { PackageNameSchema } from '@uapkg/common-schema';
-import { withForce } from '@uapkg/common';
+import { stableStringify, withForce } from '@uapkg/common';
 import { ok } from '@uapkg/diagnostics';
 import { patchBase, serializePluginPatch } from '@uapkg/package-manifest';
 import { LockfileSchema } from '@uapkg/package-manifest-schema';
@@ -272,6 +272,19 @@ it('directs a cold plugin link to install missing shard bindings and sources, ev
   expect(await run()).not.toHaveProperty('installRequired');
   await rm(join(workspace, 'ThirdParty/Common/include/shard.h'));
   expect(await run()).toMatchObject(notice);
+});
+
+it('sorts a changed link lock, preserves extensions and leaves a matching lock byte-for-byte intact', async () => {
+  const file = join(workspace, 'uapkg.lock');
+  const initial = JSON.parse(await readFile(file, 'utf8'));
+  const mesh = { ...initial.packages.mesh, custom: { z: 1, a: 2 } };
+  const extended = { ...initial, packages: { mesh }, extra: ['z', 'a'] };
+  await write(file, { ...extended, packages: { mesh, removed: initial.packages.mesh } });
+  expect(await link()).toBe(0);
+  expect(await readFile(file, 'utf8')).toBe(stableStringify(extended, 2) + '\n');
+  await write(file, extended);
+  expect(await link()).toBe(0);
+  expect(await readFile(file, 'utf8')).toBe(JSON.stringify(extended));
 });
 
 it('reports a sibling dependency that was resolved but has not been installed', async () => {

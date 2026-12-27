@@ -18,6 +18,7 @@ import {
   assertProjectPatchLocation,
   gitSnapshotIntegrity,
   lockedPatchTargets,
+  type PatchTarget,
   prepareWorkspace,
   type WorkspaceContext,
   readLocalPackage,
@@ -26,6 +27,7 @@ import {
 } from '@uapkg/package-manifest';
 import {
   validateLockedExperiments,
+  patchSelector,
   LockfileSchema,
   ProjectManifestSchema,
   type Lockfile,
@@ -33,9 +35,10 @@ import {
   type LockDependency,
 } from '@uapkg/package-manifest-schema';
 import { projectDigest } from '#installer/shards/ShardInputs.ts';
-import { DiskStateInspector } from '#installer/core/DiskStateInspector.ts';
+import { DiskStateInspector, type DiskStateEntry } from '#installer/core/DiskStateInspector.ts';
+import { assertInstallationSettled } from '#installer/core/InstallTransaction.ts';
 import { packageFiles, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
-import { VerifiedReleaseStore } from '#installer/core/VerifiedReleaseStore.ts';
+import { hasPluginReceipt, VerifiedReleaseStore } from '#installer/core/VerifiedReleaseStore.ts';
 import { isNewGeneratedFile } from '#installer/patch/CapturePluginPatch.ts';
 import {
   verifyVendorShardBindings,
@@ -134,7 +137,17 @@ export async function assertVendorPatchReady(
   if (context.manifest.kind !== 'project') throw new Error('Vendoring requires a project manifest.');
   const installed = await inspectSources(root, context.manifest, lock, context);
   const [target] = lockedPatchTargets(lock, name, revision);
-  const tracked = previous.files;
+  await assertOtherSourcesClean(root, lock, installed, previous.files, name, target);
+}
+
+async function assertOtherSourcesClean(
+  root: string,
+  lock: Lockfile,
+  installed: ReadonlyMap<PackageName, DiskStateEntry>,
+  tracked: OwnedFiles,
+  name: PackageName,
+  target?: PatchTarget,
+) {
   const remaining = new Set(Object.keys(tracked));
   function conflict(file: string): never {
     throw new Error(
@@ -177,6 +190,71 @@ export async function assertVendorPatchReady(
   for (const file of remaining) conflict(file);
 }
 
+const restoreSources = 'Save your changes separately, restore the expected files and run "uapkg install".';
+
+/** The inventory describes portable bytes. Only a matching local receipt can identify a patchable installation. */
+async function patchAdvice(
+  root: string,
+  lock: Lockfile,
+  installed: ReadonlyMap<PackageName, DiskStateEntry>,
+  tracked: OwnedFiles,
+  file: string,
+) {
+  // Even for deletions, derive every filesystem path from the lock and inspected destinations.
+  const matches = (path: string) => file === path || file.startsWith(path + '/');
+  const sources: { name: PackageName; entry: LockDependency; owned: () => Promise<boolean> }[] = [];
+  for (const [name, state] of installed) {
+    const entry = lock.packages[name];
+    if (entry.local || !matches(posix.normalize(state.path).replace(/\/$/, ''))) continue;
+    sources.push({
+      name,
+      entry,
+      owned: async () =>
+        (!!entry.git || (state.installedName === name && state.installedVersion === entry.version)) &&
+        hasPluginReceipt(root, name, state.path, entry),
+    });
+  }
+  for (const location of shardLocations(lock.shards).values()) {
+    const { id, path, entry } = location;
+    if (entry.local || !matches(path)) continue;
+    sources.push({
+      name: entry.name,
+      entry,
+      async owned() {
+        const saved = await ownedShard(root, location);
+        return saved?.id === id && saved.integrity === entry.integrity && saved.patch === entry.patch?.digest;
+      },
+    });
+  }
+  if (sources.length !== 1) return restoreSources;
+  const { name, entry, owned } = sources[0]!;
+  const selector = patchSelector(name, entry);
+  const targets = lockedPatchTargets(lock, name, entry.git?.commit.toLowerCase() ?? entry.version);
+  if (targets.length !== 1)
+    return (
+      'Multiple sources match ' +
+      selector +
+      '. Save your changes separately and resolve the source ambiguity before patching.'
+    );
+  try {
+    await assertInstallationSettled(root);
+    await assertOtherSourcesClean(root, lock, installed, tracked, name, targets[0]);
+  } catch {
+    return restoreSources + ' Reapply edits to one package at a time.';
+  }
+  const command = '"uapkg patch update ' + selector + '"';
+  if (await owned().catch(() => false))
+    return 'Preserve your changes with ' + command + ' or restore the file, then run "uapkg vendor verify".';
+  return (
+    'This checkout has no matching installation receipt for ' +
+    selector +
+    '. Save your changes outside the project, restore the locked files and run "uapkg install --frozen" with the package sources available. ' +
+    'Once installation succeeds, reapply your changes, run ' +
+    command +
+    ' and then run "uapkg vendor verify".'
+  );
+}
+
 export interface VendorOptions {
   diagnostic?: (item: Diagnostic) => void;
   mode: 'verify' | 'publish' | 'patch' | 'sync';
@@ -189,6 +267,7 @@ export interface VendorOptions {
 export async function vendorSnapshot(root: string, options: VendorOptions) {
   const verify = options.mode === 'verify' || options.mode === 'sync';
   if (verify) await assertVendorComplete(root);
+  if (options.mode === 'sync' || (verify && options.index)) await assertInstallationSettled(root);
   const original = ProjectManifestSchema.parse(JSON.parse(await regularFile(join(root, 'uapkg.json'))));
   if (!original.vendor) throw new Error('Set "vendor": true in the root uapkg.json and run uapkg install first.');
   const previous = await previousInventory(root);
@@ -227,14 +306,12 @@ export async function vendorSnapshot(root: string, options: VendorOptions) {
       'The project or lock changed during vendor finalization. Restore the expected inputs and retry installation.',
     );
   async function changed(path: string): Promise<never> {
-    const canPatch = !pending || (await releaseUnchangedInstall(root, pending));
-    throw new Error(
-      'Vendored source changed at ' +
-        path +
-        (canPatch
-          ? '. Preserve your changes with "uapkg patch update <package>" or restore the file, then run "uapkg install".'
-          : '. Save your changes separately, restore the expected file and run "uapkg install".'),
-    );
+    const settled = !pending || (await releaseUnchangedInstall(root, pending));
+    const advice =
+      settled && previous && previous.project === project && previous.lock === digest(lock)
+        ? await patchAdvice(root, lock, inspected, previous.files, path)
+        : restoreSources;
+    throw new Error('Vendored source changed at ' + path + '. ' + advice);
   }
   if (lock.rootShards)
     consumers.push({ directory: root, shards: lock.rootShards, cppAliases: shardAliases(manifest.dependencies) });

@@ -29,6 +29,8 @@ export type {
 } from '#installer/contracts/StatusStreamTypes.ts';
 
 // Core
+export { PluginMountRecoveryConflict } from '#installer/core/IsolatedPlugin.ts';
+export { assertInstallationSettled, recoverInstallTransactions } from '#installer/core/InstallTransaction.ts';
 export { type ClaimsVerificationInput, ClaimsVerifier } from '#installer/core/ClaimsVerifier.ts';
 export { type DiskStateEntry, DiskStateInspector } from '#installer/core/DiskStateInspector.ts';
 export { Installer, type InstallerConstructorOptions } from '#installer/core/Installer.ts';
@@ -49,6 +51,7 @@ export {
   type DownloadProgress,
   type DownloadResult,
   PackageDownloader,
+  DownloadFailure,
 } from '#installer/core/PackageDownloader.ts';
 export { PackageExtractor } from '#installer/core/PackageExtractor.ts';
 export { PackageRemover } from '#installer/core/PackageRemover.ts';

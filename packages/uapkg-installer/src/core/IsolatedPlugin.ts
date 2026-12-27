@@ -1,3 +1,4 @@
+import { isEntryIdentity } from '#installer/core/FileIdentity.ts';
 import { randomUUID } from 'node:crypto';
 import {
   constants,
@@ -16,12 +17,14 @@ import {
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { projectTransactionsDirectory, sha256, stateDirectoryExists } from '@uapkg/common';
 import { createDiagnostic, type DiagnosticByCode } from '@uapkg/diagnostics';
-import { PackageNameSchema } from '@uapkg/common-schema';
+import { InstallPathSchema, PackageNameSchema } from '@uapkg/common-schema';
 import { createDirectoryLink, directoryLinkTarget } from '#installer/core/DirectoryLink.ts';
+import { currentInstall } from '#installer/core/InstallContext.ts';
+import { withPluginLock } from '#installer/core/LocalPluginLinks.ts';
 import { entryIdentity } from '#installer/core/LocalPluginCheckout.ts';
 import { hashPluginFile, isOwnedFiles } from '#installer/core/ManagedPluginTree.ts';
 import { pluginMountInputs } from '#installer/core/PluginMountInputs.ts';
-import { containsPath } from '#installer/core/WorkspaceInstallPath.ts';
+import { containsPath, workspaceInstallEntry } from '#installer/core/WorkspaceInstallPath.ts';
 
 import { PLUGIN_MOUNT_MARKER, pluginMountName } from '@uapkg/package-manifest-schema';
 export const isolatedMarker = PLUGIN_MOUNT_MARKER;
@@ -86,7 +89,7 @@ function validate(m: IsolatedMount) {
     !isAbsolute(m.destination) ||
     containsPath(m.source, m.destination) ||
     containsPath(m.destination, m.source) ||
-    !/^\d+:\d+:-?\d+$/.test(m.identity) ||
+    !isEntryIdentity(m.identity) ||
     !/^[0-9a-f-]{36}$/.test(m.generation) ||
     !isOwnedFiles(m.files) ||
     !m.links ||
@@ -109,7 +112,7 @@ function validate(m: IsolatedMount) {
     keys.add(key.toLowerCase());
   }
   for (const [key, link] of Object.entries(m.links)) {
-    if (!link || link.target !== join(m.source, key) || !/^\d+:\d+:-?\d+$/.test(link.identity)) changed(key);
+    if (!link || link.target !== join(m.source, key) || !isEntryIdentity(link.identity)) changed(key);
   }
 }
 
@@ -333,8 +336,41 @@ async function verifyRecoveryEntry(
   if (!sameStagedEntry(actual, expected) || !(await matches(path, mount, key, undefined, conflict))) conflict();
 }
 
+/** A workspace rollback restores the prior marker before it asks us to restore the parked entries. */
+export async function finishInstallRefresh(
+  workspace: string,
+  name: string,
+  committed: boolean,
+  check: (path: string) => void,
+  _preserved: string[],
+  retired: string,
+) {
+  await withPluginLock(workspace, name, async () => {
+    const work = await transaction(workspace, name);
+    if (!(await stateDirectoryExists(work, false))) return;
+    const plan = await readRefresh(work);
+    if (!plan) throw new Error('Missing plugin refresh journal in ' + work);
+    const expected = committed ? plan.after : plan.before;
+    if (expected.name !== name) changed(work);
+    const path = InstallPathSchema.parse(
+      relative(await realpath(workspace), expected.destination).replaceAll('\\', '/'),
+    );
+    check(path);
+    const root = await workspaceInstallEntry(workspace, path);
+    await checkRoot(root, expected);
+    if (committed) {
+      for (const [i, change] of plan.changes.entries()) {
+        const saved = join(work, 'old-' + i);
+        const id = await entryIdentity(saved);
+        if (id) await verifyRecoveryEntry(saved, plan.before, change.key, id, change.previous, 'backup');
+      }
+    }
+    await recoverIsolated(workspace, root, expected, retired);
+  });
+}
+
 /** The marker is committed last. An interruption before publication restores the old entries. */
-export async function recoverIsolated(workspace: string, root: string, m: IsolatedMount) {
+export async function recoverIsolated(workspace: string, root: string, m: IsolatedMount, retired?: string) {
   const work = await transaction(workspace, m.name);
   if (!(await stateDirectoryExists(work, false))) return;
   const plan = await readRefresh(work);
@@ -370,7 +406,8 @@ export async function recoverIsolated(workspace: string, root: string, m: Isolat
       );
   }
   // Only private staged entries remain here, never a live plugin directory.
-  await rm(work, { recursive: true, force: true });
+  if (retired) await rename(work, retired);
+  else await rm(work, { recursive: true, force: true });
 }
 
 export async function reconcileIsolated(
@@ -420,6 +457,8 @@ export async function reconcileIsolated(
     return false;
   if (dryRun) return true;
   const work = await transaction(workspace, m.name, true);
+  const install = currentInstall(workspace);
+  let enrolled = false;
   await mkdir(work);
   try {
     for (const [i, change] of changes.entries()) {
@@ -433,6 +472,11 @@ export async function reconcileIsolated(
     await writeFile(join(work, 'plan'), JSON.stringify({ before: m, after, changes, created }), { flag: 'wx' });
     await rename(join(work, 'plan'), join(work, 'journal.json'));
     await checkRoot(root, m);
+    if (install) {
+      await install.enroll('refresh', m.name);
+      enrolled = true;
+      await install.saveState(join(root, isolatedMarker), JSON.stringify(after));
+    }
     for (const key of created) {
       if (!(await checkParents(root, key))) changed(key);
       await mkdir(join(root, key));
@@ -456,10 +500,10 @@ export async function reconcileIsolated(
     }
     await rename(marker, join(root, isolatedMarker));
   } catch (error) {
-    await recoverIsolated(workspace, root, m);
+    if (!enrolled) await recoverIsolated(workspace, root, m);
     throw error;
   }
-  await recoverIsolated(workspace, root, after);
+  if (!enrolled) await recoverIsolated(workspace, root, after);
   return true;
 }
 

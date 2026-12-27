@@ -1,3 +1,6 @@
+import { isEntryIdentity } from '#installer/core/FileIdentity.ts';
+import { currentInstall } from '#installer/core/InstallContext.ts';
+import { TransactionFailure, transactionStep, type TransactionOperation } from '@uapkg/diagnostics';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, rename, rm, rmdir, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -33,19 +36,31 @@ function entries(files: OwnedFiles, built: boolean) {
   return built ? [...new Set(Object.keys(files).map((file) => file.split('/')[0]!))] : [''];
 }
 
-function validate(journal: Journal) {
-  const invalid = () =>
-    new Error('Invalid generated shard transaction. Preserve the transaction directory for recovery.');
+function invalidJournal(reason: string) {
+  return new Error(`Invalid generated shard transaction. ${reason}. Preserve the transaction directory for recovery.`);
+}
+
+type ValidationSource = 'saved' | { workspace: string; staging: string };
+
+function validate(journal: Journal, source: ValidationSource) {
+  function invalid(field: string, entry?: string) {
+    const reason = 'Invalid ' + field;
+    if (source === 'saved') return invalidJournal(reason);
+    const path = entry ? join(source.workspace, entry) : source.staging;
+    return TransactionFailure.at(
+      shardStep(source.staging, 'publish', 'validate generated shard metadata for', path),
+      new Error(reason + '.'),
+    );
+  }
   if (
     journal?.version !== 1 ||
     !['install', 'sync'].includes(journal.kind) ||
     !Array.isArray(journal.trees) ||
     !journal.trees.length
   )
-    throw invalid();
+    throw invalid('journal version, kind or tree list');
   const slots = new Set<Slot>();
-  const identity = (id: unknown) => typeof id === 'string' && /^\d+:\d+:-?\d+$/.test(id);
-  for (const tree of journal.trees) {
+  for (const [index, tree] of journal.trees.entries()) {
     if (
       !tree ||
       typeof tree.slot !== 'string' ||
@@ -53,28 +68,28 @@ function validate(journal: Journal) {
       slots.has(tree.slot) ||
       (!tree.before && !tree.after)
     )
-      throw invalid();
+      throw invalid(`tree at index ${index}`);
     slots.add(tree.slot);
+    const root = shardOutputPaths[tree.slot];
     if (
       tree.builtRoot !== undefined &&
-      (tree.slot !== 'rules' || !identity(tree.builtRoot) || !tree.before || !tree.after)
+      (tree.slot !== 'rules' || !isEntryIdentity(tree.builtRoot) || !tree.before || !tree.after)
     )
-      throw invalid();
-    for (const image of [tree.before, tree.after]) {
+      throw invalid(tree.slot + '.builtRoot', root);
+    for (const side of ['before', 'after'] as const) {
+      const image = tree[side];
       if (!image) continue;
-      if (
-        !isOwnedFiles(image.files) ||
-        !validGeneratedFiles(image.files) ||
-        !image.identities ||
-        typeof image.identities !== 'object' ||
-        Array.isArray(image.identities)
-      )
-        throw invalid();
+      const field = tree.slot + '.' + side;
+      if (!isOwnedFiles(image.files) || !validGeneratedFiles(image.files)) throw invalid(field + '.files', root);
+      if (!image.identities || typeof image.identities !== 'object' || Array.isArray(image.identities))
+        throw invalid(field + '.identities', root);
       const names = entries(image.files, !!tree.builtRoot);
-      if (names.length !== Object.keys(image.identities).length) throw invalid();
+      if (names.length !== Object.keys(image.identities).length) throw invalid(field + '.identities count', root);
       for (const name of names) {
-        if (name && ![marker, 'Source', 'UapkgShardRules.uplugin'].includes(name)) throw invalid();
-        if (!Object.hasOwn(image.identities, name) || !identity(image.identities[name])) throw invalid();
+        if (name && ![marker, 'Source', 'UapkgShardRules.uplugin'].includes(name))
+          throw invalid(field + ' entry', root);
+        if (!Object.hasOwn(image.identities, name) || !isEntryIdentity(image.identities[name]))
+          throw invalid(field + '.identities' + (name ? '[' + name + ']' : ''), join(root, name));
       }
     }
   }
@@ -82,10 +97,13 @@ function validate(journal: Journal) {
 }
 
 function conflict(path: string): never {
-  throw new Error(
-    'Shard output changed at "' +
-      path +
-      '". Preserve your changes and move the conflicting entry aside before retrying.',
+  throw Object.assign(
+    new Error(
+      'Shard output changed at "' +
+        path +
+        '". Preserve your changes and move the conflicting entry aside before retrying.',
+    ),
+    { filePath: path },
   );
 }
 
@@ -177,7 +195,9 @@ async function prepare(workspace: string, dir: string, plan: GeneratedTree): Pro
     for (const [file, content] of Object.entries(incoming)) {
       const path = join(fresh, file);
       await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, content, { flag: 'wx' });
+      await transactionStep(shardStep(dir, 'publish', 'stage the generated file', path), () =>
+        writeFile(path, content, { flag: 'wx' }),
+      );
       // Preserve incremental compilation for independently unchanged wrapper files.
       if (original && file !== marker && original[file] === files[file]) {
         const prior = await lstat(join(root, file));
@@ -204,9 +224,11 @@ async function locations(workspace: string, dir: string, tree: Tree) {
   return { root, old, fresh };
 }
 
-async function move(from: string, to: string) {
-  if (await entryIdentity(to)) conflict(to);
-  await rename(from, to);
+async function move(dir: string, phase: 'publish' | 'rollback', operation: string, from: string, to: string) {
+  await transactionStep({ ...shardStep(dir, phase, operation, to), sourcePath: from }, async () => {
+    if (await entryIdentity(to)) conflict(to);
+    await rename(from, to);
+  });
 }
 
 async function publish(workspace: string, dir: string, tree: Tree) {
@@ -214,11 +236,13 @@ async function publish(workspace: string, dir: string, tree: Tree) {
   const built = !!tree.builtRoot;
   await verifyTree(root, tree.before, built);
   if (tree.before) {
-    for (const entry of entries(tree.before.files, built)) await move(join(root, entry), join(old, entry));
+    for (const entry of entries(tree.before.files, built))
+      await move(dir, 'publish', 'back up generated output at', join(root, entry), join(old, entry));
     await verifyTree(old, tree.before, built);
   }
   if (tree.after) {
-    for (const entry of entries(tree.after.files, built)) await move(join(fresh, entry), join(root, entry));
+    for (const entry of entries(tree.after.files, built))
+      await move(dir, 'publish', 'publish generated output at', join(fresh, entry), join(root, entry));
     await verifyTree(root, tree.after, built);
   }
 }
@@ -249,36 +273,89 @@ async function undo(workspace: string, dir: string, tree: Tree) {
         conflict(live);
       }
       await verifyEntry(root, name, tree.after, true);
-      await move(live, join(fresh, name));
+      await move(dir, 'rollback', 'return generated output to staging at', live, join(fresh, name));
     }
   }
   if (tree.before) {
     for (const name of entries(tree.before.files, built).reverse()) {
       const backup = join(old, name);
       if (!(await entryIdentity(backup))) continue;
-      await move(backup, join(root, name));
+      await move(dir, 'rollback', 'restore generated output at', backup, join(root, name));
     }
   }
 }
 
+function shardStep(
+  journalPath: string,
+  phase: TransactionOperation['phase'],
+  operation: string,
+  filePath: string,
+): TransactionOperation {
+  return { participant: 'shards', phase, operation, filePath, journalPath };
+}
+
 async function committed(dir: string) {
   const file = join(dir, 'committed');
-  if (!(await entryIdentity(file))) return false;
-  const info = await lstat(file);
-  if (!info.isFile() || info.size !== 0) throw new Error('Invalid shard commit marker at ' + file);
-  return true;
+  return transactionStep(shardStep(dir, 'commit', 'inspect the shard commit marker', file), async () => {
+    if (!(await entryIdentity(file))) return false;
+    const info = await lstat(file);
+    if (!info.isFile() || info.size !== 0) throw new Error('Invalid shard commit marker at ' + file);
+    return true;
+  });
 }
 
 async function retire(dir: string) {
   const finished = dir + '.finished';
-  await rename(dir, finished);
+  await transactionStep(
+    { ...shardStep(dir, 'cleanup', 'retire the shard journal at', finished), sourcePath: dir },
+    () => rename(dir, finished),
+  );
   // Cleanup after the decision is idempotent, including if an IDE holds a file open.
   await rm(finished, { recursive: true, force: true }).catch(() => {});
 }
 
 async function rollback(workspace: string, dir: string, journal: Journal) {
-  for (const tree of [...journal.trees].reverse()) await undo(workspace, dir, tree);
+  for (const tree of [...journal.trees].reverse()) {
+    const target = join(workspace, shardOutputPaths[tree.slot]);
+    await transactionStep(shardStep(dir, 'rollback', 'restore generated output at', target), () =>
+      undo(workspace, dir, tree),
+    );
+  }
   await retire(dir);
+}
+
+async function readJournal(dir: string) {
+  const path = join(dir, 'journal.json');
+  return transactionStep(shardStep(dir, 'rollback', 'read the saved shard journal at', path), async () => {
+    if (!(await lstat(path)).isFile()) throw invalidJournal('Expected a regular file');
+    const text = await readFile(path, 'utf8');
+    let journal: Journal;
+    try {
+      journal = JSON.parse(text);
+    } catch {
+      throw invalidJournal('Invalid JSON');
+    }
+    return validate(journal, 'saved');
+  });
+}
+
+/** Check every active journal before sync can replay even its own interrupted refresh. */
+export async function assertNoShardInstall(base: string, names: string[]) {
+  for (const name of names) {
+    const match = transaction.exec(name);
+    if (!match || match[1]) continue;
+    const dir = join(base, name);
+    if ((await stateDirectoryExists(dir, false)) && (await readJournal(dir)).kind === 'install')
+      throw new Error('A shard installation was interrupted. Run "uapkg install" before syncing.');
+  }
+}
+
+/** Resume only the uncommitted generated outputs belonging to this installation. */
+export async function rollbackInstallShards(workspace: string, dir: string) {
+  const journal = await readJournal(dir);
+  if (journal.kind !== 'install' || (await committed(dir)))
+    throw new Error('Unexpected shard transaction during installation rollback at ' + dir);
+  await rollback(workspace, dir, journal);
 }
 
 /** Manifest recovery runs first. Its journal and ours share the same commit marker. */
@@ -297,9 +374,7 @@ export async function recoverShardTransactions(workspace: string, mode: 'install
       await rm(dir, { recursive: true, force: true }).catch(() => {});
       continue;
     }
-    const path = join(dir, 'journal.json');
-    if (!(await lstat(path)).isFile()) throw new Error('Invalid shard journal: ' + path);
-    const journal = validate(JSON.parse(await readFile(path, 'utf8')));
+    const journal = await readJournal(dir);
     if (mode === 'sync' && journal.kind === 'install')
       throw new Error('A shard installation was interrupted. Run "uapkg install" before syncing.');
     // Direct installer consumers must also resolve any dependent manifest journal first.
@@ -352,28 +427,65 @@ export async function publishGeneratedTrees(
   const updates = plans.filter((plan): plan is GeneratedTree => !!plan);
   if (!updates.length) return commit?.();
   const base = await projectTransactionsDirectory(workspace, true);
-  const id = 'shards-' + randomUUID();
+  const group = commit && currentInstall(workspace);
+  const id = group ? group.id.replace('install-', 'shards-') : 'shards-' + randomUUID();
   const dir = join(base, id);
   const staging = dir + '.preparing';
   const journal: Journal = { version: 1, kind: commit ? 'install' : 'sync', trees: [] };
-  await mkdir(staging, { mode: 0o700 });
+  await transactionStep(shardStep(staging, 'publish', 'create the shard staging directory', staging), () =>
+    mkdir(staging, { mode: 0o700 }),
+  );
   try {
     for (const plan of updates) journal.trees.push(await prepare(workspace, staging, plan));
-    validate(journal);
-    await writeFile(join(staging, 'journal.json'), JSON.stringify(journal), { flag: 'wx', mode: 0o600 });
-    await rename(staging, dir);
+    validate(journal, { workspace, staging });
+    const path = join(staging, 'journal.json');
+    await transactionStep(shardStep(staging, 'publish', 'write the shard journal', path), () =>
+      writeFile(path, JSON.stringify(journal), { flag: 'wx', mode: 0o600 }),
+    );
+    await transactionStep(
+      { ...shardStep(staging, 'publish', 'activate the shard journal at', dir), sourcePath: staging },
+      () => rename(staging, dir),
+    );
   } catch (error) {
-    await rm(staging, { recursive: true, force: true });
-    throw error;
+    const primary = TransactionFailure.at(shardStep(dir, 'publish', 'stage shard outputs in', staging), error);
+    try {
+      await rm(staging, { recursive: true, force: true });
+    } catch (cleanup) {
+      throw TransactionFailure.combine(
+        primary,
+        TransactionFailure.at(shardStep(dir, 'cleanup', 'remove staging directory', staging), cleanup),
+      );
+    }
+    throw primary;
   }
   try {
-    for (const tree of journal.trees) await publish(workspace, dir, tree);
+    for (const tree of journal.trees) {
+      const target = join(workspace, shardOutputPaths[tree.slot]);
+      await transactionStep(shardStep(dir, 'publish', 'publish generated output at', target), () =>
+        publish(workspace, dir, tree),
+      );
+    }
     // The manifest writer sets the decision before retiring its own journal.
     // Sync, frozen installs and unchanged locks can commit locally instead.
     await commit?.(id);
-    if (!(await committed(dir))) await writeFile(join(dir, 'committed'), '', { flag: 'wx', mode: 0o600 });
+    if (!(await committed(dir))) {
+      const file = join(dir, 'committed');
+      await transactionStep(shardStep(dir, 'commit', 'write the shard commit marker', file), () =>
+        writeFile(file, '', { flag: 'wx', mode: 0o600 }),
+      );
+    }
+    // Copy the decision before retiring this journal. Recovery also accepts the
+    // original marker if the process stops between these two writes.
+    await group?.commit();
   } catch (error) {
-    if (!(await committed(dir))) await rollback(workspace, dir, journal);
+    try {
+      if (!(await committed(dir))) await rollback(workspace, dir, journal);
+    } catch (recovery) {
+      throw TransactionFailure.combine(
+        TransactionFailure.at(shardStep(dir, 'publish', 'publish shard outputs in', workspace), error),
+        TransactionFailure.at(shardStep(dir, 'rollback', 'recover the shard journal', dir), recovery),
+      );
+    }
     throw error;
   }
   await retire(dir);

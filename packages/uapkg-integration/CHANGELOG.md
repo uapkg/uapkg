@@ -1,5 +1,11 @@
 # @uapkg/integration
 
+## 1.11.10
+
+### Patch Changes
+
+- Run installation hooks and update Unreal project settings after packages commit. Install reports distinguish prepared plugins from installed ones. If setup fails, the packages stay installed and uapkg explains how to retry.
+
 ## 1.11.9
 
 ## 1.11.8

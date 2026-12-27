@@ -7,6 +7,7 @@ import { DiagnosticBag, type Result } from '@uapkg/diagnostics';
 import { localPlugins, readLocalPackage, type WorkspaceContext } from '@uapkg/package-manifest';
 import { type Lockfile, type Manifest, ManifestSchema } from '@uapkg/package-manifest-schema';
 import { LocalPluginLinks, type PluginSwitchEffect } from '#installer/core/LocalPluginLinks.ts';
+import { DownloadFailure } from '#installer/core/PackageDownloader.ts';
 import { PluginLinkDuplicateError, PluginLinkVisibility } from '#installer/core/PluginLinkVisibility.ts';
 import {
   activeOverride,
@@ -240,6 +241,10 @@ export class DiskStateInspector {
         const absPath = await workspaceInstallPath(manifestRoot, relPath);
         result.set(pkgName as PackageName, await this.inspectOne(absPath, relPath));
       } catch (err) {
+        if (err instanceof DownloadFailure) {
+          bag.mergeArray(err.diagnostics);
+          continue;
+        }
         if (err instanceof PluginLinkDuplicateError) {
           bag.add(err.diagnostic);
           continue;

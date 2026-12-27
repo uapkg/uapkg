@@ -24,7 +24,9 @@ function formatDownloadFailed(d: Diagnostic): string {
 
 function formatDownloadHttpStatus(d: Diagnostic): string {
   const data = (d as DownloadHttpStatusDiagnostic).data;
-  return `[ERROR DOWNLOAD_HTTP_STATUS]: ${d.message}\n  URL: ${data.url}\n  Status: ${data.status}`;
+  const lines = [`[ERROR DOWNLOAD_HTTP_STATUS]: ${d.message}`, `  URL: ${data.url}`];
+  if (d.hint) lines.push(`  → ${d.hint}`);
+  return lines.join('\n');
 }
 
 function formatNetworkTimeout(d: Diagnostic): string {

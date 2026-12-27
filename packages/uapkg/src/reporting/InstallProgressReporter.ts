@@ -42,7 +42,7 @@ export class InstallProgressReporter {
       this.lastBytesDone = totals.bytesDone;
       const pct = Math.min(100, Math.floor((totals.bytesDone / totals.bytesTotal) * 100));
       this.sink.writeLine(
-        `  installing: ${pct}% (${prettyBytes(totals.bytesDone)} / ${prettyBytes(totals.bytesTotal)}) — ${active} active`,
+        `  preparing: ${pct}% (${prettyBytes(totals.bytesDone)} / ${prettyBytes(totals.bytesTotal)}) — ${active} active`,
       );
     }
   }

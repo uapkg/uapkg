@@ -7,6 +7,7 @@ import { LockfileSchema, ManifestSchema } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { PackageManifest } from '../src/core/PackageManifest.ts';
+import { LockfileDiffer } from '../src/core/LockfileDiffer.ts';
 import { LockfileSyncIssueWriter } from '../src/io/LockfileSyncIssueWriter.ts';
 import { patchBase, patchHash, serializePluginPatch } from '../src/patch/PluginPatch.ts';
 import { omitFailedPatchPins, resolveProjectPatchLock } from '../src/patch/ProjectPatchLock.ts';
@@ -665,15 +666,32 @@ describe('lockfile resolution through PackageManifest', () => {
     }
   });
 
+  it('orders Git fields consistently without sorting selector arrays or reporting spurious changes', async () => {
+    const url = 'https://example.test/mesh.git';
+    const git = { url, commit: gitTree };
+    const mesh = { ...lock.packages.mesh, git, gitSelectors: ['z', 'a'] };
+    const parsed = LockfileSchema.parse({ ...lock, packages: { mesh } });
+    expect((await pm.writeLockfile(parsed)).ok).toBe(true);
+    const text = await readFile(join(directory, 'uapkg.lock'), 'utf8');
+    const saved = JSON.parse(text);
+    expect(saved).toEqual(parsed);
+    expect(Object.keys(saved.packages.mesh.git)).toEqual(['commit', 'url']);
+    expect(new LockfileDiffer().diff(parsed, saved).summary.unchanged).toBe(1);
+    saved.packages.mesh.git.commit = 'e'.repeat(40);
+    expect(new LockfileDiffer().diff(parsed, saved).summary.updated).toBe(1);
+  });
+
   it('repairs stale edges without upgrading their valid locked parent', async () => {
     const pinned = { ...lock, lifecycleRuntimes: { node: { '22': '22.9.0' } } };
     const stale = LockfileSchema.parse(pinned);
     Object.values(stale.packages)[0].dependencies = { orphan: '1.2.3' };
+    await pm.writeLockfile(LockfileSchema.parse(pinned));
+    const canonical = await readFile(join(directory, 'uapkg.lock'), 'utf8');
     await pm.writeLockfile(stale);
     expect((await pm.install({ frozen: true })).ok).toBe(false);
     const repaired = await pm.install({ nowMs: now * 1000 });
     expect(repaired.ok && repaired.value).toEqual(pinned);
-    expect(JSON.parse(await readFile(join(directory, 'uapkg.lock'), 'utf8'))).toEqual(pinned);
+    expect(await readFile(join(directory, 'uapkg.lock'), 'utf8')).toBe(canonical);
     expect(LockfileSchema.safeParse({ ...lock, lifecycleRuntimes: { node: { '22': '24.0.0' } } }).success).toBe(false);
   });
 

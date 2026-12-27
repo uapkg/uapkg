@@ -1,5 +1,19 @@
 # @uapkg/package-manifest
 
+## 1.11.10
+
+### Patch Changes
+
+- Explain which packages require incompatible versions when a new dependency rules out a previously locked version. The conflict report includes peer requirements.
+
+- Write lockfile keys in a consistent order across installs, patch changes and local links so returning to the same dependency graph avoids formatting-only diffs.
+
+- Prevent partial installs when a plugin or shard fails to download or verify. uapkg prepares the full dependency graph before replacing installed packages or updating `uapkg.lock`.
+
+- Recover managed plugins, local links, shard files and receipts together with the manifest and lockfile after an interrupted install. Run `uapkg install` to resume recovery. uapkg preserves conflicting edits and keeps the journal until rollback finishes.
+
+- Identify the file and operation that failed during installation. Report distinct restoration and cleanup failures alongside the original error. JSON diagnostics include the transaction phase, affected paths and filesystem error code when available.
+
 ## 1.11.9
 
 ## 1.11.8

@@ -111,6 +111,92 @@ describe('plugin peers in registry releases', () => {
     });
   });
 
+  it.each([undefined, '1.0.0', '1.1.0'])(
+    'reports the incompatible provider after a late edge narrows a satisfiable range (lock %s)',
+    async (locked) => {
+      const f = fixture({
+        apivot: { '1.0.0': plugin('1.0.0'), '1.1.0': plugin('4.0.0') },
+        tools,
+        zvia: { '1.0.0': entry({ apivot: '1.1.0' }) },
+      });
+      const previousLockfile = locked
+        ? lock({ apivot: locked, tools: locked === '1.0.0' ? '1.0.0' : '4.0.0' })
+        : undefined;
+      const deps = { apivot: '^1', tools: '1.0.0', zvia: '1.0.0' };
+      const result = await resolve(f, deps, { previousLockfile });
+      expect(result).toMatchObject({
+        ok: false,
+        diagnostics: [
+          {
+            code: 'VERSION_CONFLICT',
+            data: {
+              packageName: 'tools',
+              versions: ['1.0.0', '4.0.0'],
+              requirements: [
+                { consumer: 'game', range: '1.0.0' },
+                { consumer: 'apivot@1.1.0', range: '4.0.0', peer: true },
+              ],
+            },
+          },
+        ],
+      });
+      expect(result.diagnostics[0]?.message).toContain('game requires tools 1.0.0');
+      expect(result.diagnostics[0]?.message).toContain('apivot@1.1.0 requires tools 4.0.0 as a peer dependency');
+      expect(selected(await resolve(f, { ...deps, tools: '4.0.0' }, { previousLockfile }))).toEqual({
+        apivot: '1.1.0',
+        tools: '4.0.0',
+        zvia: '1.0.0',
+      });
+    },
+  );
+
+  it('retains a nested failure across several levels of rejected trial assignments', async () => {
+    const f = fixture({
+      alpha: { '1.0.0': entry(), '1.1.0': entry() },
+      beta: { '1.0.0': entry(), '1.1.0': entry({ leaf: '*' }) },
+      leaf: { '1.0.0': plugin('4.0.0') },
+      tools,
+      zvia: { '1.0.0': entry({ alpha: '1.1.0', beta: '1.1.0' }) },
+    });
+    const previousLockfile = lock({ alpha: '1.0.0', beta: '1.0.0', tools: '1.0.0' });
+    const result = await resolve(f, { alpha: '^1', beta: '^1', tools: '1.0.0', zvia: '*' }, { previousLockfile });
+    expect(result.diagnostics).toMatchObject([
+      { code: 'VERSION_CONFLICT', data: { packageName: 'tools', versions: ['1.0.0', '4.0.0'] } },
+    ]);
+    expect(result.diagnostics[0]?.message).toContain('leaf@1.0.0');
+  });
+
+  it('includes an exact command pin when the declared ranges would intersect without it', async () => {
+    const f = fixture({ client: { '1.0.0': plugin('4.0.0') }, tools });
+    const result = await resolve(f, { client: '*', tools: '*' }, { requiredVersions: { tools: '1.0.0' } });
+    expect(result.diagnostics).toMatchObject([
+      { code: 'VERSION_CONFLICT', data: { packageName: 'tools', versions: ['4.0.0', '1.0.0'] } },
+    ]);
+    expect(result.diagnostics[0]?.message).toContain('The command requires tools 1.0.0');
+  });
+
+  it('identifies exact build variants and reports a shared peer edge only once', async () => {
+    const f = fixture({
+      left: { '1.0.0': entry({ shared: '*' }) },
+      right: { '1.0.0': entry({ shared: '*' }) },
+      shared: { '1.0.0': plugin('1.0.0+other') },
+      tools: { '1.0.0+game': entry(), '1.0.0+other': entry() },
+    });
+    const result = await resolve(f, { left: '*', right: '*', tools: '1.0.0+game' });
+    expect(result.diagnostics).toMatchObject([
+      {
+        code: 'VERSION_CONFLICT',
+        data: {
+          versions: ['1.0.0+game', '1.0.0+other'],
+          requirements: [
+            { consumer: 'game', range: '1.0.0+game' },
+            { consumer: 'shared@1.0.0', range: '1.0.0+other', peer: true },
+          ],
+        },
+      },
+    ]);
+  });
+
   it('rejects a transitive peer that resolves to a shard', async () => {
     const f = fixture({ client: { '1.0.0': plugin('^1') }, tools }, { tools: 'shard' });
     expect(await resolve(f, { client: '*' })).toMatchObject({

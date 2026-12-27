@@ -1,6 +1,6 @@
 {
   "name": "@uapkg/pack",
-  "version": "1.11.9",
+  "version": "1.11.10",
   "engines": {
     "node": ">=22"
   },

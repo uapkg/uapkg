@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { relative, resolve, sep } from 'node:path';
 import { cp, lstat, readdir, rm, stat, unlink } from 'node:fs/promises';
 import { projectStateDirectory } from '@uapkg/common';
@@ -5,7 +6,15 @@ import { PackageNameSchema, type PackageName } from '@uapkg/common-schema';
 import { assertPatchOutsidePluginDirectories, patchBase, prepareWorkspace } from '@uapkg/package-manifest';
 import { applyLockedPatch, applyPluginPatch, handlePatchConflict } from '#installer/patch/ApplyPluginPatch.ts';
 import type { ConfigInstance } from '@uapkg/config';
-import { type Diagnostic, DiagnosticBag, ok, type Result } from '@uapkg/diagnostics';
+import {
+  createExtractionFailedDiagnostic,
+  type Diagnostic,
+  DiagnosticBag,
+  TransactionFailure,
+  reportRecoveryFailure,
+  ok,
+  type Result,
+} from '@uapkg/diagnostics';
 import {
   defaultPluginInstallPath,
   SHARD_MANAGED_PATHS,
@@ -23,7 +32,9 @@ import type {
   PackageInstallOutcome,
   VerifiedRelease,
 } from '#installer/contracts/InstallerTypes.ts';
-import { VerifiedReleaseStore } from '#installer/core/VerifiedReleaseStore.ts';
+import { InstallContext } from '#installer/core/InstallContext.ts';
+import { finishInstall, recoverInstallTransactions } from '#installer/core/InstallTransaction.ts';
+import { VerifiedReleaseStore, ArchiveCacheError, cachedArchiveStat } from '#installer/core/VerifiedReleaseStore.ts';
 import { recoveryError, sameLockedSource } from '#installer/core/ReceiptRecovery.ts';
 import type { DownloadStatusSnapshot } from '#installer/contracts/StatusStreamTypes.ts';
 import { NoMarkerPolicy } from '#installer/safety/NoMarkerPolicy.ts';
@@ -44,12 +55,17 @@ import {
 } from '#installer/core/LocalPluginCheckout.ts';
 import { InstallPlanner } from '#installer/core/InstallPlanner.ts';
 import { IntegrityVerifier } from '#installer/core/IntegrityVerifier.ts';
-import { PackageDownloader } from '#installer/core/PackageDownloader.ts';
+import { DownloadFailure, PackageDownloader } from '#installer/core/PackageDownloader.ts';
 import { PackageExtractor } from '#installer/core/PackageExtractor.ts';
 import { PackageRemover } from '#installer/core/PackageRemover.ts';
 
 import { workspaceInstallPath } from '#installer/core/WorkspaceInstallPath.ts';
-import { changePluginTree, PluginTreeConflict, type OwnedFiles } from '#installer/core/ManagedPluginTree.ts';
+import {
+  changePluginTree,
+  packageFiles,
+  PluginTreeConflict,
+  type OwnedFiles,
+} from '#installer/core/ManagedPluginTree.ts';
 import { PluginMountRecoveryConflict } from '#installer/core/IsolatedPlugin.ts';
 import { recoverPluginTransactions } from '#installer/core/PluginTransaction.ts';
 import {
@@ -90,14 +106,27 @@ function unwrap<T>(result: Result<T>): T {
 
 function pluginRecoveryFailure(packageName: string, path: string, cause: unknown): Result<never> {
   const diagnostics = new DiagnosticBag();
+  if (cause instanceof DownloadFailure) return diagnostics.mergeArray(cause.diagnostics).toFailure();
   diagnostics.addError('PLUGIN_RECEIPT_RECOVERY_FAILED', recoveryError(path, cause).message, { packageName, path });
   return diagnostics.toFailure();
 }
 
 interface ExecutionRuntime {
+  transaction?: InstallContext;
+  check?: (path: string) => void;
+  preserved?: string[];
   readonly descriptors: Map<string, string>;
   readonly slots: SlotTable;
   readonly stream: StatusStream;
+}
+
+class ActivationFailure extends Error {
+  constructor(
+    readonly packageName: string,
+    readonly diagnostics: readonly Diagnostic[],
+  ) {
+    super(diagnostics.map((d) => d.message).join(' '));
+  }
 }
 
 export interface InstallerConstructorOptions {
@@ -114,10 +143,9 @@ export interface InstallerConstructorOptions {
  *   - execute(lockfile, previous?) → Result<InstallReport>
  *   - getStatusStream() → AsyncIterable<DownloadStatusSnapshot>
  *
- * Installation is verification-gated and partial: a package activates only
- * after exact byte-size, SHA-256, and packaged-manifest claims verification,
- * its outgoing dependency edges are trusted only after it verifies, and a
- * failed branch is reported without blocking unrelated verified branches.
+ * Admit children only after exact byte-size, SHA-256 and packaged-manifest
+ * verification. Prepare independent branches concurrently. No managed package
+ * activates until the entire required graph is ready.
  *
  * Concurrency is read from `network.maxConcurrentDownloads` in config;
  * retries/timeout from `network.retries` / `network.timeout`.
@@ -303,10 +331,7 @@ export class Installer {
   }
 
   private async verifiedCachedArchive(release: VerifiedRelease, claims: ClaimsVerificationInput): Promise<boolean> {
-    const exists = await stat(release.archivePath).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error;
-      return undefined;
-    });
+    const exists = await cachedArchiveStat(release);
     if (!exists?.isFile()) return false;
     const integrity = await this.verifier.verify(claims.packageName, release.archivePath, release.integrity);
     return integrity.ok && (await this.claimsVerifier.verify(claims)).ok;
@@ -466,17 +491,12 @@ export class Installer {
             `Registry "${entry.registry}" changed the source for ${name}@${entry.version}. Retry with --force to verify and use its current archive.`,
           );
       } else {
-        const cached = await stat(release.archivePath).catch((err: NodeJS.ErrnoException) => {
-          if (err.code !== 'ENOENT') throw err;
-          return undefined;
-        });
+        const cached = await cachedArchiveStat(release);
         if (!cached || !(await this.verifyRegistryArchive(input, entry.integrity, cached.size)).ok) {
-          const downloaded = unwrap(
-            await this.downloader.download(name, meta.downloadUrl, {
-              retries: this.readNumber('network.retries', 2),
-              timeoutMs: this.readNumber('network.timeout', 300) * 1000,
-            }),
-          );
+          const downloaded = await this.downloader.downloadOrThrow(name, meta.downloadUrl, {
+            retries: this.readNumber('network.retries', 2),
+            timeoutMs: this.readNumber('network.timeout', 300) * 1000,
+          });
           try {
             unwrap(
               await this.verifyRegistryArchive(
@@ -567,7 +587,91 @@ export class Installer {
     this.pendingRuntime = undefined;
     this.stream = runtime.stream;
     try {
-      return await this.executePlan(lockfile, previousLockfile, options, runtime, maxConcurrent);
+      const result = await this.executePlan(lockfile, previousLockfile, options, runtime, maxConcurrent).catch(
+        (error: unknown) => this.unexpectedFailure('workspace', error),
+      );
+      const tx = runtime.transaction;
+      if (!tx) return result;
+      const complete =
+        result.ok &&
+        !result.value.failed.length &&
+        !result.value.skipped.length &&
+        !result.value.incompleteClosure.length;
+      const preserved = runtime.preserved ?? [];
+      const rollbackDiagnostics = result.diagnostics.filter(
+        (d) => !['PLUGIN_RECEIPT_RECOVERED', 'SHARD_RECEIPT_RECOVERED'].includes(d.code),
+      );
+      let committed: boolean;
+      let decisionError: TransactionFailure | undefined;
+      if (complete) {
+        try {
+          await tx.commit();
+        } catch (error) {
+          decisionError = TransactionFailure.at(
+            {
+              participant: 'installation',
+              phase: 'commit',
+              operation: 'commit the installation in',
+              filePath: tx.directory,
+              journalPath: tx.directory,
+            },
+            error,
+          );
+        }
+      }
+      try {
+        committed = await finishInstall(options.manifestRoot, tx.directory, preserved, runtime.check);
+      } catch (error) {
+        const bag = new DiagnosticBag().mergeArray(rollbackDiagnostics);
+        if (decisionError) bag.mergeArray(decisionError.diagnostics);
+        if (error instanceof PluginMountRecoveryConflict) bag.add(error.diagnostic);
+        reportRecoveryFailure(bag, options.manifestRoot, error, tx.directory);
+        return bag.toFailure();
+      }
+      if (committed) for (const observe of tx.observations) observe();
+      const reported = committed ? result.diagnostics : rollbackDiagnostics;
+      if (!result.ok || decisionError) {
+        const bag = new DiagnosticBag().mergeArray(reported);
+        if (decisionError) bag.mergeArray(decisionError.diagnostics);
+        if (!tx.published && !committed) return bag.toFailure();
+        bag.addInfo(
+          committed ? 'INSTALL_COMMITTED' : 'INSTALL_ROLLED_BACK',
+          committed
+            ? 'Package activation committed. Retry "uapkg install" to finish setup.'
+            : 'No installation changes were committed. The previous managed installation is intact.',
+          { workspace: options.manifestRoot },
+        );
+        return bag.toFailure();
+      }
+      const report = result.value;
+      if (committed)
+        return ok(
+          {
+            ...report,
+            transaction: 'committed' as const,
+            ...(preserved.length && { preservedPaths: preserved.sort() }),
+          },
+          result.diagnostics,
+        );
+      return ok(
+        {
+          ...report,
+          transaction: tx.published ? ('rolled_back' as const) : ('unchanged' as const),
+          prepared: report.installed,
+          installed: [],
+          verifiedReleases: [],
+          linkedPlugins: [],
+          deferredRemovals: report.plan.actions.filter((a) => a.type === 'remove').map((a) => a.packageName),
+          outcomes: report.outcomes.map((o) =>
+            o.status === 'installed'
+              ? { ...o, status: 'prepared' as const }
+              : o.status === 'removed'
+                ? { ...o, status: 'removal_deferred' as const }
+                : o,
+          ),
+        },
+        reported,
+      );
     } finally {
       // Closing the stream lets the CLI finish reading progress and report the result, including a planning error.
       runtime.stream.close();
@@ -597,6 +701,7 @@ export class Installer {
         lockfile,
         previousLockfile,
       ));
+      await recoverInstallTransactions(options.manifestRoot, options.dryRun);
       await recoverShardTransactions(options.manifestRoot, options.dryRun ? 'preview' : 'install');
       if (!options.dryRun) await recoverPluginTransactions(options.manifestRoot, assertManaged);
       if (!options.dryRun) await recoverMountTransactions(options.manifestRoot, assertManaged, preservedPaths);
@@ -605,6 +710,10 @@ export class Installer {
     } catch (error) {
       if (error instanceof VendorSourceError || error instanceof PluginMountRecoveryConflict)
         return bag.add(error.diagnostic).toFailure();
+      if (error instanceof TransactionFailure) {
+        reportRecoveryFailure(bag, options.manifestRoot, error);
+        return bag.toFailure();
+      }
       return this.unexpectedFailure('plugin state', error);
     }
     const links = new LocalPluginLinks(new PluginLinkVisibility(options.manifestRoot));
@@ -843,7 +952,12 @@ export class Installer {
       return this.unexpectedFailure('project state', error);
     }
 
-    // 4. Execute under concurrency limit with verification-gated waves.
+    // 4. Prepare private snapshots in verification-gated waves. Mutations are
+    // queued, including receipts, removals and transitions to or from local sources.
+    const tx = await InstallContext.create(options.manifestRoot);
+    runtime.transaction = tx;
+    runtime.check = assertManaged;
+    runtime.preserved = preservedPaths;
     const limit = pLimit(maxConcurrent);
     const retries = this.readNumber('network.retries', 2);
     const timeoutSeconds = this.readNumber('network.timeout', 300);
@@ -894,26 +1008,25 @@ export class Installer {
             const plugin = state?.local;
             if (plugin) {
               const name = action.packageName;
-              const result = await this.withManagedEntry(options.manifestRoot, name, async () => {
-                await activateLocalPlugin(
-                  options.manifestRoot,
-                  name,
-                  action.path,
-                  lockfile.packages[name],
-                  plugin,
-                  mounts.get(name),
-                  preservedPaths,
-                );
-                if (orphaned.has(name)) await this.releases.forget(options.manifestRoot, name);
-                return ok(undefined);
+              tx.sources.set(name, plugin.source);
+              tx.defer(name, async () => {
+                const result = await this.withManagedEntry(options.manifestRoot, name, async () => {
+                  await activateLocalPlugin(
+                    options.manifestRoot,
+                    name,
+                    action.path,
+                    lockfile.packages[name],
+                    plugin,
+                    mounts.get(name),
+                    preservedPaths,
+                  );
+                  if (orphaned.has(name)) await this.releases.forget(options.manifestRoot, name);
+                  return ok(undefined);
+                });
+                if (!result.ok) throw new ActivationFailure(name, result.diagnostics);
               });
-              if (result.ok) {
-                verified.add(name);
-                outcomes.set(name, action.type === 'unchanged' ? 'unchanged' : 'installed');
-              } else {
-                outcomes.set(name, 'failed');
-                failureDiagnostics.push(...result.diagnostics);
-              }
+              verified.add(name);
+              outcomes.set(name, action.type === 'unchanged' ? 'unchanged' : 'installed');
               return;
             }
             const checkout = state?.checkout;
@@ -925,21 +1038,31 @@ export class Installer {
                   action.packageName,
                   options.manifest,
                 );
-                const linked = await links.link(
-                  {
-                    workspace: options.manifestRoot,
-                    lockfile,
-                    name: action.packageName,
-                    installPath: action.path,
-                    manifest: options.manifest,
-                    force: options.force,
-                    automatic: true,
-                    expectedDescriptor: reference.descriptor,
-                    upstream: reference.upstream,
-                  },
-                  checkout.local,
-                );
-                preservedPaths.push(...linked.preservedPaths);
+                tx.sources.set(action.packageName, resolve(options.manifestRoot, checkout.local));
+                tx.defer(action.packageName, async () => {
+                  try {
+                    const linked = await links.link(
+                      {
+                        workspace: options.manifestRoot,
+                        lockfile,
+                        name: action.packageName,
+                        installPath: action.path,
+                        manifest: options.manifest,
+                        force: options.force,
+                        automatic: true,
+                        expectedDescriptor: reference.descriptor,
+                        upstream: reference.upstream,
+                      },
+                      checkout.local,
+                    );
+                    preservedPaths.push(...linked.preservedPaths);
+                  } catch (error) {
+                    throw new ActivationFailure(
+                      action.packageName,
+                      this.unexpectedFailure(action.packageName, error).diagnostics,
+                    );
+                  }
+                });
                 verified.add(action.packageName);
                 outcomes.set(action.packageName, 'unchanged');
               } catch (error) {
@@ -951,36 +1074,55 @@ export class Installer {
             if (state?.restoreIdentity) {
               const name = action.packageName;
               try {
-                const restored = await links.unlink(
-                  {
-                    workspace: options.manifestRoot,
-                    name,
-                    lockfile,
-                    manifest: options.manifest,
-                    installPath: action.path,
-                    automatic: true,
-                    restoreIdentity: state.restoreIdentity,
+                const stagedFiles = await this.withLockedPluginSnapshot(
+                  options.manifestRoot,
+                  lockfile,
+                  name,
+                  async (root, release) => {
+                    await this.checkDescriptor(runtime, name, root);
+                    const saved = tx.stage();
+                    await cp(root, saved, { recursive: true });
+                    tx.sources.set(name, saved);
+                    releases.set(name, release);
+                    return packageFiles(root);
                   },
-                  undefined,
-                  (use) =>
-                    this.withLockedPluginSnapshot(
-                      options.manifestRoot,
-                      lockfile,
-                      name,
-                      async (root, release) => {
-                        await this.checkDescriptor(runtime, name, root);
-                        await use(root, release);
-                        releases.set(name, release);
-                      },
-                      action.path,
-                    ),
-                  async () => {},
+                  action.path,
                 );
-                bag.mergeArray(restored.warnings);
+                tx.defer(name, async () => {
+                  try {
+                    if (!isDeepStrictEqual(await packageFiles(tx.sources.get(name)!), stagedFiles))
+                      throw new Error('The staged plugin changed: ' + name);
+                    const restored = await links.unlink(
+                      {
+                        workspace: options.manifestRoot,
+                        name,
+                        lockfile,
+                        manifest: options.manifest,
+                        installPath: action.path,
+                        automatic: true,
+                        restoreIdentity: state.restoreIdentity,
+                      },
+                      undefined,
+                      (use) => use(tx.sources.get(name)!, releases.get(name)!),
+                      async () => {},
+                    );
+                    bag.mergeArray(restored.warnings);
+                  } catch (error) {
+                    const failure = new DiagnosticBag();
+                    failure.addError('PLUGIN_LINK_FAILED', 'Cannot restore ' + name + ': ' + String(error), {
+                      packageName: name,
+                    });
+                    throw new ActivationFailure(name, failure.toFailure().diagnostics);
+                  }
+                });
                 verified.add(name);
                 outcomes.set(name, 'installed');
               } catch (error) {
                 outcomes.set(name, 'failed');
+                if (error instanceof DownloadFailure) {
+                  failureDiagnostics.push(...error.diagnostics);
+                  return;
+                }
                 const failure = new DiagnosticBag();
                 failure.addError('PLUGIN_LINK_FAILED', 'Cannot restore ' + name + ': ' + String(error), {
                   packageName: name,
@@ -1058,7 +1200,7 @@ export class Installer {
     }
 
     // Cleanup is destructive. Receipts for deferred or failed removals survive the changed lockfile.
-    let cleanupAllowed = ![...outcomes.values()].some(
+    const cleanupAllowed = ![...outcomes.values()].some(
       (status) => status === 'failed' || status === 'skipped_no_verified_parent',
     );
     for (const action of allowedActions) {
@@ -1074,19 +1216,18 @@ export class Installer {
         );
         continue;
       }
-      const result = await this.withManagedEntry(options.manifestRoot, action.packageName, async () => {
-        if (!action.local) return this.executeRemove(options.manifestRoot, action, runtime);
-        const mount = mounts.get(action.packageName);
-        if (mount) await removeMount(options.manifestRoot, mount, preservedPaths);
-        return ok(undefined);
+      tx.defer(action.packageName, async () => {
+        const result = await this.withManagedEntry(options.manifestRoot, action.packageName, async () => {
+          if (!action.local) return this.executeRemove(options.manifestRoot, action, runtime);
+          const mount = mounts.get(action.packageName);
+          if (mount) await removeMount(options.manifestRoot, mount, preservedPaths);
+          return ok(undefined);
+        });
+        if (!result.ok) throw new ActivationFailure(action.packageName, result.diagnostics);
       });
-      outcomes.set(action.packageName, result.ok ? 'removed' : 'failed');
-      if (!result.ok) {
-        failureDiagnostics.push(...result.diagnostics);
-        cleanupAllowed = false;
-      }
+      outcomes.set(action.packageName, 'removed');
     }
-    const linkedPlugins = [];
+    const linkedPlugins: NonNullable<InstallReport['linkedPlugins']>[number][] = [];
     for (const [name, state] of diskResult.value) {
       const linked = state.local ?? state.checkout;
       if (linked && verified.has(name)) {
@@ -1103,20 +1244,28 @@ export class Installer {
     const results = this.buildReport(plan, outcomes, edges, verified, releases);
     if (cleanupAllowed) {
       try {
-        const warnings = await installShards(
-          this.deps.registryCore,
-          lockfile,
-          previousLockfile,
-          options,
-          [...results.verifiedReleases, ...linkedPlugins],
-          net,
-          linkedShards,
-          { enabled: this.deps.config.get('install.shardIndexing') !== false, diagnostics: bag },
-          { ignored: ignoredPatchFailures, bag },
+        const warnings = await tx.publish(() =>
+          installShards(
+            this.deps.registryCore,
+            lockfile,
+            previousLockfile,
+            options,
+            [...results.verifiedReleases, ...linkedPlugins],
+            net,
+            linkedShards,
+            { enabled: this.deps.config.get('install.shardIndexing') !== false, diagnostics: bag },
+            { ignored: ignoredPatchFailures, bag },
+          ),
         );
         for (const warning of warnings) bag.addWarning('SHARD_MODIFIED', warning, {});
       } catch (error) {
-        if (!bag.hasErrors())
+        if (error instanceof ActivationFailure) {
+          outcomes.set(error.packageName, 'failed');
+          verified.delete(error.packageName);
+          return ok(this.buildReport(plan, outcomes, edges, verified, releases), [...error.diagnostics, ...bag.all()]);
+        }
+        if (error instanceof TransactionFailure) bag.mergeArray(error.diagnostics);
+        else
           bag.addError('SHARD_INSTALL_FAILED', error instanceof Error ? error.message : String(error), {
             workspace: options.manifestRoot,
           });
@@ -1304,7 +1453,24 @@ export class Installer {
         packageName,
         async (root, release) => {
           await this.checkDescriptor(runtime, packageName, root);
-          await this.releases.recover(workspace, release, root, identity);
+          const tx = runtime.transaction!;
+          const expected = await this.releases.verifyRecovery(workspace, release, root, identity);
+          const source = tx.stage();
+          await cp(root, source, { recursive: true });
+          tx.defer(packageName, async () => {
+            try {
+              if (!isDeepStrictEqual(await packageFiles(source), expected))
+                throw new Error('The staged plugin changed: ' + packageName);
+              await withManagedPluginEntry(workspace, packageName, () =>
+                this.releases.recover(workspace, release, source, identity),
+              );
+            } catch (error) {
+              throw new ActivationFailure(
+                packageName,
+                pluginRecoveryFailure(packageName, resolve(workspace, path), error).diagnostics,
+              );
+            }
+          });
           const bag = new DiagnosticBag();
           bag.addWarning(
             'PLUGIN_RECEIPT_RECOVERED',
@@ -1379,26 +1545,42 @@ export class Installer {
       await this.checkDescriptor(runtime, action.packageName, root);
       return ok(undefined);
     };
+    const tx = runtime.transaction!;
+    const stage = tx.stage();
+    const queue = (files: OwnedFiles) => {
+      tx.sources.set(action.packageName, stage);
+      tx.defer(action.packageName, async () => {
+        const result = await this.withManagedEntry(manifestRoot, action.packageName, async () => {
+          try {
+            if (previousMount) await removeMount(manifestRoot, previousMount, preservedPaths);
+            const target = await workspaceInstallPath(manifestRoot, action.path);
+            const old = await this.releases.ownedFiles(manifestRoot, action.packageName, action.path);
+            await changePluginTree(
+              target,
+              old,
+              stage,
+              (inventory) => this.releases.record(manifestRoot, activated, inventory),
+              undefined,
+              { workspace: manifestRoot, packageName: action.packageName, expected: files },
+            );
+            return ok(undefined);
+          } catch (error) {
+            const failure = new DiagnosticBag();
+            failure.add(createExtractionFailedDiagnostic(action.packageName, action.path, String(error)));
+            return failure.toFailure();
+          }
+        });
+        if (!result.ok) throw new ActivationFailure(action.packageName, result.diagnostics);
+      });
+    };
     let downloadedPath: string | undefined;
     try {
       if (action.git) {
         const installed = await this.releases.withSnapshot(release, async (root) => {
           const prepared = await prepare(root);
           if (!prepared.ok) return prepared;
-          if (previousMount) await removeMount(manifestRoot, previousMount, preservedPaths);
-          const target = await workspaceInstallPath(manifestRoot, action.path);
-          const old = await this.releases.ownedFiles(manifestRoot, action.packageName, action.path);
-          await changePluginTree(
-            target,
-            old,
-            root,
-            (files) => this.releases.record(manifestRoot, activated, files),
-            undefined,
-            {
-              workspace: manifestRoot,
-              packageName: action.packageName,
-            },
-          );
+          await cp(root, stage, { recursive: true });
+          queue(await packageFiles(stage));
           return ok(activated, diagnostics.all());
         });
         if (!installed.ok) {
@@ -1471,32 +1653,34 @@ export class Installer {
           : undefined;
       if (observed) this.observe({ type: 'package.download', ...observed });
 
-      // Extract (activation) — only after every verification passed.
+      // Extract verified bytes privately. Publication waits for every branch.
       slots.update(slotId, { state: 'extracting' });
       stream.publish();
       await this.releases.keepArchive(release, dl.value.tempPath);
-      if (previousMount) await removeMount(manifestRoot, previousMount, preservedPaths);
-      const owned = await this.releases.ownedFiles(manifestRoot, action.packageName, action.path);
       const ex = await this.extractor.extract(
         action.packageName,
         dl.value.tempPath,
         manifestRoot,
         action.path,
-        owned,
+        undefined,
         prepare,
-        (files) => this.releases.record(manifestRoot, activated, files),
+        undefined,
+        stage,
       );
       if (!ex.ok) {
         failSlot();
         return ex as Result<never>;
       }
+      queue(ex.value);
       if (observed)
-        this.observe({
-          type: 'package.install',
-          ...observed,
-          dependencyType,
-          cacheHit: false,
-        });
+        tx.observations.push(() =>
+          this.observe({
+            type: 'package.install',
+            ...observed,
+            dependencyType,
+            cacheHit: false,
+          }),
+        );
 
       if (action.sizeBytes) slots.addBytesDone(action.sizeBytes);
       slots.update(slotId, { state: 'done' });
@@ -1529,7 +1713,9 @@ export class Installer {
 
   private unexpectedFailure(packageName: string, err: unknown): Result<never> {
     const bag = new DiagnosticBag();
-    if (err instanceof PluginLinkDuplicateError) return bag.add(err.diagnostic).toFailure();
+    if (err instanceof DownloadFailure) return bag.mergeArray(err.diagnostics).toFailure();
+    if (err instanceof PluginLinkDuplicateError || err instanceof ArchiveCacheError)
+      return bag.add(err.diagnostic).toFailure();
     bag.addError(
       'INSTALL_UNEXPECTED_ERROR',
       `Unexpected installer error for "${packageName}": ${err instanceof Error ? err.message : String(err)}`,

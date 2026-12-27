@@ -180,6 +180,7 @@ export class Resolver {
       locals,
       overrides,
       sources,
+      manifest.name,
     );
     if (
       options.previousLockfile &&

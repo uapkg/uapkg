@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vite-plus/test';
+import { stableStringify } from '@uapkg/common';
 import { PackageNameSchema } from '@uapkg/common-schema';
 import { parsePluginPatch, patchHash, serializePluginPatch } from '@uapkg/package-manifest';
 import type { PatchSelection } from '@uapkg/installer';
@@ -203,6 +204,7 @@ it.each(['registry', 'git'])(
     });
     const lockText = JSON.stringify({
       lockfileVersion: 3,
+      extra: ['z', 'a'],
       packages: {
         mesh: {
           registry: 'default',
@@ -258,7 +260,10 @@ it.each(['registry', 'git'])(
     expect(await run(selection)).toMatchObject({ ...expected, removed: true });
     const updated = await readFile(patch, 'utf8');
     expect(parsePluginPatch(updated).files).toEqual([added[1]]);
-    const updatedLock = JSON.parse(await readFile(join(cwd, 'uapkg.lock'), 'utf8'));
+    const updatedText = await readFile(join(cwd, 'uapkg.lock'), 'utf8');
+    const updatedLock = JSON.parse(updatedText);
+    expect(updatedLock.extra).toEqual(['z', 'a']);
+    expect(updatedText).toBe(stableStringify(updatedLock, 2) + '\n');
     expect(updatedLock.packages.mesh.patch).toMatchObject({
       digest: patchHash(updated),
       binaryDigests: parsePluginPatch(updated).binaryDigests,

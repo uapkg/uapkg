@@ -1,3 +1,4 @@
+import { fileIdentityOf, isFileIdentity } from '#installer/core/FileIdentity.ts';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, lstat, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
@@ -45,7 +46,7 @@ async function file(path: string) {
   if (!info) return;
   if (!info.isFile()) throw new Error('Expected a regular file at ' + path);
   // The creation time of a file moved onto an existing name can change on Windows.
-  const id = info.dev + ':' + info.ino;
+  const id = fileIdentityOf(info);
   const bytes = await readFile(path);
   const after = await lstat(path, { bigint: true });
   if (!after.isFile() || after.dev !== info.dev || after.ino !== info.ino) conflict(path);
@@ -84,7 +85,6 @@ export async function previousInventory(root: string) {
 }
 
 const hash = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
-const identity = (value: unknown) => typeof value === 'string' && /^\d+:\d+$/.test(value);
 
 export async function pendingVendor(root: string): Promise<Journal | undefined> {
   const base = await projectTransactionsDirectory(root, false);
@@ -115,13 +115,13 @@ export async function pendingVendor(root: string): Promise<Journal | undefined> 
         !data.pinBase.generated.every((key) => typeof key === 'string'))) ||
     !hash(data.project) ||
     !hash(data.lock) ||
-    (data.previous !== null && (!identity(data.previous?.id) || !hash(data.previous?.hash))) ||
+    (data.previous !== null && (!isFileIdentity(data.previous?.id) || !hash(data.previous?.hash))) ||
     (data.phase === 'ready'
       ? data.operation === 'remove'
         ? data.next !== null
         : !hash(data.next)
       : data.next !== undefined) ||
-    (data.staged !== undefined && (data.phase !== 'ready' || !data.next || !identity(data.staged)))
+    (data.staged !== undefined && (data.phase !== 'ready' || !data.next || !isFileIdentity(data.staged)))
   )
     throw new Error('Invalid vendor transaction at ' + join(base, name));
   return { id: journalName.exec(name)![1]!, data, text };

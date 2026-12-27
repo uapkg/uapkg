@@ -10,6 +10,7 @@ import type { RegistryCore } from '@uapkg/registry-core';
 import {
   LockfileSync,
   LockfileSyncValidator,
+  LockfileWriter,
   OutdatedChecker,
   Resolver,
   WhyGraph,
@@ -161,6 +162,20 @@ it('resolves member roots and their dependencies without adding optional plugins
     why.explain(resolved, PackageNameSchema.parse('counter'), 'dormant').paths[0]?.path.map((e) => e.name),
   ).toEqual(['dormant', 'counter']);
   expect(await frozenIssues(lock)).toEqual([]);
+});
+
+it('writes identical bytes for a parsed workspace lock and a fresh graph after a catalog round trip', async () => {
+  const { lock } = await graph();
+  const { lock: changed } = await graph(
+    { previousLockfile: lock },
+    { ...declaration, catalog: { ...declaration.catalog, counter: '^1' } },
+  );
+  expect(changed.workspaces?.catalogs.default?.counter?.version).toBe('1.0.0');
+  const restored = await graph({ previousLockfile: changed });
+  const rebuilt = new LockfileSync().buildLockfile(restored.graph);
+  const writer = new LockfileWriter();
+  expect(JSON.parse(writer.serialize(rebuilt))).toEqual(lock);
+  expect(writer.serialize(rebuilt)).toBe(writer.serialize(lock));
 });
 
 it('keeps a single catalog pin across targeted updates, including dormant members and nested shards', async () => {

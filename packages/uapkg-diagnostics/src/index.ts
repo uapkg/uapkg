@@ -5,6 +5,13 @@
 export type { DiagnosticBase, DiagnosticEmitPolicy } from '#diagnostics/base/Diagnostic.ts';
 export { createDiagnostic } from '#diagnostics/base/Diagnostic.ts';
 export { DiagnosticBag } from '#diagnostics/base/DiagnosticBag.ts';
+export {
+  type TransactionFailureData,
+  type TransactionOperation,
+  TransactionFailure,
+  transactionStep,
+  reportRecoveryFailure,
+} from '#diagnostics/installer/TransactionFailure.ts';
 export { createDiagnosticFingerprint } from '#diagnostics/base/DiagnosticFingerprint.ts';
 // Base primitives
 export type { DiagnosticLevel } from '#diagnostics/base/DiagnosticLevel.ts';
@@ -57,6 +64,7 @@ export {
 // --- Installer family ---
 export type {
   DiskRemoveFailedDiagnostic,
+  DownloadStage,
   DownloadFailedDiagnostic,
   DownloadHttpStatusDiagnostic,
   ExtractionFailedDiagnostic,

@@ -85,6 +85,8 @@ function ManifestReadError({ diagnostic }: DiagnosticBodyProps): ReactElement {
 
 function ManifestWriteError({ diagnostic }: DiagnosticBodyProps): ReactElement {
   const data = (diagnostic as ManifestWriteErrorDiagnostic).data;
+  // The transaction message already names the operation and includes the filesystem code.
+  if (data.operation) return <Text>{diagnostic.message}</Text>;
   return (
     <Box flexDirection="column">
       <Text>

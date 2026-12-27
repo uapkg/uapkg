@@ -91,6 +91,8 @@ export interface SearchSolution {
 interface SearchFailure {
   readonly diagnostics: readonly Diagnostic[];
   readonly involved: ReadonlySet<string>;
+  /** This trial assignment was rejected, but the demand still has viable candidates. */
+  readonly provisional?: boolean;
 }
 type SearchOutcome = { readonly solution: SearchSolution } | SearchFailure;
 
@@ -144,6 +146,7 @@ export class ResolutionSearch {
     readonly locals: ReadonlyMap<string, LocalPackage> = new Map(),
     private readonly overrides = new OverrideSelection(options.overrides),
     private readonly sources = new DependencySources(registryCore, options),
+    private readonly project = 'The project',
   ) {
     for (const [name, entry] of Object.entries(options.previousLockfile?.packages ?? {})) {
       if (entry.local === locals.get(name)?.local) this.previous.set(packageIdentity(entry.registry, name), entry);
@@ -188,9 +191,20 @@ export class ResolutionSearch {
         const candidates = this.candidates(demand, manifest.value, ignoreAge, lockOnly);
         const assigned = assignments.get(demand.key);
         if (candidates.length === 0 || (assigned !== undefined && !candidates.includes(assigned))) {
+          const provisional = candidates.length > 0;
+          const diagnostic = provisional
+            ? createVersionConflictDiagnostic(
+                demand.name,
+                [assigned!, candidates[0]!],
+                demand.registry,
+                this.requirements(demand, closure.demands, assignments),
+                assigned,
+              )
+            : this.conflict(demand, closure.demands, assignments, manifest.value);
           const failure = {
-            diagnostics: [this.conflict(demand, closure.demands, manifest.value)],
+            diagnostics: [diagnostic],
             involved: this.parents(demand, closure.demands),
+            provisional,
           };
           failed.set(state, failure);
           return failure;
@@ -230,14 +244,16 @@ export class ResolutionSearch {
           solution: { assignments, demands: closure.demands, edges: closure.edges, shardEdges: closure.shardEdges },
         };
       }
-      let firstFailure: readonly Diagnostic[] | undefined;
+      let bestFailure: SearchFailure | undefined;
       const involved = new Set<string>();
       for (const version of unresolved.candidates) {
         const next = new Map(assignments);
         next.set(unresolved.demand.key, version);
         const outcome = await search(next);
         if ('solution' in outcome) return outcome;
-        firstFailure ??= outcome.diagnostics;
+        // A late dependency can rule out a preferred lock without ruling out
+        // the package. Prefer the first actual blocker among explored branches.
+        if (!bestFailure || (bestFailure.provisional && !outcome.provisional)) bestFailure = outcome;
         // If changing this package's version cannot affect the conflict, return
         // to the package choice that introduced it.
         if (
@@ -249,7 +265,9 @@ export class ResolutionSearch {
       }
       for (const key of this.parents(unresolved.demand, closure.demands))
         if (key !== unresolved.demand.key) involved.add(key);
-      const failure = { diagnostics: firstFailure ?? [this.conflict(unresolved.demand, closure.demands)], involved };
+      // Every unresolved demand has at least one candidate. Preserve its best
+      // explanation separately from the union of parents used for pruning.
+      const failure = { ...bestFailure!, involved };
       failed.set(state, failure);
       return failure;
     };
@@ -774,7 +792,7 @@ export class ResolutionSearch {
       const entry = versionEntries(manifest.value)[version];
       if (!entry)
         return {
-          diagnostics: [this.conflict(demand, demands, manifest.value)],
+          diagnostics: [this.conflict(demand, demands, assignments, manifest.value)],
           involved: this.parents(demand, demands),
         };
       const member = local?.member ? demand.name : requirement.member;
@@ -938,12 +956,42 @@ export class ResolutionSearch {
     return [...potential].some((key) => involved.has(key) || names.has((JSON.parse(key) as [string, string])[1]));
   }
 
+  private requirements(
+    demand: PackageDemand,
+    demands: ReadonlyMap<string, PackageDemand>,
+    assignments: ReadonlyMap<string, string>,
+  ) {
+    const seen = new Set<string>();
+    const origins = [];
+    for (const item of demand.requirements) {
+      const parent = item.parent && demands.get(item.parent);
+      const consumer = parent ? `${parent.name}@${assignments.get(parent.key)}` : this.project;
+      const requirement = {
+        consumer,
+        range: item.range,
+        ...(item.peer && { peer: true }),
+        ...(item.selector && { override: item.selector }),
+      };
+      // The same edge can be reached through more than one root.
+      const key = JSON.stringify(requirement);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      origins.push(requirement);
+    }
+    const required = this.requiredVersion(demand);
+    if (required && !origins.some((item) => item.range === required)) {
+      origins.push({ consumer: 'The command', range: required });
+    }
+    return origins;
+  }
+
   private conflict(
     demand: PackageDemand,
     demands: ReadonlyMap<string, PackageDemand>,
-    manifest?: PackageRegistryManifest,
+    assignments: ReadonlyMap<string, string>,
+    manifest: PackageRegistryManifest,
   ): Diagnostic {
-    if (manifest?.kind === 'shard') return createPackageKindMismatchDiagnostic(demand.name, manifest.kind);
+    if (manifest.kind === 'shard') return createPackageKindMismatchDiagnostic(demand.name, manifest.kind);
     const local = this.locals.get(demand.name);
     const git = this.gitSnapshots.get(demand.key);
     if (local || git) {
@@ -996,8 +1044,9 @@ export class ResolutionSearch {
         );
       }
     }
-    const ranges = [...new Set(demand.requirements.map((requirement) => requirement.range))];
-    const versions = manifest ? Object.keys(manifest.versions) : [];
+    const requirements = this.requirements(demand, demands, assignments);
+    const ranges = [...new Set(requirements.map((requirement) => requirement.range))];
+    const versions = Object.keys(manifest.versions);
     if (this.options.frozen && !local && !demand.source && versions.some((v) => this.matches(demand, v))) {
       const previous = this.sources.lockedPlugin(demand.name);
       return frozenMismatch(
@@ -1007,16 +1056,15 @@ export class ResolutionSearch {
         previous?.local || previous?.git || previous?.registry !== demand.registry ? 'source' : 'version',
       );
     }
-    if (
-      ranges.length > 1 &&
-      versions.length > 0 &&
-      ranges.every((range) => this.policy.rankCandidates(versions, [range]).length > 0)
-    ) {
-      return createVersionConflictDiagnostic(
-        demand.name,
-        [...new Set(ranges.map((range) => this.policy.rankCandidates(versions, [range])[0]!))],
-        demand.registry,
-      );
+    if (ranges.length > 1 && versions.length > 0) {
+      const matches = ranges.map((range) => {
+        const exact = exactDeclaredVersion(range);
+        if (exact !== undefined) return versions.includes(exact) ? exact : undefined;
+        return this.policy.rankCandidates(versions, [range])[0];
+      });
+      if (matches.every((match) => match !== undefined) && new Set(matches).size > 1) {
+        return createVersionConflictDiagnostic(demand.name, [...new Set(matches)], demand.registry, requirements);
+      }
     }
     return createVersionNotFoundDiagnostic(demand.name, ranges.join(' & '), demand.registry, versions);
   }

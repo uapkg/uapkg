@@ -1,5 +1,6 @@
+import { entryIdentityOf } from '#installer/core/FileIdentity.ts';
+import { currentInstall } from '#installer/core/InstallContext.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
 import { cp, copyFile, link, lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -20,6 +21,12 @@ import {
 } from '@uapkg/common-schema';
 import { acquireGitSource, gitSnapshotIntegrity } from '@uapkg/package-manifest';
 import {
+  archiveDigest,
+  cachedArchiveMatches,
+  cachedArchiveStat,
+  keepVerifiedArchive,
+} from '#installer/core/ArchiveCache.ts';
+import {
   changedPluginEntries,
   isOwnedFiles,
   packageFiles,
@@ -31,18 +38,13 @@ import type { LockDependency } from '@uapkg/package-manifest-schema';
 import { extract } from 'tar';
 import type { VerifiedRelease } from '#installer/contracts/InstallerTypes.ts';
 
-async function digest(file: string): Promise<string> {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file)) hash.update(chunk);
-  return 'sha256:' + hash.digest('hex');
-}
-
+export { ArchiveCacheError, cachedArchiveStat } from '#installer/core/ArchiveCache.ts';
 export { installedReceiptPath };
 
 async function physicalLocation(workspace: string, target: string, expectedIdentity?: string): Promise<string> {
   const info = await lstat(target, { bigint: true });
   if (!info.isDirectory()) throw new Error('Installed package path is no longer a regular directory: ' + target);
-  if (expectedIdentity && [info.dev, info.ino, info.birthtimeNs].join(':') !== expectedIdentity)
+  if (expectedIdentity && entryIdentityOf(info) !== expectedIdentity)
     throw new Error(`The plugin folder at "${target}" changed during the switch. Retry the command.`);
   const location = await realpath(target);
   const inside = relative(await realpath(workspace), location);
@@ -88,30 +90,65 @@ export async function patchRemovalInstallPath(
   }
 }
 
-/** A listing needs only the recorded activation, never the archive or a fresh Git snapshot. */
+/** Read the local receipt without consulting a registry, Git or the archive cache. */
+async function installedReceipt(workspace: string, name: string, installPath: InstallPath, entry: LockDependency) {
+  const path = installedReceiptPath(workspace, name);
+  try {
+    await projectStateDirectory(workspace, 'read');
+    if (!(await stateDirectoryExists(dirname(path), false)) || !(await lstat(path)).isFile()) return;
+    const saved = JSON.parse(await readFile(path, 'utf8'));
+    const target = resolve(workspace, installPath);
+    if (
+      saved?.packageName === name &&
+      saved.installedPath === target &&
+      saved.integrity === entry.integrity &&
+      saved.patch?.digest === entry.patch?.digest &&
+      saved.physicalLocation === (await physicalLocation(workspace, target))
+    )
+      return saved as VerifiedRelease & { files: unknown };
+  } catch {
+    return;
+  }
+}
+
 export async function installedWithPatch(
   workspace: string,
   name: string,
   installPath: InstallPath,
   entry: LockDependency,
 ) {
-  const path = installedReceiptPath(workspace, name);
-  try {
-    await projectStateDirectory(workspace, 'read');
-    if (!(await stateDirectoryExists(dirname(path), false)) || !(await lstat(path)).isFile()) return false;
-    const saved = JSON.parse(await readFile(path, 'utf8'));
-    const target = resolve(workspace, installPath);
-    return (
-      !!entry.patch &&
-      saved?.packageName === name &&
-      saved.installedPath === target &&
-      saved.integrity === entry.integrity &&
-      saved.patch?.digest === entry.patch.digest &&
-      saved.physicalLocation === (await physicalLocation(workspace, target))
-    );
-  } catch {
-    return false;
-  }
+  return !!entry.patch && !!(await installedReceipt(workspace, name, installPath, entry));
+}
+
+function matchesLockedSource(saved: VerifiedRelease & { files: unknown }, locked: LockDependency) {
+  return (
+    saved.version === locked.version &&
+    saved.integrity === locked.integrity &&
+    saved.registry === locked.registry &&
+    saved.git?.url === locked.git?.url &&
+    saved.git?.subdirectory === locked.git?.subdirectory &&
+    saved.git?.commit === locked.git?.commit &&
+    saved.patch?.digest === locked.patch?.digest &&
+    isOwnedFiles(saved.files)
+  );
+}
+
+const activationId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+
+export async function hasPluginReceipt(
+  workspace: string,
+  name: string,
+  installPath: InstallPath,
+  entry: LockDependency,
+) {
+  const saved = await installedReceipt(workspace, name, installPath, entry);
+  return (
+    !!saved &&
+    matchesLockedSource(saved, entry) &&
+    typeof saved.activationId === 'string' &&
+    activationId.test(saved.activationId) &&
+    /^[a-f0-9]{64}$/.test(saved.registryId)
+  );
 }
 
 export class VerifiedReleaseStore {
@@ -131,7 +168,7 @@ export class VerifiedReleaseStore {
   }
 
   /** Reconstruct the inventory from the verified, patched snapshot only. Never own local build output. */
-  async recover(workspace: string, release: VerifiedRelease, snapshot: string, expected: string) {
+  async verifyRecovery(workspace: string, release: VerifiedRelease, snapshot: string, expected: string) {
     const path = relativeInstallPath(workspace, release.packageName, release.installedPath);
     const target = await workspaceInstallPath(workspace, path);
     if ((await physicalLocation(workspace, target)) !== expected)
@@ -144,7 +181,11 @@ export class VerifiedReleaseStore {
     if (conflicts.length)
       throw new Error('Files differ from the locked plugin: ' + conflicts.map(({ path }) => path).join(', '));
     await workspaceInstallPath(workspace, path);
-    await this.record(workspace, release, files, expected);
+    return files;
+  }
+
+  async recover(workspace: string, release: VerifiedRelease, snapshot: string, expected: string) {
+    await this.record(workspace, release, await this.verifyRecovery(workspace, release, snapshot, expected), expected);
   }
 
   /** Receipts survive the lockfile changing before a failed or deferred removal can finish. */
@@ -245,10 +286,8 @@ export class VerifiedReleaseStore {
         saved.installedPath === release.installedPath &&
         saved.physicalLocation === (await physicalLocation(workspace, release.installedPath)) &&
         typeof saved.activationId === 'string' &&
-        /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(saved.activationId) &&
-        (release.git
-          ? await this.gitSource(release).then(() => true)
-          : (await digest(release.archivePath)) === release.integrity)
+        activationId.test(saved.activationId) &&
+        (release.git ? await this.gitSource(release).then(() => true) : await cachedArchiveMatches(release))
       )
         return { ...release, activationId: saved.activationId };
     } catch {
@@ -256,15 +295,8 @@ export class VerifiedReleaseStore {
     }
   }
 
-  async keepArchive(release: VerifiedRelease, downloaded: string): Promise<void> {
-    await mkdir(dirname(release.archivePath), { recursive: true });
-    const tmp = release.archivePath + '.' + randomUUID();
-    try {
-      await copyFile(downloaded, tmp);
-      await rename(tmp, release.archivePath);
-    } finally {
-      await rm(tmp, { force: true });
-    }
+  keepArchive(release: VerifiedRelease, downloaded: string): Promise<void> {
+    return keepVerifiedArchive(release, downloaded);
   }
 
   /** Compare a loose plain plugin copy with the file hashes saved for this Git installation. */
@@ -311,17 +343,7 @@ export class VerifiedReleaseStore {
         throw new Error('Existing plugin at ' + target + ' has no installation receipt. Move it before installing.');
       return Object.create(null);
     }
-    if (
-      locked &&
-      (saved.version !== locked.version ||
-        saved.integrity !== locked.integrity ||
-        saved.registry !== locked.registry ||
-        saved.git?.url !== locked.git?.url ||
-        saved.git?.subdirectory !== locked.git?.subdirectory ||
-        saved.git?.commit !== locked.git?.commit ||
-        saved.patch?.digest !== locked.patch?.digest ||
-        !isOwnedFiles(saved.files))
-    )
+    if (locked && !matchesLockedSource(saved, locked))
       throw new Error(
         'The installed copy of ' + name + ' differs from uapkg.lock. Run uapkg install before vendoring.',
       );
@@ -369,12 +391,14 @@ export class VerifiedReleaseStore {
   async record(workspace: string, release: VerifiedRelease, files: OwnedFiles, recovering?: string): Promise<void> {
     await projectStateDirectory(workspace, 'write');
     const path = installedReceiptPath(workspace, release.packageName);
-    const tmp = path + '.' + randomUUID();
+    const tmp = currentInstall(workspace)?.stage() ?? path + '.' + randomUUID();
     await stateDirectoryExists(dirname(path), true);
     try {
       const physical = await physicalLocation(workspace, release.installedPath);
       if (recovering && physical !== recovering) throw new Error('The installed plugin directory has been replaced.');
-      await writeFile(tmp, JSON.stringify({ ...release, files, physicalLocation: physical }), { mode: 0o600 });
+      const contents = JSON.stringify({ ...release, files, physicalLocation: physical });
+      await currentInstall(workspace)?.saveState(path, contents);
+      await writeFile(tmp, contents, { mode: 0o600 });
       if (recovering) await link(tmp, path);
       else await rename(tmp, path);
     } finally {
@@ -385,7 +409,10 @@ export class VerifiedReleaseStore {
   async forget(workspace: string, name: string): Promise<void> {
     const path = installedReceiptPath(workspace, name);
     await projectStateDirectory(workspace, 'backfill');
-    if (await stateDirectoryExists(dirname(path), false)) await rm(path, { force: true });
+    if (await stateDirectoryExists(dirname(path), false)) {
+      await currentInstall(workspace)?.saveState(path, null);
+      await rm(path, { force: true });
+    }
   }
 
   /** Copy first, then validate and extract those exact bytes into a fresh private directory. */
@@ -401,8 +428,9 @@ export class VerifiedReleaseStore {
         return await use(root);
       }
       const archive = join(temp, 'release.tgz');
+      await cachedArchiveStat(release);
       await copyFile(release.archivePath, archive);
-      if ((await digest(archive)) !== release.integrity)
+      if ((await archiveDigest(archive)) !== release.integrity)
         throw new Error('Verified archive changed for ' + release.packageName);
       const root = join(temp, 'package');
       await mkdir(root);

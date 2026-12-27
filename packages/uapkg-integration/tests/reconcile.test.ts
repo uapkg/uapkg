@@ -263,6 +263,24 @@ describe('source edits', () => {
 describe('transaction recovery', () => {
   const journal = '.uapkg/state/integration-transaction.json';
 
+  it('allows same-process retry after an interrupted final journal removal', () => {
+    write(project, '{}');
+    const directPlugins = [direct('Native')];
+    const unlink = fs.unlinkSync;
+    const failure = vi.spyOn(fs, 'unlinkSync').mockImplementation((target) => {
+      if (target === path.join(root, journal)) throw new Error('Journal busy');
+      unlink(target);
+    });
+    try {
+      expect(() => run({ directPlugins })).toThrow('Journal busy');
+    } finally {
+      failure.mockRestore();
+    }
+    expect(JSON.parse(read(journal)).pid).toBe(0);
+    expect(run({ directPlugins }).changedFiles).toEqual([]);
+    expect(exists(journal)).toBe(false);
+  });
+
   it('keeps previews and no-op runs read-only and stores a failed commit in ignored state', async () => {
     write(project, '{}');
     run();

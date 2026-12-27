@@ -1,12 +1,15 @@
 import { listExperiments } from '#cli/commands/ExperimentalCommand.ts';
 import { join, resolve } from 'node:path';
-import { DiagnosticBag } from '@uapkg/diagnostics';
+import { DiagnosticBag, reportRecoveryFailure, TransactionFailure } from '@uapkg/diagnostics';
 import { projectStateDirectory, stateDirectoryExists, withForce } from '@uapkg/common';
 import { PackageNameSchema } from '@uapkg/common-schema';
 import {
+  assertInstallationSettled,
   assertVendorComplete,
   recoverVendor,
   recoverPluginTransactions,
+  recoverInstallTransactions,
+  PluginMountRecoveryConflict,
   recoverShardTransactions,
 } from '@uapkg/installer';
 import { recoverManifestTransactions } from '@uapkg/package-manifest';
@@ -72,10 +75,14 @@ function reportWorkspaceFailure(
   error: unknown,
 ): number {
   const diagnostics = new DiagnosticBag();
-  diagnostics.addError(code, error instanceof Error ? error.message : String(error), {
-    cwd: root.cwd,
-    ...context.data,
-  });
+  if (code === 'WORKSPACE_RECOVERY_FAILED' && error instanceof TransactionFailure)
+    reportRecoveryFailure(diagnostics, root.cwd, error);
+  else if (error instanceof PluginMountRecoveryConflict) diagnostics.add(error.diagnostic);
+  else
+    diagnostics.addError(code, error instanceof Error ? error.message : String(error), {
+      cwd: root.cwd,
+      ...context.data,
+    });
   if (context.json) root.json.emitError(context.command, diagnostics.all());
   else root.diagnostics.reportAll(diagnostics.all());
   return 1;
@@ -158,13 +165,23 @@ export class UAPKGApplication {
     const preview = 'dryRun' in commandLine && commandLine.dryRun;
     const vendorFailure = (error: unknown) =>
       reportWorkspaceFailure(root, output, 'VENDOR_FINALIZATION_PENDING', error);
+    const checkPending = async () => {
+      try {
+        await assertVendorComplete(root.cwd);
+      } catch (error) {
+        return vendorFailure(error);
+      }
+      try {
+        await assertInstallationSettled(root.cwd);
+      } catch (error) {
+        const code = commandLine.command === 'sync' ? 'SHARD_SYNC_FAILED' : 'WORKSPACE_RECOVERY_FAILED';
+        return reportWorkspaceFailure(root, output, code, error);
+      }
+    };
     try {
       if (commandLine.command === 'vendor' || commandLine.command === 'sync' || (changingWorkspace && preview)) {
-        try {
-          await assertVendorComplete(root.cwd);
-        } catch (error) {
-          return vendorFailure(error);
-        }
+        const failure = await checkPending();
+        if (failure !== undefined) return failure;
       }
       if (
         changingWorkspace &&
@@ -180,15 +197,13 @@ export class UAPKGApplication {
         return await lock.withLock('workspace', 'install', async () => {
           // Local generation must never replay transactions affecting installed sources.
           if (commandLine.command === 'vendor' || commandLine.command === 'sync') {
-            try {
-              await assertVendorComplete(root.cwd);
-            } catch (error) {
-              return vendorFailure(error);
-            }
+            const failure = await checkPending();
+            if (failure !== undefined) return failure;
             return this.dispatch(commandLine, root);
           }
           try {
             await recoverManifestTransactions(root.cwd);
+            await recoverInstallTransactions(root.cwd);
             await recoverShardTransactions(root.cwd);
             await recoverPluginTransactions(root.cwd);
           } catch (error) {
@@ -223,8 +238,9 @@ export class UAPKGApplication {
           return this.dispatch(commandLine, compose(refreshed));
         });
       }
-      if (changingWorkspace && 'dryRun' in commandLine && commandLine.dryRun)
+      if (changingWorkspace && 'dryRun' in commandLine && commandLine.dryRun) {
         await recoverShardTransactions(root.cwd, 'preview');
+      }
       return await this.dispatch(commandLine, root);
     } catch (error) {
       if (!context && !selection) throw error;
@@ -234,7 +250,7 @@ export class UAPKGApplication {
   private async dispatch(commandLine: UAPKGCommandLine, root: CompositionRoot): Promise<number> {
     switch (commandLine.command) {
       case 'sync':
-        return syncCommand(root, commandLine.outputFormat);
+        return syncCommand(root, commandLine.outputFormat, commandLine.index);
       case 'experimental':
         return listExperiments(root, commandLine.outputFormat);
       case 'vendor':

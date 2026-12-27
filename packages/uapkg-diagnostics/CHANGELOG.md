@@ -1,5 +1,19 @@
 # @uapkg/diagnostics
 
+## 1.11.10
+
+### Patch Changes
+
+- Explain which packages require incompatible versions when a new dependency rules out a previously locked version. The conflict report includes peer requirements.
+
+- Recover managed plugins, local links, shard files and receipts together with the manifest and lockfile after an interrupted install. Run `uapkg install` to resume recovery. uapkg preserves conflicting edits and keeps the journal until rollback finishes.
+
+- Fix intermittent Windows install failures when another project has a verified plugin archive open. uapkg reuses valid archives and coordinates repairs to damaged entries. Cache errors identify the package, path and cause.
+
+- Retry temporary plugin and shard download failures with short randomized waits. uapkg honors `Retry-After` up to 30 seconds and stops for longer delays or permanent errors. Terminal and JSON diagnostics show the failed stage, attempt and known error code.
+
+- Identify the file and operation that failed during installation. Report distinct restoration and cleanup failures alongside the original error. JSON diagnostics include the transaction phase, affected paths and filesystem error code when available.
+
 ## 1.11.9
 
 ## 1.11.8

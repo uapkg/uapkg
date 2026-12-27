@@ -37,6 +37,39 @@ describe('recoverable manifest writes', () => {
     });
   }
 
+  it.each(['0.previous', '0.pending', 'journal.json', '0.applied'])(
+    'reports the exact transaction file when writing %s fails',
+    async (name) => {
+      const file = join(workspace, 'uapkg.json');
+      await fs.writeFile(file, 'original');
+      const write = fs.writeFile;
+      let blocked: string | undefined;
+      vi.spyOn(fs, 'writeFile').mockImplementation(async (path, data, options) => {
+        if (typeof path === 'string' && basename(path) === name) {
+          blocked = path;
+          throw denied();
+        }
+        return write(path, data, options);
+      });
+      const result = await writer.write(workspace, [{ name: 'uapkg.json', expected: 'original', contents: 'updated' }]);
+      expect(blocked).toBeDefined();
+      expect(result.diagnostics).toMatchObject([
+        {
+          code: 'MANIFEST_WRITE_ERROR',
+          data: {
+            participant: 'manifest',
+            phase: 'publish',
+            filePath: blocked,
+            journalPath: dirname(blocked!),
+            fsCode: 'EACCES',
+          },
+        },
+      ]);
+      expect(await fs.readFile(file, 'utf8')).toBe('original');
+      expect(await fs.readdir(transactions)).toEqual([]);
+    },
+  );
+
   it('recovers a terminated process before a direct dependency mutation reads the project', async () => {
     const file = join(workspace, 'uapkg.json');
     const original = JSON.stringify({ kind: 'project', name: 'game', version: '0.0.1' });
@@ -82,6 +115,19 @@ describe('recoverable manifest writes', () => {
     expect(result.ok).toBe(false);
     const [name] = await fs.readdir(transactions);
     const directory = join(transactions, name!);
+    expect(result.diagnostics).toMatchObject([
+      {
+        code: 'INSTALL_CLEANUP_FAILED',
+        data: {
+          participant: 'manifest',
+          phase: 'cleanup',
+          sourcePath: directory,
+          filePath: directory + '.finished',
+          journalPath: directory,
+          fsCode: 'EACCES',
+        },
+      },
+    ]);
     expect(await fs.readFile(join(directory, '0.previous'), 'utf8')).toBe('original');
     expect(await fs.readFile(join(directory, 'journal.json'), 'utf8')).toContain('obsolete.patch');
     await expect(recoverManifestTransactions(workspace, true)).rejects.toThrow('without --dry-run');

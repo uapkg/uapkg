@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
@@ -136,9 +137,11 @@ export async function changePluginTree(
     checkChangedPath?: (path: string) => void;
     onChange?: (path: string, action: 'delete' | 'write') => void;
   },
-  context?: { workspace: string; packageName: string },
+  context?: { workspace: string; packageName: string; expected?: OwnedFiles },
 ): Promise<OwnedFiles> {
   const after = source ? await packageFiles(source) : (Object.create(null) as OwnedFiles);
+  if (context?.expected && !isDeepStrictEqual(after, context.expected))
+    throw new Error('The staged plugin changed: ' + target);
   const disk = await scan(target, false);
   const conflicts: string[] = [];
   const changed: string[] = [];

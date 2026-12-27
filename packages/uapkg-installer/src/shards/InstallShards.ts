@@ -1,3 +1,4 @@
+import { currentInstall } from '#installer/core/InstallContext.ts';
 import { createTemporaryDirectory } from '@uapkg/common';
 import { cp, realpath, rm, stat, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -16,7 +17,7 @@ import {
   shardPathKey,
 } from '#installer/shards/ShardStore.ts';
 import { claimsFromRegistryVersion, compareClaims, normalizePackageClaims } from '@uapkg/package-claims';
-import type { Diagnostic, DiagnosticBag, Result } from '@uapkg/diagnostics';
+import { DiagnosticBag, TransactionFailure, type Diagnostic, type Result } from '@uapkg/diagnostics';
 import { acquireGitSource, gitSnapshotIntegrity, readLocalPackage, shardAliases } from '@uapkg/package-manifest';
 import { effectiveShardBuild, type Lockfile, type LockShard } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
@@ -25,7 +26,7 @@ import type { InstallerOptions } from '#installer/contracts/InstallerTypes.ts';
 import { InstallPlanner } from '#installer/core/InstallPlanner.ts';
 import { ClaimsVerifier } from '#installer/core/ClaimsVerifier.ts';
 import { IntegrityVerifier } from '#installer/core/IntegrityVerifier.ts';
-import { PackageDownloader } from '#installer/core/PackageDownloader.ts';
+import { DownloadFailure, PackageDownloader } from '#installer/core/PackageDownloader.ts';
 import { writeShardBindings, type ShardConsumer, type ShardBindingNode } from '#installer/shards/ShardBindings.ts';
 import { validateRuntimeDependencies } from '#installer/shards/ShardGraph.ts';
 import { shardInputs } from '#installer/shards/ShardInputs.ts';
@@ -73,7 +74,7 @@ async function acquire(core: RegistryCore, entry: LockShard, stage: string, netw
       throw new Error('Git shard integrity changed during installation.');
   } else {
     const meta = await metadata(core, entry);
-    const { tempPath } = value(await new PackageDownloader().download(entry.name, meta.downloadUrl, network));
+    const { tempPath } = await new PackageDownloader().downloadOrThrow(entry.name, meta.downloadUrl, network);
     try {
       if ((await stat(tempPath)).size !== meta.sizeBytes)
         throw new Error('Incorrect archive size for shard ' + entry.name + '.');
@@ -326,6 +327,7 @@ async function materialize(
       );
       return { directory, settings: shardSettings(source) };
     } catch (error) {
+      if (error instanceof DownloadFailure) throw error;
       throw recoveryError(directory, error);
     }
   }
@@ -349,6 +351,20 @@ async function materialize(
   }
   let settings: ShardSettings | undefined;
   const publish = async (stage: string, selected: LockShard) => {
+    const tx = currentInstall(workspace);
+    if (tx) {
+      const source = tx.stage();
+      await cp(stage, source, { recursive: true });
+      const trackedDigest = await gitSnapshotIntegrity(source);
+      settings = shardSettings(await readManagedShard(source, selected));
+      tx.defer(entry.name, async () => {
+        await publishShard(workspace, { ...location, entry: selected }, saved?.digest, {
+          directory: source,
+          trackedDigest,
+        });
+      });
+      return;
+    }
     const source = await publishShard(workspace, { ...location, entry: selected }, saved?.digest, {
       directory: stage,
       trackedDigest: await gitSnapshotIntegrity(stage),
@@ -372,7 +388,8 @@ async function materialize(
           );
         } catch (error) {
           if (!failures || options.frozen) throw error;
-          const restored = await handlePatchConflict(error, failures.bag, entry.name, entry, options, async () => {
+          const conflict = new DiagnosticBag();
+          const restored = await handlePatchConflict(error, conflict, entry.name, entry, options, async () => {
             // Discard even partially patched staging and reacquire pristine bytes before falling back.
             await withShardUpstream(
               core,
@@ -382,7 +399,8 @@ async function materialize(
               network,
             );
           });
-          if (!restored) throw error;
+          if (!restored) throw new TransactionFailure(conflict.all(), error);
+          failures.bag.merge(conflict);
           failures.ignored.push('shard:' + id);
           return;
         }
@@ -410,12 +428,10 @@ export async function installShards(
   const warnings: string[] = [];
   if (options.dryRun) return warnings;
   const workspace = options.manifestRoot;
+  const tx = currentInstall(workspace);
   const commit = async (transaction?: string) => {
-    const saved = await options.commitFiles?.(failures?.ignored, transaction);
-    if (saved && !saved.ok) {
-      indexing.diagnostics?.mergeArray(saved.diagnostics);
-      throw new Error(saved.diagnostics.map((item) => item.message).join('\n'));
-    }
+    const saved = await options.commitFiles?.(failures?.ignored, transaction ?? tx?.id);
+    if (saved && !saved.ok) throw new TransactionFailure(saved.diagnostics);
   };
   // A branch switch can remove all shards from both lockfiles while leaving a live project link.
   if (
@@ -425,6 +441,7 @@ export async function installShards(
     !(await entryIdentity(join(workspace, '.uapkg/state/shard-index-link.json'))) &&
     !(await hasGeneratedRuntime(workspace))
   ) {
+    await tx?.activate();
     await commit();
     return warnings;
   }
@@ -452,6 +469,7 @@ export async function installShards(
       'Runtime shards installed. Run "uapkg install" from the host project to generate Unreal modules.',
       { workspace },
     );
+  await tx?.activate();
   await writeShardBindings(
     workspace,
     consumers,
@@ -515,7 +533,9 @@ export async function collectShardBindings(
     if (!entry.shards) continue;
     const directory = plugins.get(name);
     if (!directory) throw new Error('Cannot bind shards for an unverified plugin: ' + name);
-    consumers.push(await pluginShardConsumer(resolve(workspace, directory), entry.shards, entry));
+    const consumer = resolve(workspace, directory);
+    const source = currentInstall(workspace)?.sources.get(name) ?? consumer;
+    consumers.push({ ...(await pluginShardConsumer(source, entry.shards, entry)), directory: consumer });
   }
   for (const id of bindings.active) {
     const location = bindings.locations.get(id)!;

@@ -191,8 +191,10 @@ untouched. The optional `mount.inputs` setting describes SDK files only.
 
 ### Recover an interrupted refresh
 
-Retry the interrupted `uapkg install` or `uapkg sync` in the affected game.
-Keep `.uapkg/state/` intact so uapkg can finish or roll back the changes.
+Keep `.uapkg/state/` intact in the affected game. If an installation was
+interrupted, run `uapkg install` to finish recovery. Both `uapkg sync` and
+`uapkg sync --index` refuse to refresh mounts while recovery is pending.
+If only an offline refresh was interrupted, retry `uapkg sync`.
 If a mounted entry or a recovery backup changed during the interruption,
 `PLUGIN_MOUNT_RECOVERY_CONFLICT` names the plugin and the path uapkg preserved.
 Even `install --force` stops at this conflict.

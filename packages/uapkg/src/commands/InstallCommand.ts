@@ -7,7 +7,7 @@ import type { ManifestInstallOptions } from '@uapkg/package-manifest';
 import type { CompositionRoot } from '#cli/app/CompositionRoot.ts';
 import { InstallProgressReporter } from '#cli/reporting/InstallProgressReporter.ts';
 import type { Command } from '#cli/commands/Command.ts';
-import type { RetryTarget } from '@uapkg/lifecycle';
+import { isIncompleteInstall, type RetryTarget } from '@uapkg/lifecycle';
 import {
   releaseAgeOverrideCommand,
   type PackageOperationName,
@@ -69,6 +69,7 @@ export class InstallCommand implements Command {
           this.root.selection?.member && { member: this.root.selection.member.original.name }),
         ...(this.options.resolution && this.root.selection?.all && { allMembers: true }),
         preview: this.options.dryRun,
+        deferProjectWrites: true,
         deferGitWrites: true,
         deferVendorWrites,
         frozen: this.options.frozen,
@@ -129,7 +130,7 @@ export class InstallCommand implements Command {
       .map((plugin) => plugin.packageName)
       .filter((name) => lockfile.packages[name]?.patch);
     const plan = report.plan;
-    const hasBranchFailures = report.failed.length > 0 || report.skipped.length > 0;
+    const incomplete = isIncompleteInstall(report);
 
     const shardLinks = manifest.kind === 'project' ? manifest.overrides : undefined;
     const shards = Object.entries(lockfile.shards ?? {}).map(([id, entry]) => ({
@@ -176,9 +177,6 @@ export class InstallCommand implements Command {
           ]
         : [],
     );
-    const gitOperation = [lockfile, previousLockfile].some((lock) =>
-      Object.values(lock?.packages ?? {}).some((entry) => entry.git),
-    );
     const selection = this.root.selection;
     const members = installResult.value.workspaces?.members;
     const prepackMembers = selection?.all
@@ -187,7 +185,7 @@ export class InstallCommand implements Command {
         ? members?.filter((member) => member.original.name === selection.member?.original.name)
         : undefined;
     const postDiagnostics =
-      this.options.dryRun || (gitOperation && hasBranchFailures)
+      this.options.dryRun || incomplete
         ? []
         : await this.root.lifecycle.install({
             report,
@@ -199,7 +197,8 @@ export class InstallCommand implements Command {
             retry: this.options.retry,
             invocation: this.root.invocation ?? [this.commandName],
           });
-    let hasFailures = hasBranchFailures || postDiagnostics.some((d) => d.level === 'error');
+    const lifecycleFailed = postDiagnostics.some((d) => d.level === 'error');
+    let hasFailures = incomplete || lifecycleFailed;
     if (!this.options.dryRun && !hasFailures && manifest.kind === 'project') {
       const bag = new DiagnosticBag();
       try {
@@ -228,6 +227,9 @@ export class InstallCommand implements Command {
         command: this.commandName,
         data: {
           plan: plan.summary,
+          ...(report.transaction && { transaction: report.transaction }),
+          ...(report.prepared && { prepared: report.prepared }),
+          ...(hasFailures && !incomplete && { finalization: lifecycleFailed ? 'lifecycle_failed' : 'vendor_failed' }),
           installed: report.installed,
           ...(lockfile.workspaces && { workspaces: lockfile.workspaces }),
           ...(shards.length ? { shards } : {}),
@@ -250,13 +252,23 @@ export class InstallCommand implements Command {
     }
 
     this.root.diagnostics.reportAll([...commandDiagnostics, ...executeResult.diagnostics, ...postDiagnostics]);
+    if (incomplete) {
+      for (const name of report.prepared ?? []) process.stdout.write(`  Prepared ${name}\n`);
+      if (report.transaction === 'rolled_back')
+        process.stdout.write('Installation rolled back. The previous project state was restored.\n');
+      else if (report.transaction === 'unchanged')
+        process.stdout.write('Installation stopped before any project changes were committed.\n');
+      process.stdout.write('Resolve the reported errors and retry the command.\n');
+      return 1;
+    }
+    if (lifecycleFailed)
+      process.stdout.write(
+        'Dependencies were installed. Lifecycle processing failed. Resolve the error and follow the retry instructions.\n',
+      );
     for (const name of suspendedPatches)
       process.stdout.write(`Using the linked plugin folder for ${name}. Its saved patch is suspended.\n`);
     for (const path of report.preservedPaths ?? []) process.stdout.write(`Kept files at "${path}".\n`);
-    progress.renderSummary(
-      plan.summary,
-      this.options.dryRun || hasBranchFailures || report.incompleteClosure.length > 0,
-    );
+    progress.renderSummary(plan.summary, this.options.dryRun);
     for (const row of shards)
       process.stdout.write(
         '  shard ' +

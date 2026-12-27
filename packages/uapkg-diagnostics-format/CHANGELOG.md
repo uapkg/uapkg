@@ -1,5 +1,15 @@
 # @uapkg/diagnostics-format
 
+## 1.11.10
+
+### Patch Changes
+
+- Explain which packages require incompatible versions when a new dependency rules out a previously locked version. The conflict report includes peer requirements.
+
+- Retry temporary plugin and shard download failures with short randomized waits. uapkg honors `Retry-After` up to 30 seconds and stops for longer delays or permanent errors. Terminal and JSON diagnostics show the failed stage, attempt and known error code.
+
+- Identify the file and operation that failed during installation. Report distinct restoration and cleanup failures alongside the original error. JSON diagnostics include the transaction phase, affected paths and filesystem error code when available.
+
 ## 1.11.9
 
 ## 1.11.8

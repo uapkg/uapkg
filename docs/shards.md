@@ -1334,10 +1334,16 @@ directories. Move a conflicting live file aside before retrying. For a
 changed backup, restore the original contents in place. uapkg checks file
 identity as well as contents. `--force` leaves conflicting edits intact.
 
-This recovery covers generated shard outputs and their project file writes.
-Plugin installation, downloaded packages, IDE navigation and lifecycle
-hooks have separate update steps. For `VENDOR_FINALIZATION_PENDING`, follow
-the [vendor recovery instructions](vendoring.md#finish-an-interrupted-inventory-update).
+Windows can report a valid file ID as a negative number. uapkg preserves
+that value exactly. Leave the recorded ID intact. Even a byte-for-byte
+copy of a backup can have a different ID.
+
+The same commit decision covers managed plugins, mounts, links, shard sources,
+generated outputs, receipts, the manifest and the lockfile. Verified plugin
+archives can stay in the shared cache after rollback. IDE navigation updates
+separately. Hooks and Unreal project integration run after commit. For
+`VENDOR_FINALIZATION_PENDING`, follow the
+[vendor recovery instructions](vendoring.md#finish-an-interrupted-inventory-update).
 
 On Windows, uapkg supports long paths when creating temporary directories.
 Use a shorter checkout path if Windows cannot start a process in the
@@ -1360,6 +1366,12 @@ registry requests, lifecycle hooks and host integrations. A vendored project
 must pass its inventory checks first. Its checked-in snapshot lets you
 sync without local installation receipts. Capture edits to managed sources
 as patches. Commit updated vendored bindings with your source changes.
+
+Use `uapkg sync --index` to refresh IDE navigation for one run even when
+`install.shardIndexing` is disabled. This leaves the saved setting unchanged.
+If an installation or manifest update still needs recovery, both sync commands
+stop before refreshing any files. Keep `.uapkg/state/` intact, run
+`uapkg install` to finish recovery, then retry the sync.
 
 The same command [refreshes local plugin mounts](plugin-mounts.md#keeping-each-game-current)
 even when the project has no shards. For example, run it after adding a
@@ -1488,9 +1500,11 @@ uapkg config set install.shardIndexing false
 uapkg install
 ```
 
-The default is `true`. Re-enable it with `uapkg config set install.shardIndexing true`
-and reinstall. On a vendored checkout, `uapkg vendor verify --index` refreshes
-only local navigation. The rules plugin consults `.uapkg/state/shard-index/views.json`
+The default is `true`. With indexing disabled, run `uapkg sync --index` to
+refresh navigation once. To re-enable it permanently, run
+`uapkg config set install.shardIndexing true` and reinstall. On a vendored
+checkout, `uapkg vendor verify --index` refreshes only local navigation.
+The rules plugin consults `.uapkg/state/shard-index/views.json`
 during IDE project generation and falls back to native bindings if the map is
 missing or stale. Turning indexing off or removing the last shard cleans up owned index
 entries. The source directories remain under the usual package ownership rules.

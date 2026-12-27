@@ -120,6 +120,13 @@ on a fresh checkout.
 
 Successful `install`, `add`, `remove` and `update` commands refresh the snapshot.
 Capture intentional changes to managed sources one package at a time.
+
+On a fresh checkout, run `uapkg install --frozen` with the package sources
+available before editing managed files. This creates the local installation
+receipts that patch capture requires. If you already edited a file, save a copy
+outside the project, restore the locked files and run the frozen install.
+Reapply your edits only after installation succeeds.
+
 This example previews and saves edits to the installed `serialization`
 package, then checks the updated snapshot.
 
@@ -158,8 +165,14 @@ of the previous inventory.
 An install can save `uapkg.lock` and then report `VENDOR_SNAPSHOT_FAILED`.
 A patch command can likewise report that it saved the patch but could
 not refresh the inventory. Keep `.uapkg/state/` intact. While the update
-is pending, `uapkg vendor verify`, `uapkg vendor verify --index`,
-`uapkg sync` and install previews report `VENDOR_FINALIZATION_PENDING`.
+is pending, `uapkg vendor verify`, `uapkg sync`, their `--index` variants
+and install previews report `VENDOR_FINALIZATION_PENDING`.
+
+If the inventory is current but an installation or manifest update still
+needs recovery, sync reports `SHARD_SYNC_FAILED`. Verification and install
+previews report `WORKSPACE_RECOVERY_FAILED`. Follow the
+[installation recovery instructions](../README.md#if-an-install-fails)
+before retrying.
 
 1. Correct the reported problem. If a hook failed, follow its lifecycle
    retry instructions. If the project or lockfile changed after the inventory

@@ -1,16 +1,34 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import fs, {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { installedReceiptPath, projectTransactionsDirectory, sha256 } from '@uapkg/common';
 import { InstallPathSchema, PackageNameSchema } from '@uapkg/common-schema';
-import { assertProjectPatchLocation, readLocalPackage } from '@uapkg/package-manifest';
+import {
+  assertProjectPatchLocation,
+  ManifestInstallWriter,
+  readLocalPackage,
+  recoverManifestTransactions,
+} from '@uapkg/package-manifest';
 import { LockfileSchema, ProjectManifestSchema, type Lockfile } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { syncShards } from '../src/shards/SyncShards.ts';
 import { Installer } from '../src/core/Installer.ts';
+import { InstallContext } from '../src/core/InstallContext.ts';
+import { finishInstall, recoverInstallTransactions } from '../src/core/InstallTransaction.ts';
 import { LocalPluginLinks } from '../src/core/LocalPluginLinks.ts';
 import { entryIdentity } from '../src/core/LocalPluginCheckout.ts';
 import { VerifiedReleaseStore } from '../src/core/VerifiedReleaseStore.ts';
@@ -462,6 +480,66 @@ it('syncs a plugin-only game offline while leaving all live source and build fil
   expect(await entryIdentity(join(target, 'Source'))).toBe(linkId);
   expect(await readFile(join(workspace, 'uapkg.lock'))).toEqual(locked);
 });
+
+it.each([false, true])(
+  'does not sync a plugin from an uncommitted lock after rollback failed (parent journal %s)',
+  async (grouped) => {
+    const { source, target, marker, graph } = await mountedGame();
+    const descriptor = join(source, 'Mesh.uplugin');
+    const file = join(workspace, 'uapkg.lock');
+    const transactions = await projectTransactionsDirectory(workspace, true);
+    const receipt = await readFile(marker);
+    const expected = await readFile(file, 'utf8');
+    await writeFile(descriptor, '{"Version":2}');
+    await writeFile(join(source, 'user.cpp'), 'new bytes');
+    const { integrity } = await readLocalPackage(workspace, '../shared', 'mesh', 'plugin');
+    const contents = JSON.stringify(lock({ mesh: { ...graph.packages[mesh], integrity } }));
+    const tx = grouped ? await InstallContext.create(workspace) : undefined;
+    const deny = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (String(from).endsWith('0.previous')) throw Object.assign(Error('restore blocked'), { code: 'EBUSY' });
+      await rename(from, to);
+    });
+    try {
+      const result = await new ManifestInstallWriter().writeCapture(
+        workspace,
+        [{ name: 'uapkg.lock', contents, expected }],
+        async () => {
+          throw Error('commit failed');
+        },
+        undefined,
+        tx?.id,
+      );
+      expect(result.diagnostics.map((item) => item.message).join(' ')).toContain('restore blocked');
+      if (tx) {
+        await expect(finishInstall(workspace, tx.directory, [])).rejects.toThrow('uapkg install');
+        expect(existsSync(tx.directory)).toBe(true);
+      }
+    } finally {
+      deny.mockRestore();
+    }
+
+    // Even after the handle is released, only installation recovery may restore the lock.
+    const pending = await packageFiles(transactions);
+    for (const indexing of [false, true]) {
+      await expect(syncShards(workspace, { indexing })).rejects.toThrow('uapkg install');
+      expect(await readFile(file, 'utf8')).toBe(contents);
+      expect(await readFile(marker)).toEqual(receipt);
+      expect(await readFile(join(target, 'Mesh.uplugin'), 'utf8')).toBe('{}');
+      expect(await readFile(join(target, 'user.cpp'), 'utf8')).toBe('edited locally');
+      expect(await packageFiles(transactions)).toEqual(pending);
+    }
+    await writeFile(descriptor, '{}');
+    await recoverManifestTransactions(workspace);
+    expect(await readFile(file, 'utf8')).toBe(expected);
+    if (tx) {
+      await expect(syncShards(workspace)).rejects.toThrow('uapkg install');
+      await recoverInstallTransactions(workspace);
+    }
+    expect(await fs.readdir(transactions)).toEqual([]);
+    expect(await syncShards(workspace)).toMatchObject({ mounts: 1 });
+    expect(await readFile(join(target, 'user.cpp'), 'utf8')).toBe('new bytes');
+  },
+);
 
 it('requires a fresh install for a new descriptor even when another copy needs refresh', async () => {
   const { source, target, graph, options } = await mountedGame();

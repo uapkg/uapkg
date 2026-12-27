@@ -1,3 +1,4 @@
+import { isEntryIdentity } from '#installer/core/FileIdentity.ts';
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import {
@@ -212,8 +213,7 @@ export async function reconcileShardIndex(workspace: string, plan?: ShardIndexPl
   // A moved project can still have an absolute link to its old state directory.
   if (
     receiptId &&
-    (typeof saved?.identity !== 'string' ||
-      !/^[0-9]+:[0-9]+:-?[0-9]+$/.test(saved.identity) ||
+    (!isEntryIdentity(saved?.identity) ||
       typeof saved.target !== 'string' ||
       !isAbsolute(saved.target) ||
       !saved.target.endsWith(join('/.uapkg/state/UapkgIndex')))

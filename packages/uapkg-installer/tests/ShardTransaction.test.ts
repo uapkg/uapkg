@@ -3,11 +3,14 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vite-plus/test';
-import { projectTransactionsDirectory } from '@uapkg/common';
+import { projectTransactionsDirectory, sha256 } from '@uapkg/common';
 import { ManifestInstallWriter, recoverManifestTransactions } from '@uapkg/package-manifest';
+import { assertInstallationSettled } from '../src/core/InstallTransaction.ts';
 import { entryIdentity } from '../src/core/LocalPluginCheckout.ts';
-import { planGeneratedTree } from '../src/shards/GeneratedShardFiles.ts';
+import { packageFiles } from '../src/core/ManagedPluginTree.ts';
+import { generatedTreeFiles, planGeneratedTree } from '../src/shards/GeneratedShardFiles.ts';
 import { publishGeneratedTrees, recoverShardTransactions } from '../src/shards/ShardTransaction.ts';
+import { syncShards } from '../src/shards/SyncShards.ts';
 
 let workspace: string, bindings: string, runtime: string, rules: string, transactions: string;
 beforeEach(async () => {
@@ -80,6 +83,11 @@ it('keeps conflicting edits, refuses previews and sync, and resumes rollback aft
       throw new Error('abort');
     }),
   ).rejects.toThrow(/module.cpp/);
+  // This generated install has no parent installation journal. Both preflight and sync must still refuse it.
+  const pending = await packageFiles(workspace);
+  await expect(assertInstallationSettled(workspace)).rejects.toThrow('uapkg install');
+  await expect(syncShards(workspace)).rejects.toThrow('uapkg install');
+  expect(await packageFiles(workspace)).toEqual(pending);
   await expect(recoverShardTransactions(workspace, 'preview')).rejects.toThrow(/preview/);
   await expect(recoverShardTransactions(workspace, 'sync')).rejects.toThrow(/install/);
   await expect(recoverShardTransactions(workspace)).rejects.toThrow(/module.cpp/);
@@ -117,6 +125,39 @@ it('rejects an unknown recovery destination before moving anything', async () =>
     join(dir, 'journal.json'),
     JSON.stringify({ version: 1, kind: 'sync', trees: [{ slot: '../Source', after: {} }] }),
   );
-  await expect(recoverShardTransactions(workspace)).rejects.toThrow(/Invalid generated shard transaction/);
+  const failure = recoverShardTransactions(workspace);
+  await expect(failure).rejects.toThrow(/Invalid generated shard transaction.*tree at index 0.*Preserve/);
+  await expect(failure).rejects.toMatchObject({
+    diagnostics: [{ code: 'SHARD_RECOVERY_FAILED', data: { filePath: join(dir, 'journal.json'), journalPath: dir } }],
+  });
   expect(await readdir(dir)).toEqual(['journal.json']);
+});
+
+const inventory = Object.fromEntries(
+  Object.entries(generatedTreeFiles({ 'bindings.json': 'v1' })).map(([key, value]) => [key, sha256(value)]),
+);
+it.each([
+  ['malformed JSON', '{', 'Invalid JSON'],
+  [
+    'malformed ID',
+    JSON.stringify({
+      version: 1,
+      kind: 'sync',
+      trees: [{ slot: 'bindings', after: { files: inventory, identities: { '': '1:--17:3' } } }],
+    }),
+    'bindings.after.identities',
+  ],
+])('identifies and preserves a saved journal with %s', async (_label, contents, reason) => {
+  const dir = join(transactions, 'shards-' + randomUUID());
+  await mkdir(dir);
+  const path = join(dir, 'journal.json');
+  await writeFile(path, contents);
+  const failure = recoverShardTransactions(workspace);
+  await expect(failure).rejects.toMatchObject({
+    diagnostics: [{ code: 'SHARD_RECOVERY_FAILED', data: { filePath: path, journalPath: dir, phase: 'rollback' } }],
+  });
+  await expect(failure).rejects.toThrow(path);
+  await expect(failure).rejects.toThrow(reason);
+  await expect(failure).rejects.toThrow('Preserve the transaction directory for recovery');
+  expect(await readFile(path, 'utf8')).toBe(contents);
 });

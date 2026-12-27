@@ -1,5 +1,7 @@
 # @uapkg/registry-core
 
+## 1.11.10
+
 ## 1.11.9
 
 ### Patch Changes

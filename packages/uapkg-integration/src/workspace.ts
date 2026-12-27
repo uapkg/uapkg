@@ -109,12 +109,12 @@ export class Workspace {
       }
       try {
         this.apply(changes, scratch);
+        fs.unlinkSync(target);
       } catch (error) {
         // Release the process claim after a recoverable I/O failure in a long-running consumer.
         scratch.write(journalFile, JSON.stringify({ version: 1, pid: 0, changes }), 'replace');
         throw error;
       }
-      fs.unlinkSync(target);
       return changes.map((change) => change.file);
     });
   }

@@ -244,7 +244,7 @@ export interface RequestsCommandLine extends BaseCommandLine {
 export type UAPKGCommandLine = ParsedCommand & { readonly force?: boolean; readonly minimumReleaseAge?: string };
 
 type ParsedCommand =
-  | { command: 'sync'; cwd: string; outputFormat: UAPKGOutputFormat }
+  | { command: 'sync'; cwd: string; index?: boolean; outputFormat: UAPKGOutputFormat }
   | { command: 'experimental'; cwd: string; outputFormat: UAPKGOutputFormat }
   | { command: 'vendor'; cwd: string; index: boolean; outputFormat: UAPKGOutputFormat }
   | {

@@ -189,11 +189,11 @@ function buildRegistryCore(
   } as unknown as RegistryCore;
 }
 
-function buildConfig(): ConstructorParameters<typeof Installer>[0]['config'] {
+function buildConfig(retries = 0): ConstructorParameters<typeof Installer>[0]['config'] {
   return {
     get: (key: string) => {
       if (key === 'network.maxConcurrentDownloads') return 2;
-      if (key === 'network.retries') return 0;
+      if (key === 'network.retries') return retries;
       if (key === 'network.timeout') return 30;
       return undefined;
     },
@@ -377,6 +377,13 @@ it(
     const gitSource = shardLocations(lock.shards).get(counterId)!.path + '/src/counter.cpp';
     const gitRuntime = shardLocations(lock.shards).get(counterId)!.path + '/src/State.cpp';
     const registrySource = 'Vendor/Pricing/' + header;
+    const selectors = new Map([
+      ['Plugins/CustomMesh/payload.txt', 'mesh@1.0.0'],
+      ['Plugins/uapkg/mechanics/Source/Mechanics.cpp', 'mechanics@' + mechanics.git.commit],
+      [registrySource, 'pricing@1.0.0'],
+      [gitSource, 'counter@' + counter.git.commit],
+      [gitRuntime, 'counter@' + counter.git.commit],
+    ]);
     const generated = snapshot.files.filter((file) => file.startsWith('Source/UapkgShardRuntime/'));
     expect(generated.filter((file) => file.endsWith('.Build.cs'))).toHaveLength(2);
     expect(generated.filter((file) => file.endsWith('.cxx'))).toHaveLength(3);
@@ -408,6 +415,22 @@ it(
     process.env.UAPKG_INTERNAL_CONFIG_CACHE_HOME = await makeTempDir('uapkg-empty-profile-');
     try {
       expect(await vendorSnapshot(clone, { mode: 'verify' })).toEqual(snapshot);
+      for (const [file, selector] of selectors) {
+        const path = join(clone, file);
+        await writeFile(path, 'unowned edit');
+        for (const mode of ['verify', 'sync'] as const) {
+          for (const index of [false, true]) {
+            await expect(vendorSnapshot(clone, { mode, index })).rejects.toThrow(
+              'Save your changes outside the project, restore the locked files and run "uapkg install --frozen" with the package sources available. ' +
+                'Once installation succeeds, reapply your changes, run "uapkg patch update ' +
+                selector +
+                '" and then run "uapkg vendor verify".',
+            );
+          }
+        }
+        expect(await readFile(path, 'utf8')).toBe('unowned edit');
+        await copyFile(join(root, file), path);
+      }
       expect(existsSync(join(clone, '.uapkg/state'))).toBe(false);
     } finally {
       process.env.UAPKG_INTERNAL_CONFIG_CACHE_HOME = profile;
@@ -430,33 +453,41 @@ it(
     await expect(vendorSnapshot(clone, { mode: 'patch' })).rejects.toThrow('differs from uapkg.lock');
     expect(await readFile(inventory)).toEqual(pristine);
     await writeFile(join(clone, 'uapkg.lock'), JSON.stringify(lock));
-    for (const file of [
-      'Plugins/CustomMesh/payload.txt',
-      'Plugins/uapkg/mechanics/Source/Mechanics.cpp',
-      registrySource,
-      gitSource,
-      gitRuntime,
-    ]) {
+    for (const [file, selector] of selectors) {
       const path = join(clone, file);
       await writeFile(path, 'developer changes');
-      await expect(vendorSnapshot(clone, { mode: 'verify' })).rejects.toThrow('Vendored source changed');
+      const advice = 'Preserve your changes with "uapkg patch update ' + selector + '"';
+      await expect(vendorSnapshot(clone, { mode: 'verify' })).rejects.toThrow(advice);
+      await expect(vendorSnapshot(clone, { mode: 'sync' })).rejects.toThrow(advice);
       const forced = await installer.execute(lock, lock, { ...options, manifestRoot: clone, force: true });
       if ([registrySource, gitSource, gitRuntime].includes(file)) {
         expect(forced.ok).toBe(false);
         expect(JSON.stringify(forced.diagnostics)).toContain('patch update');
       } else expect(forced, JSON.stringify(forced.diagnostics)).toMatchObject({ ok: true, value: { failed: [] } });
-      await expect(vendorSnapshot(clone, { mode: 'publish' })).rejects.toThrow('Vendored source changed');
+      await expect(vendorSnapshot(clone, { mode: 'publish' })).rejects.toThrow(advice);
       expect(await readFile(path, 'utf8')).toBe('developer changes');
       expect(await readFile(inventory)).toEqual(pristine);
       await copyFile(join(root, file), path);
     }
+    const receipt = installedReceiptPath(clone, 'mesh');
+    const saved = await readFile(receipt, 'utf8');
+    await writeFile(receipt, JSON.stringify({ ...JSON.parse(saved), physicalLocation: 'replaced' }));
+    await rm(join(managed, 'payload.txt'));
+    await expect(vendorSnapshot(clone, { mode: 'verify' })).rejects.toThrow(
+      'no matching installation receipt for mesh@1.0.0',
+    );
+    await writeFile(receipt, saved);
+    await expect(vendorSnapshot(clone, { mode: 'verify' })).rejects.toThrow(
+      'Preserve your changes with "uapkg patch update mesh@1.0.0"',
+    );
+    await copyFile(join(root, 'Plugins/CustomMesh/payload.txt'), join(managed, 'payload.txt'));
     await writeFile(join(clone, 'pricing.patch'), patch + '\n');
     await expect(vendorSnapshot(clone, { mode: 'verify' })).rejects.toThrow(/patch/i);
     expect(await readFile(inventory)).toEqual(pristine);
   },
 );
 
-describe('verification-gated partial installation', () => {
+describe('verification-gated transactional installation', () => {
   it('rebuilds a patched registry plugin receipt once without claiming generated files or running the installed copy', async () => {
     const name = PackageNameSchema.parse('mesh');
     const version = '1.0.0';
@@ -981,22 +1012,23 @@ describe('verification-gated partial installation', () => {
     }
     expect(events.map((e) => [e.type, e.package])).toEqual([
       ['package.download', rootName],
-      ['package.install', rootName],
       ['package.download', child],
     ]);
-    expect(events[1]).toMatchObject({
+    events.length = 0;
+    await installer.execute(lock, null, options);
+    expect(events.map((e) => [e.type, e.package])).toEqual([
+      ['package.download', rootName],
+      ['package.download', child],
+      ['package.install', rootName],
+      ['package.install', child],
+    ]);
+    expect(events[2]).toMatchObject({
       registryId: registryMetaFixture({}).registry.id,
       dependencyType: 'direct',
       cacheHit: false,
     });
-    expect(events[1]).not.toHaveProperty('engineVersion');
-    events.length = 0;
-    await installer.execute(lock, null, options);
-    expect(events.map((e) => [e.type, e.package])).toEqual([
-      ['package.download', child],
-      ['package.install', child],
-    ]);
-    expect(events[1]).toMatchObject({ dependencyType: 'transitive' });
+    expect(events[2]).not.toHaveProperty('engineVersion');
+    expect(events[3]).toMatchObject({ dependencyType: 'transitive' });
     events.length = 0;
     await installer.execute(lock, null, options);
     await make('https://github.com/team/registry').execute(lock, null, {
@@ -1007,7 +1039,7 @@ describe('verification-gated partial installation', () => {
     await make(official).execute(lock, null, { ...options, manifestRoot: await makeTempDir('uapkg-private-') });
     expect(events).toEqual([]);
   });
-  it('preserves old directories during a partial install and cleans them on an unchanged-lock retry', async () => {
+  it.each(['incorrect size', 'exhausted retries'])('withholds additions and removals after %s', async (failure) => {
     const version = '1.0.0';
     const fixtures = new Map<string, RegistryFixtureVersion>();
     for (const name of ['old-plugin', 'healthy', 'recovering']) {
@@ -1026,25 +1058,51 @@ describe('verification-gated partial installation', () => {
     const workspace = await makeTempDir('uapkg-deferred-');
     const installer = new Installer({
       registryCore: buildRegistryCore(fixtures, 'testshortid'),
-      config: buildConfig(),
+      config: buildConfig(2),
     });
     await installer.execute(previous, null, { manifestRoot: workspace, rootDependencies: ['old-plugin'] });
     const old = await installer.getVerifiedRelease(previous, workspace, 'old-plugin');
     const endpoint = new URL(fixtures.get(fixtureKey('recovering', version))!.artifact.url).pathname;
     const bytes = artifacts.get(endpoint)!;
-    artifacts.set(endpoint, Buffer.from('incomplete download'));
+    const originalReceipt = await readFile(installedReceiptPath(workspace, 'old-plugin'));
+    const originalPayload = await readFile(join(old.installedPath, 'payload.txt'));
+    let refused = 0;
+    const request = globalThis.fetch;
+    const mock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (failure === 'exhausted retries' && input instanceof URL && input.href === baseUrl + endpoint) {
+        refused++;
+        throw new TypeError('fetch failed', { cause: Object.assign(new Error(), { code: 'ECONNREFUSED' }) });
+      }
+      return request(input, init);
+    });
+    if (failure === 'incorrect size') artifacts.set(endpoint, Buffer.from('incomplete download'));
     const options = { manifestRoot: workspace, rootDependencies: ['healthy', 'recovering'] };
-    const partial = await installer.execute(replacement, previous, options);
+    const partial = await installer.execute(replacement, previous, options).finally(() => mock.mockRestore());
+    if (failure === 'exhausted retries') {
+      expect(refused).toBe(3);
+      expect(partial.diagnostics).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: 'DOWNLOAD_FAILED',
+            data: expect.objectContaining({ errorCode: 'ECONNREFUSED', attempt: 3 }),
+          }),
+          expect.objectContaining({ code: 'NETWORK_RETRIES_EXHAUSTED' }),
+        ]),
+      );
+    }
+    expect(await readFile(installedReceiptPath(workspace, 'old-plugin'))).toEqual(originalReceipt);
+    expect(await readFile(join(old.installedPath, 'payload.txt'))).toEqual(originalPayload);
     expect(partial).toMatchObject({
       ok: true,
-      value: { installed: ['healthy'], failed: ['recovering'], deferredRemovals: ['old-plugin'] },
+      value: { installed: [], prepared: ['healthy'], failed: ['recovering'], deferredRemovals: ['old-plugin'] },
     });
     expect(existsSync(old.installedPath)).toBe(true);
+    expect(existsSync(installedReceiptPath(workspace, 'healthy'))).toBe(false);
     artifacts.set(endpoint, bytes);
     const recovered = await installer.execute(replacement, replacement, options);
     expect(recovered).toMatchObject({
       ok: true,
-      value: { installed: ['recovering'], failed: [], deferredRemovals: [] },
+      value: { installed: expect.arrayContaining(['healthy', 'recovering']), failed: [], deferredRemovals: [] },
     });
     expect(existsSync(old.installedPath)).toBe(false);
     if (recovered.ok) expect(recovered.value.outcomes).toContainEqual({ packageName: 'old-plugin', status: 'removed' });
@@ -1481,8 +1539,9 @@ describe('verification-gated partial installation', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.failed).toEqual(['bad-parent']);
-    expect([...result.value.installed].sort()).toEqual(['good-parent', 'shared-dep']);
-    expect(existsSync(join(manifestRoot, 'Plugins', 'uapkg', 'shared-dep', 'uapkg.json'))).toBe(true);
+    expect(result.value.installed).toEqual([]);
+    expect([...result.value.prepared!].sort()).toEqual(['good-parent', 'shared-dep']);
+    expect(existsSync(join(manifestRoot, 'Plugins', 'uapkg', 'shared-dep', 'uapkg.json'))).toBe(false);
   });
 
   it('fails a package whose byte count differs from the registry size', async () => {
@@ -1698,10 +1757,16 @@ describe('verification-gated partial installation', () => {
       'broken-child': { version: '1.0.0', sha256: childArtifact.sha256 },
     });
 
-    const { result } = await runInstall(fixtures, lockfile, ['sturdy-root']);
+    const { result, manifestRoot } = await runInstall(fixtures, lockfile, ['sturdy-root']);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect([...result.value.installed].sort()).toEqual(['sturdy-parent', 'sturdy-root']);
+    expect(result.value.transaction).toBe('unchanged');
+    expect(result.value.installed).toEqual([]);
+    expect([...result.value.prepared!].sort()).toEqual(['sturdy-parent', 'sturdy-root']);
+    for (const name of ['sturdy-parent', 'sturdy-root', 'broken-child']) {
+      expect(existsSync(join(manifestRoot, 'Plugins/uapkg', name))).toBe(false);
+      expect(existsSync(installedReceiptPath(manifestRoot, name))).toBe(false);
+    }
     expect(result.value.failed).toEqual(['broken-child']);
     expect([...result.value.incompleteClosure].sort()).toEqual(['sturdy-parent', 'sturdy-root']);
   });

@@ -98,3 +98,25 @@ it('reports a blocked recovery before update planning in JSON output', async () 
   });
   expect(await readFile(join(state, 'transactions'), 'utf8')).toBe('local contents');
 });
+
+it('distinguishes unfinished installs from pending vendor work without replaying a preview', async () => {
+  const transactions = join(project, '.uapkg', 'state', 'transactions');
+  const pending = 'install-2cc6f1bc-d0d7-4b4f-9042-adab45038e7d';
+  await mkdir(join(transactions, pending), { recursive: true });
+  for (const args of [['sync'], ['install', '--dry-run'], ['vendor', 'verify'], ['vendor', 'verify', '--index']]) {
+    const result = JSON.parse(await fixtureCli(project, [...args, '--json'], 1));
+    expect(result).toMatchObject({
+      command: args[0],
+      status: 'error',
+      diagnostics: [
+        {
+          code: args[0] === 'sync' ? 'SHARD_SYNC_FAILED' : 'WORKSPACE_RECOVERY_FAILED',
+          message: expect.stringContaining('uapkg install'),
+        },
+      ],
+    });
+    expect(await readdir(transactions)).toEqual([pending]);
+  }
+  await fixtureCli(project, ['install']);
+  expect(await readdir(transactions)).toEqual([]);
+});

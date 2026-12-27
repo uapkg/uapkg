@@ -1,5 +1,31 @@
 # uapkg
 
+## 1.11.10
+
+### Patch Changes
+
+- Explain which packages require incompatible versions when a new dependency rules out a previously locked version. The conflict report includes peer requirements.
+
+- Give recovery steps for edited vendored files on a fresh checkout. Patch suggestions account for local installation receipts and ambiguous package sources.
+
+- Write lockfile keys in a consistent order across installs, patch changes and local links so returning to the same dependency graph avoids formatting-only diffs.
+
+- Prevent partial installs when a plugin or shard fails to download or verify. uapkg prepares the full dependency graph before replacing installed packages or updating `uapkg.lock`.
+
+- Recover managed plugins, local links, shard files and receipts together with the manifest and lockfile after an interrupted install. Run `uapkg install` to resume recovery. uapkg preserves conflicting edits and keeps the journal until rollback finishes.
+
+- Fix intermittent Windows install failures when another project has a verified plugin archive open. uapkg reuses valid archives and coordinates repairs to damaged entries. Cache errors identify the package, path and cause.
+
+- Retry temporary plugin and shard download failures with short randomized waits. uapkg honors `Retry-After` up to 30 seconds and stops for longer delays or permanent errors. Terminal and JSON diagnostics show the failed stage, attempt and known error code.
+
+- Prevent `uapkg sync` from using an uncommitted lockfile. The new `uapkg sync --index` option refreshes IDE navigation for one run without changing your settings. Both commands stop before refreshing files if installation recovery is pending.
+
+- Accept valid Windows file IDs that Node reports as negative when checking plugin ownership, shard transactions, IDE links and vendor inventories. Shard validation errors now distinguish invalid staged metadata from a damaged recovery journal.
+
+- Identify the file and operation that failed during installation. Report distinct restoration and cleanup failures alongside the original error. JSON diagnostics include the transaction phase, affected paths and filesystem error code when available.
+
+- Run installation hooks and update Unreal project settings after packages commit. Install reports distinguish prepared plugins from installed ones. If setup fails, the packages stay installed and uapkg explains how to retry.
+
 ## 1.11.9
 
 ### Patch Changes

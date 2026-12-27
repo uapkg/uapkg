@@ -45,6 +45,7 @@ export { ManifestReader } from '#package-manifest/io/ManifestReader.ts';
 export { ManifestWriter } from '#package-manifest/io/ManifestWriter.ts';
 export {
   type VendorJournalEdit,
+  assertManifestSettled,
   ManifestInstallWriter,
   recoverManifestTransactions,
 } from '#package-manifest/io/ManifestInstallWriter.ts';

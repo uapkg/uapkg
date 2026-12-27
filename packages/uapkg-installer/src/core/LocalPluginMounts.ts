@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   projectPreservedDirectory,
   projectTransactionsDirectory,
@@ -28,6 +28,7 @@ import {
   recoverIsolated,
 } from '#installer/core/IsolatedPlugin.ts';
 import { assertNoProtectedProjectData, withPluginLock } from '#installer/core/LocalPluginLinks.ts';
+import { currentInstall } from '#installer/core/InstallContext.ts';
 import { pluginMountInputs } from '#installer/core/PluginMountInputs.ts';
 import { entryIdentity } from '#installer/core/LocalPluginCheckout.ts';
 import { VerifiedReleaseStore, type InstalledLocation } from '#installer/core/VerifiedReleaseStore.ts';
@@ -219,9 +220,11 @@ export async function inspectLocalPlugin(
 
 async function publish(workspace: string, m: LocalMount) {
   const file = join(await mountDirectory(workspace, true), receiptName(m.name));
-  const tmp = file + '.' + randomUUID();
+  const tmp = currentInstall(workspace)?.stage() ?? file + '.' + randomUUID();
   try {
-    await writeFile(tmp, JSON.stringify(m), { flag: 'wx', mode: 0o600 });
+    const contents = JSON.stringify(m);
+    await currentInstall(workspace)?.saveState(file, contents);
+    await writeFile(tmp, contents, { flag: 'wx', mode: 0o600 });
     await rename(tmp, file);
   } finally {
     await unlink(tmp).catch((error: NodeJS.ErrnoException) => {
@@ -267,7 +270,14 @@ async function retireMount(
   }
 }
 
-async function finishSwitch(workspace: string, work: string, journal: Switch, preserved: string[]) {
+async function finishSwitch(
+  workspace: string,
+  work: string,
+  journal: Switch,
+  preserved: string[],
+  decision?: boolean,
+  retired?: string,
+) {
   const { previous, incoming, release } = journal;
   const name = (incoming ?? previous)!.name;
   const receipt = join(await mountDirectory(workspace, true), receiptName(name));
@@ -286,7 +296,12 @@ async function finishSwitch(workspace: string, work: string, journal: Switch, pr
     (current.name !== name || (current.identity !== incoming?.identity && current.identity !== previous?.identity))
   )
     throw new Error('Another plugin owns the installation receipt for ' + name);
-  const committed = incoming ? current?.identity === incoming.identity : !current;
+  const published = incoming ? current?.identity === incoming.identity : !current;
+  const committed = decision ?? published;
+  if (decision !== undefined && (published !== committed || (committed && incoming && installed !== incoming.identity)))
+    throw new Error(
+      'The local plugin mount or receipt changed during installation of ' + name + '. Its files were preserved.',
+    );
   if (held && held !== (previous ?? release)?.identity) throw new Error('Unexpected plugin in ' + saved);
   if (!committed) {
     if (next && incoming && installed === incoming.identity) {
@@ -307,7 +322,8 @@ async function finishSwitch(workspace: string, work: string, journal: Switch, pr
   } else if (held && prior && previous) {
     await retireMount(workspace, saved, prior, previous, preserved);
   }
-  await rm(work, { recursive: true, force: true });
+  if (retired) await rename(work, retired);
+  else await rm(work, { recursive: true, force: true });
 }
 
 async function switchMount(
@@ -328,6 +344,8 @@ async function switchMount(
   }
   await mkdir(work);
   const journal: Switch = { previous, release };
+  const install = currentInstall(workspace);
+  let enrolled = false;
   try {
     let destination: string | undefined;
     if (incoming && source) {
@@ -351,17 +369,74 @@ async function switchMount(
         throw new Error('Managed plugin changed at ' + prior);
       await assertNoProtectedProjectData(prior);
     }
+    if (install) {
+      await install.enroll('mount', name);
+      enrolled = true;
+    }
     if (prior) await rename(prior, join(work, 'previous'));
     if (destination && journal.incoming) {
       if (await entryIdentity(destination)) throw new Error('Plugin destination is occupied: ' + destination);
       await rename(join(work, 'incoming'), destination);
       if (!(await ownedMount(workspace, journal.incoming))) throw new Error('Plugin disappeared during installation.');
       await publish(workspace, journal.incoming);
-    } else await unlink(join(await mountDirectory(workspace, true), receiptName(name)));
+    } else {
+      const file = join(await mountDirectory(workspace, true), receiptName(name));
+      await install?.saveState(file, null);
+      await unlink(file);
+    }
   } finally {
-    if (await entryIdentity(join(work, 'journal.json'))) await finishSwitch(workspace, work, journal, preserved);
-    else await rm(work, { recursive: true, force: true });
+    if (!enrolled) {
+      if (await entryIdentity(join(work, 'journal.json'))) await finishSwitch(workspace, work, journal, preserved);
+      else await rm(work, { recursive: true, force: true });
+    }
   }
+}
+
+async function recoverSwitch(
+  workspace: string,
+  work: string,
+  check: (path: string) => void,
+  preserved: string[],
+  decision?: boolean,
+  retired?: string,
+) {
+  if (!(await stateDirectoryExists(work, false))) return;
+  const file = join(work, 'journal.json');
+  if (!(await entryIdentity(file))) {
+    if (decision !== undefined) throw new Error('Missing plugin switch journal at ' + file);
+    return;
+  }
+  if (!(await lstat(file)).isFile()) throw new Error('Invalid plugin switch journal: ' + file);
+  const raw: Switch = JSON.parse(await readFile(file, 'utf8'));
+  const previous = raw.previous && checkedReceipt(raw.previous);
+  const incoming = raw.incoming && checkedReceipt(raw.incoming);
+  const name = (previous ?? incoming)?.name;
+  if (!name || (incoming && incoming.name !== name) || basename(work) !== 'local-' + sha256(name))
+    throw new Error('Invalid plugin switch journal: ' + file);
+  const release = raw.release && { path: InstallPathSchema.parse(raw.release.path), identity: raw.release.identity };
+  if (release) {
+    if (previous || !incoming || typeof release.identity !== 'string')
+      throw new Error('Invalid previous release at ' + work);
+    check(release.path);
+  }
+  if (previous) check(previous.path);
+  if (incoming) check(incoming.path);
+  await withPluginLock(workspace, name, () =>
+    finishSwitch(workspace, work, { previous, incoming, release }, preserved, decision, retired),
+  );
+}
+
+/** The workspace coordinator restores receipt state before reversing a switch. */
+export async function finishInstallMount(
+  workspace: string,
+  name: string,
+  committed: boolean,
+  check: (path: string) => void,
+  preserved: string[],
+  retired: string,
+) {
+  const work = join(await projectTransactionsDirectory(workspace, false), 'local-' + sha256(name));
+  await recoverSwitch(workspace, work, check, preserved, committed, retired);
 }
 
 export async function recoverMountTransactions(workspace: string, check: (path: string) => void, preserved: string[]) {
@@ -369,28 +444,7 @@ export async function recoverMountTransactions(workspace: string, check: (path: 
   if (!(await stateDirectoryExists(dir, false))) return;
   for (const entry of await readdir(dir)) {
     if (!/^local-[0-9a-f]{64}$/.test(entry)) continue;
-    const work = join(dir, entry);
-    if (!(await stateDirectoryExists(work, false))) continue;
-    const file = join(work, 'journal.json');
-    if (!(await entryIdentity(file))) continue;
-    if (!(await lstat(file)).isFile()) throw new Error('Invalid plugin switch journal: ' + file);
-    const raw: Switch = JSON.parse(await readFile(file, 'utf8'));
-    const previous = raw.previous && checkedReceipt(raw.previous);
-    const incoming = raw.incoming && checkedReceipt(raw.incoming);
-    const name = (previous ?? incoming)?.name;
-    if (!name || (incoming && incoming.name !== name) || entry !== 'local-' + sha256(name))
-      throw new Error('Invalid plugin switch journal: ' + file);
-    const release = raw.release && { path: InstallPathSchema.parse(raw.release.path), identity: raw.release.identity };
-    if (release) {
-      if (previous || !incoming || typeof release.identity !== 'string')
-        throw new Error('Invalid previous release at ' + work);
-      check(release.path);
-    }
-    if (previous) check(previous.path);
-    if (incoming) check(incoming.path);
-    await withPluginLock(workspace, name, () =>
-      finishSwitch(workspace, work, { previous, incoming, release }, preserved),
-    );
+    await recoverSwitch(workspace, join(dir, entry), check, preserved);
   }
   await recoverMountRefreshes(workspace, check);
 }

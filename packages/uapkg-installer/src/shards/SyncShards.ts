@@ -5,6 +5,7 @@ import { projectStateDirectory, stateDirectoryExists } from '@uapkg/common';
 import { assertProjectPatchLocation, prepareWorkspace, readProjectPatch } from '@uapkg/package-manifest';
 import { validateLockedExperiments, LockfileSchema, ManifestSchema } from '@uapkg/package-manifest-schema';
 import { DiskStateInspector } from '#installer/core/DiskStateInspector.ts';
+import { assertInstallationSettled } from '#installer/core/InstallTransaction.ts';
 import { localMounts, recoverMountRefreshes } from '#installer/core/LocalPluginMounts.ts';
 import { withManagedPluginEntry, withPluginLock } from '#installer/core/LocalPluginLinks.ts';
 import {
@@ -46,6 +47,7 @@ export async function syncShards(
 ): Promise<{ shards: number; runtimes: number; consumers: number; mounts?: number }> {
   const root = resolve(workspace);
   await assertVendorComplete(root);
+  await assertInstallationSettled(root);
   await recoverShardTransactions(root, 'sync');
   const original = ManifestSchema.parse(JSON.parse(await regular(join(root, 'uapkg.json'))));
   if (original.vendor) {

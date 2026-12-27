@@ -94,9 +94,10 @@ export type ManifestReadErrorDiagnostic = DiagnosticBase<
 /** Failed to write a manifest or lockfile to disk. */
 export type ManifestWriteErrorDiagnostic = DiagnosticBase<
   'MANIFEST_WRITE_ERROR',
-  {
+  Partial<import('#diagnostics/installer/TransactionFailure.ts').TransactionOperation> & {
     readonly filePath: string;
     readonly reason: string;
+    readonly fsCode?: string;
   }
 >;
 

@@ -9,6 +9,96 @@ import { ManifestSchema } from '@uapkg/package-manifest-schema';
 import { expect, it, vi } from 'vite-plus/test';
 import { getLifecycleWorkDir, runWorkspaceLifecycle, type WorkspaceLifecycleOptions } from '../src/index.ts';
 
+it('keeps links, host ownership, pending edits and hooks untouched until the graph is complete', async () => {
+  const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), 'uapkg-incomplete-'));
+  try {
+    const project = path.join(workspaceRoot, 'Game.uproject');
+    const ledger = path.join(workspaceRoot, '.uapkg/integration-ownership.json');
+    const journal = path.join(workspaceRoot, '.uapkg/state/integration-transaction.json');
+    await writeFile(project, '{}');
+    reconcileIntegration({
+      workspaceRoot,
+      workspaceKind: 'project',
+      directPlugins: [{ owner: 'prior', pluginName: 'Prior' }],
+      integrations: [],
+      complete: true,
+    });
+    const before = await readFile(project, 'utf8');
+    const original = await readFile(ledger, 'utf8');
+    const after = before.trimEnd() + '\n\n';
+    const record = JSON.stringify({ version: 1, pid: 0, changes: [{ file: 'Game.uproject', before, after }] });
+    await writeFile(journal, record);
+    const inspect = vi.fn(async () => {
+      expect(await readFile(project, 'utf8')).toBe(after);
+      throw Error('inspected');
+    });
+    const release: VerifiedRelease = {
+      activationId: 'activation',
+      packageName: 'parent',
+      registry: 'test',
+      registryId: 'a'.repeat(64),
+      version: '1.0.0',
+      integrity: ('sha256:' + 'b'.repeat(64)) as VerifiedRelease['integrity'],
+      installedPath: 'Plugins/uapkg/parent',
+      archivePath: 'unused',
+      dependencies: [],
+    };
+    const pkg = (name: string) => ManifestSchema.parse({ name, kind: 'plugin', version: '1.0.0' }).name;
+    const options: WorkspaceLifecycleOptions = {
+      workspaceRoot,
+      manifest: ManifestSchema.parse({
+        kind: 'project',
+        name: 'game',
+        version: '1.0.0',
+        dependencies: { linked: '*', parent: '*' },
+      }),
+      report: {
+        verifiedReleases: [release],
+        linkedPlugins: [
+          {
+            packageName: pkg('linked'),
+            descriptor: 'Linked',
+            registryId: 'source',
+            installedPath: 'Plugins/uapkg/linked',
+          },
+        ],
+        failed: [],
+        skipped: [],
+        incompleteClosure: [],
+      },
+      ignoreScripts: false,
+      refresh: false,
+      invocation: ['install'],
+      config: createConfig({ cwd: workspaceRoot }).getAll(),
+      runtime: { pin: vi.fn(), executable: vi.fn() },
+      withVerifiedSnapshot: inspect,
+    };
+    for (const failure of [
+      { failed: [pkg('child')] },
+      { skipped: [pkg('child')] },
+      { incompleteClosure: [pkg('parent')] },
+      { transaction: 'rolled_back' as const },
+    ]) {
+      expect(await runWorkspaceLifecycle({ ...options, report: { ...options.report, ...failure } })).toEqual([]);
+      expect(inspect).not.toHaveBeenCalled();
+      expect(await readFile(project, 'utf8')).toBe(before);
+      expect(await readFile(ledger, 'utf8')).toBe(original);
+      expect(await readFile(journal, 'utf8')).toBe(record);
+    }
+    await writeFile(project, '{"UserEdit":true}');
+    expect(await runWorkspaceLifecycle(options)).toMatchObject([
+      { message: expect.stringContaining('Integration conflict') },
+    ]);
+    expect(inspect).not.toHaveBeenCalled();
+    expect(await readFile(project, 'utf8')).toBe('{"UserEdit":true}');
+    await writeFile(project, before);
+    expect(await runWorkspaceLifecycle(options)).toMatchObject([{ message: 'inspected' }]);
+    await expect(readFile(journal)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await rm(workspaceRoot, { recursive: true, force: true });
+  }
+});
+
 it('runs a shared leaf once, propagates integration failure through empty intermediaries and resumes safely', async () => {
   const temp = await mkdtemp(path.join(os.tmpdir(), 'uapkg-diamond-'));
   const workspaceRoot = path.join(temp, 'game');

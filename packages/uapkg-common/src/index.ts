@@ -17,6 +17,7 @@ export {
   DEFAULT_PACKAGE_MINIMUM_RELEASE_AGE,
   parseReleaseAgeMilliseconds,
 } from '#common/time/parseReleaseAgeMilliseconds.ts';
+export { parseRetryAfter } from '#common/time/parseRetryAfter.ts';
 // JSON
 export { stableStringify } from '#common/json/stableStringify.ts';
 // Normalization

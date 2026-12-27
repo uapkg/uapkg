@@ -17,6 +17,7 @@ import {
   assertPatchOutsidePluginDirectories,
   assertPatchBase,
   lockedPatchTargets,
+  LockfileWriter,
   ManifestInstallWriter,
   patchBase,
   patchHash,
@@ -260,7 +261,7 @@ export async function removeSavedPatch(
     else delete node.patch;
     if (raw.lockfileVersion < SOURCE_LOCKFILE_VERSION)
       raw.lockfileVersion = Object.values(raw.packages).some((item) => item.patch) ? PATCHED_LOCKFILE_VERSION : 1;
-    edits.push({ name: 'uapkg.lock', expected: lockText, contents: JSON.stringify(raw, null, 2) + '\n' });
+    edits.push({ name: 'uapkg.lock', expected: lockText, contents: new LockfileWriter().serialize(raw) });
   }
   const commit = async (record: () => Promise<void>, receiptPackage?: string) => {
     const [currentManifest, currentLock] = await Promise.all([

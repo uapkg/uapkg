@@ -1,5 +1,11 @@
 # @uapkg/common
 
+## 1.11.10
+
+### Patch Changes
+
+- Retry temporary plugin and shard download failures with short randomized waits. uapkg honors `Retry-After` up to 30 seconds and stops for longer delays or permanent errors. Terminal and JSON diagnostics show the failed stage, attempt and known error code.
+
 ## 1.11.9
 
 ## 1.11.8

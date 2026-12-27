@@ -1,4 +1,5 @@
 import { fail, ok, type Diagnostic, type Result } from '@uapkg/diagnostics';
+import { PackageNameSchema } from '@uapkg/common-schema';
 import type { DownloadStatusSnapshot, InstallReport } from '@uapkg/installer';
 import type { HeldBackRelease, ManifestInstallOptions, ManifestInstallReport } from '@uapkg/package-manifest';
 import { ManifestSchema, type Lockfile } from '@uapkg/package-manifest-schema';
@@ -50,6 +51,7 @@ function fixture(input: Record<string, unknown> = {}, previousLockfile: Lockfile
     execute: vi.fn(async () => ok(noActions)),
   };
   const json = { emit: vi.fn() };
+  const lifecycle = { install: vi.fn(async (): Promise<Diagnostic[]> => []) };
   const diagnostics = { reportAll: vi.fn() };
   const getPackageManifest = vi.fn(async (name: string) => ok({ name, kind: 'plugin', versions: {} }));
   const root = {
@@ -60,7 +62,7 @@ function fixture(input: Record<string, unknown> = {}, previousLockfile: Lockfile
     json,
     diagnostics,
     config: { get: vi.fn(() => 'official') },
-    lifecycle: { install: vi.fn(async () => []) },
+    lifecycle,
   } as unknown as CompositionRoot;
   const add = (options: Partial<AddCommandOptions> = {}) =>
     new AddCommand(root, {
@@ -71,7 +73,18 @@ function fixture(input: Record<string, unknown> = {}, previousLockfile: Lockfile
       outputFormat: 'json',
       ...options,
     }).execute();
-  return { root, original, packageManifest, installer, json, diagnostics, heldBack, add, getPackageManifest };
+  return {
+    root,
+    original,
+    packageManifest,
+    installer,
+    lifecycle,
+    json,
+    diagnostics,
+    heldBack,
+    add,
+    getPackageManifest,
+  };
 }
 
 async function* statusStream(): AsyncGenerator<DownloadStatusSnapshot> {
@@ -81,6 +94,58 @@ async function* statusStream(): AsyncGenerator<DownloadStatusSnapshot> {
 afterEach(() => vi.restoreAllMocks());
 
 describe('package resolution command integration', () => {
+  const parent = PackageNameSchema.parse('parent');
+  it('defers project files and skips lifecycle on incomplete dependencies for every mutation', async () => {
+    const f = fixture({ dependencies: { example: '^1.0.0' } });
+    const options = { force: false, dryRun: false, outputFormat: 'json' } as const;
+    f.installer.execute.mockResolvedValue(
+      ok<InstallReport>({ ...noActions, transaction: 'unchanged', prepared: [parent], incompleteClosure: [parent] }),
+    );
+    expect(await new InstallCommand(f.root, { ...options, frozen: false }).execute()).toBe(1);
+    expect(await f.add(options)).toBe(1);
+    expect(await new UpdateCommand(f.root, { ...options, specs: ['example'] }).execute()).toBe(1);
+    expect(await new RemoveCommand(f.root, { ...options, packageName: 'example' }).execute()).toBe(1);
+    expect(f.lifecycle.install).not.toHaveBeenCalled();
+    expect(f.json.emit).toHaveBeenCalledTimes(4);
+    for (const [result] of f.json.emit.mock.calls)
+      expect(result).toMatchObject({
+        status: 'error',
+        data: { transaction: 'unchanged', installed: [], prepared: ['parent'] },
+      });
+    for (const [request] of f.packageManifest.installWithReport.mock.calls)
+      expect(request.deferProjectWrites).toBe(true);
+  });
+
+  it('distinguishes a rolled-back installation from a committed lifecycle failure', async () => {
+    const f = fixture();
+    const options = { force: false, frozen: false, dryRun: false } as const;
+    f.installer.execute.mockResolvedValueOnce(
+      ok<InstallReport>({
+        ...noActions,
+        transaction: 'rolled_back',
+        prepared: [parent],
+        failed: [PackageNameSchema.parse('leaf')],
+      }),
+    );
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    expect(await new InstallCommand(f.root, { ...options, outputFormat: 'text' }).execute()).toBe(1);
+    const text = stdout.mock.calls.map(([line]) => line).join('');
+    expect(text).toContain('Prepared parent');
+    expect(text).toContain('rolled back');
+    expect(text).not.toContain('added,');
+    f.installer.execute.mockResolvedValueOnce(
+      ok<InstallReport>({ ...noActions, transaction: 'committed', installed: [parent] }),
+    );
+    f.lifecycle.install.mockResolvedValueOnce([
+      { level: 'error', code: 'LIFECYCLE_FAILED', message: 'failure', data: {} },
+    ]);
+    expect(await new InstallCommand(f.root, { ...options, outputFormat: 'json' }).execute()).toBe(1);
+    expect(f.json.emit.mock.calls[0][0]).toMatchObject({
+      status: 'error',
+      data: { transaction: 'committed', installed: ['parent'], finalization: 'lifecycle_failed' },
+    });
+  });
+
   it('passes patch policy options through each dependency mutation to resolution and installation', async () => {
     const f = fixture({ dependencies: { example: '^1.0.0' } });
     const patches = { ignorePatchFailures: true, allowUnusedPatches: true };

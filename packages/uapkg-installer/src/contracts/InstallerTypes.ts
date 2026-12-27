@@ -72,8 +72,9 @@ export interface InstallPlan {
   readonly summary: InstallSummary;
 }
 
-/** Terminal status of one package after a partial, verification-gated install. */
+/** Terminal status of one package after a verification-gated install. */
 export type PackageInstallStatus =
+  | 'prepared'
   | 'installed'
   | 'failed'
   | 'skipped_no_verified_parent'
@@ -103,10 +104,12 @@ export interface VerifiedRelease {
 }
 
 /**
- * Result of executing an install plan. Installation is partial by design:
- * one failed branch never rolls back or blocks unrelated verified branches.
+ * Verification can continue across independent branches. Project changes commit as a group.
  */
 export interface InstallReport {
+  readonly transaction?: 'unchanged' | 'rolled_back' | 'committed';
+  /** Verified additions/updates withheld because a required operation failed. */
+  readonly prepared?: readonly PackageName[];
   /** Packages reachable through actual project edges. Member-only installs cannot run host integrations. */
   readonly hostDependencies?: readonly string[];
   /** Physical developer-owned plugin, link and shard source directories protected from workspace edits. */
@@ -130,7 +133,7 @@ export interface InstallReport {
   readonly failed: readonly PackageName[];
   /** Packages left uninstalled because no verified parent required them. */
   readonly skipped: readonly PackageName[];
-  /** Installed/retained packages whose dependency closure is incomplete. */
+  /** Verified or retained packages whose dependency closure is incomplete. */
   readonly incompleteClosure: readonly PackageName[];
   /** Owned package directories retained until the complete dependency graph is available. */
   readonly deferredRemovals: readonly PackageName[];

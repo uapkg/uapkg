@@ -2,30 +2,12 @@ import type {
   CircularDepDiagnostic,
   PackageNotFoundDiagnostic,
   RegistryNameCollisionDiagnostic,
-  VersionConflictDiagnostic,
   VersionNotFoundDiagnostic,
 } from '@uapkg/diagnostics';
 import { Box, Text } from 'ink';
 import type { ReactElement } from 'react';
 import type { DiagnosticBodyProps, DiagnosticInkComponentMap } from '#diagnostics-format/ink/contracts/InkTypes.ts';
-
-function VersionConflict({ diagnostic }: DiagnosticBodyProps): ReactElement {
-  const data = (diagnostic as VersionConflictDiagnostic).data;
-  return (
-    <Box flexDirection="column">
-      <Text>
-        Package <Text color="cyan">{data.packageName}</Text> in registry <Text color="cyan">{data.registry}</Text>{' '}
-        resolved to conflicting versions:
-      </Text>
-      {data.versions.map((v) => (
-        <Text key={v}>
-          {' '}
-          • <Text color="yellow">{v}</Text>
-        </Text>
-      ))}
-    </Box>
-  );
-}
+import { PlainTextBody } from '#diagnostics-format/ink/primitives/PlainTextBody.tsx';
 
 function CircularDep({ diagnostic }: DiagnosticBodyProps): ReactElement {
   const data = (diagnostic as CircularDepDiagnostic).data;
@@ -74,7 +56,7 @@ function RegistryNameCollision({ diagnostic }: DiagnosticBodyProps): ReactElemen
 }
 
 export const resolverInkComponents: DiagnosticInkComponentMap = {
-  VERSION_CONFLICT: VersionConflict,
+  VERSION_CONFLICT: PlainTextBody,
   CIRCULAR_DEP: CircularDep,
   PACKAGE_NOT_FOUND: PackageNotFound,
   VERSION_NOT_FOUND: VersionNotFound,

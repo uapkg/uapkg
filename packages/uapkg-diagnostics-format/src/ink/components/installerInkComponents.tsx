@@ -11,44 +11,14 @@ import { Box, Text } from 'ink';
 import type { ReactElement } from 'react';
 import type { DiagnosticBodyProps, DiagnosticInkComponentMap } from '#diagnostics-format/ink/contracts/InkTypes.ts';
 
-function DownloadFailed({ diagnostic }: DiagnosticBodyProps): ReactElement {
-  const data = (diagnostic as DownloadFailedDiagnostic).data;
+function DownloadError({ diagnostic }: DiagnosticBodyProps): ReactElement {
+  const { data, message } = diagnostic as
+    | DownloadFailedDiagnostic
+    | DownloadHttpStatusDiagnostic
+    | NetworkTimeoutDiagnostic;
   return (
     <Box flexDirection="column">
-      <Text>
-        Downloading <Text color="cyan">{data.packageName}</Text> failed on attempt{' '}
-        <Text color="yellow">{data.attempt}</Text>.
-      </Text>
-      <Text>
-        URL: <Text color="gray">{data.url}</Text>
-      </Text>
-      <Text color="gray">{data.reason}</Text>
-    </Box>
-  );
-}
-
-function DownloadHttpStatus({ diagnostic }: DiagnosticBodyProps): ReactElement {
-  const data = (diagnostic as DownloadHttpStatusDiagnostic).data;
-  return (
-    <Box flexDirection="column">
-      <Text>
-        <Text color="cyan">{data.packageName}</Text> returned HTTP <Text color="yellow">{data.status}</Text>.
-      </Text>
-      <Text>
-        URL: <Text color="gray">{data.url}</Text>
-      </Text>
-    </Box>
-  );
-}
-
-function NetworkTimeout({ diagnostic }: DiagnosticBodyProps): ReactElement {
-  const data = (diagnostic as NetworkTimeoutDiagnostic).data;
-  return (
-    <Box flexDirection="column">
-      <Text>
-        Timed out after <Text color="yellow">{data.timeoutSeconds}s</Text> fetching{' '}
-        <Text color="cyan">{data.packageName}</Text>.
-      </Text>
+      <Text>{message}</Text>
       <Text>
         URL: <Text color="gray">{data.url}</Text>
       </Text>
@@ -119,9 +89,9 @@ function DiskRemoveFailed({ diagnostic }: DiagnosticBodyProps): ReactElement {
 }
 
 export const installerInkComponents: DiagnosticInkComponentMap = {
-  DOWNLOAD_FAILED: DownloadFailed,
-  DOWNLOAD_HTTP_STATUS: DownloadHttpStatus,
-  NETWORK_TIMEOUT: NetworkTimeout,
+  DOWNLOAD_FAILED: DownloadError,
+  DOWNLOAD_HTTP_STATUS: DownloadError,
+  NETWORK_TIMEOUT: DownloadError,
   NETWORK_RETRIES_EXHAUSTED: NetworkRetriesExhausted,
   INTEGRITY_MISMATCH: IntegrityMismatch,
   EXTRACTION_FAILED: ExtractionFailed,

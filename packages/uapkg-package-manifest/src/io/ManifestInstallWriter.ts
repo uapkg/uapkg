@@ -4,7 +4,13 @@ import fs from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { installedReceiptPath, projectTransactionsDirectory, stateDirectoryExists } from '@uapkg/common';
 import { PackageNameSchema } from '@uapkg/common-schema';
-import { createManifestWriteErrorDiagnostic, DiagnosticBag, type Result } from '@uapkg/diagnostics';
+import {
+  DiagnosticBag,
+  TransactionFailure,
+  transactionStep,
+  type Result,
+  type TransactionOperation,
+} from '@uapkg/diagnostics';
 import { patchHash, patchTreePath, validatePatchPath } from '#package-manifest/patch/PluginPatch.ts';
 
 export interface VendorJournalEdit {
@@ -36,10 +42,18 @@ interface Journal {
 }
 
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
-const generatedName = new RegExp('^shards-' + uuid + '$');
+const generatedName = new RegExp('^(?:shards|install)-' + uuid + '$');
 const transactionName = new RegExp('^manifest-' + uuid + '(\\.preparing|\\.finished)?$');
 const claimName = new RegExp('^manifest-claim-([1-9][0-9]*)-' + uuid + '$');
 const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code;
+function manifestStep(
+  journalPath: string,
+  phase: TransactionOperation['phase'],
+  operation: string,
+  filePath: string,
+): TransactionOperation {
+  return { participant: 'manifest', phase, operation, filePath, journalPath };
+}
 const digest = (bytes: Buffer | null) => (bytes === null ? null : patchHash(bytes));
 const validDigest = (hash: unknown) =>
   hash === null || (typeof hash === 'string' && /^sha256:[a-f0-9]{64}$/.test(hash));
@@ -141,7 +155,11 @@ async function withClaim<T>(directory: string, use: () => Promise<T>): Promise<T
   // Every contender publishes a unique claim before checking peers. Reclaiming a dead owner's name
   // cannot unlink a new owner's lock. A CLI invocation also holds its outer workspace command lock.
   const own = 'manifest-claim-' + process.pid + '-' + randomUUID();
-  await fs.writeFile(join(directory, own), '', { flag: 'wx', mode: 0o600 });
+  const claim = join(directory, own);
+  await transactionStep(manifestStep(directory, 'publish', 'claim the manifest transaction', claim), () =>
+    fs.writeFile(claim, '', { flag: 'wx', mode: 0o600 }),
+  );
+  let result: { value: T } | { failure: TransactionFailure };
   try {
     for (const other of await fs.readdir(directory)) {
       const match = claimName.exec(other);
@@ -155,15 +173,31 @@ async function withClaim<T>(directory: string, use: () => Promise<T>): Promise<T
       }
       throw new Error('Another manifest transaction is in progress. Retry after it finishes.');
     }
-    return await use();
-  } finally {
-    await fs.unlink(join(directory, own));
+    result = { value: await use() };
+  } catch (error) {
+    result = {
+      failure: TransactionFailure.at(manifestStep(directory, 'publish', 'update project files in', directory), error),
+    };
   }
+  try {
+    await fs.unlink(claim);
+  } catch (error) {
+    const cleanup = TransactionFailure.at(
+      manifestStep(directory, 'cleanup', 'release the manifest claim', claim),
+      error,
+    );
+    throw 'failure' in result ? TransactionFailure.combine(result.failure, cleanup) : cleanup;
+  }
+  if ('failure' in result) throw result.failure;
+  return result.value;
 }
 
 async function retire(directory: string) {
   const finished = directory + '.finished';
-  await fs.rename(directory, finished);
+  await transactionStep(
+    { ...manifestStep(directory, 'cleanup', 'retire the manifest journal at', finished), sourcePath: directory },
+    () => fs.rename(directory, finished),
+  );
   // Once renamed, cleanup is safe to retry without replaying the transaction.
   await fs.rm(finished, { recursive: true, force: true }).catch(() => {});
 }
@@ -174,11 +208,30 @@ function adjacentFile(directory: string, target: string, slot: string) {
 
 async function mark(directory: string, name: string) {
   // All facts are encoded in the name, so an interrupted write cannot leave half a record.
+  const path = join(directory, name);
   try {
-    await fs.writeFile(join(directory, name), '', { flag: 'wx', mode: 0o600 });
+    await fs.writeFile(path, '', { flag: 'wx', mode: 0o600 });
   } catch (error) {
-    if (codeOf(error) !== 'EEXIST' || !(await marked(directory, name))) throw error;
+    if (codeOf(error) === 'EEXIST' && (await marked(directory, name))) return;
+    // The shared commit marker belongs to the installation decision.
+    if (name === 'committed') throw error;
+    throw TransactionFailure.at(
+      manifestStep(
+        directory,
+        name.includes('.previous') ? 'rollback' : 'publish',
+        'write the manifest transaction marker',
+        path,
+      ),
+      error,
+    );
   }
+}
+
+async function stageFile(staging: string, name: string, contents: Buffer, mode?: number) {
+  const path = join(staging, name);
+  await transactionStep(manifestStep(staging, 'publish', 'stage the manifest transaction file', path), () =>
+    fs.writeFile(path, contents, { flag: 'wx', mode }),
+  );
 }
 
 async function marked(directory: string, name: string) {
@@ -303,44 +356,61 @@ async function undo(workspace: string, directory: string, journal: Journal) {
   const restore = [];
   // Check every affected destination and backup before restoring any of them.
   for (const [i, entry] of journal.entries.entries()) {
-    if (!(await marked(directory, i + '.started')) || (await marked(directory, i + '.occupied'))) continue;
-    const target = await targetPath(workspace, entry.name, entry.link);
-    for (const slot of [i + '.pending', i + '.previous']) {
-      await cleanAdjacent(directory, target, slot);
-      await removeReservation(directory, target, slot);
-    }
-    const current = digest(await regular(target));
-    if (current === entry.before) continue;
-    // An exclusive create can lose to an unrelated writer, even one writing the very same bytes.
-    if (entry.before === null && current !== null) {
-      const id = identity(await fs.lstat(target, { bigint: true }));
-      if (!(await marked(directory, i + '.pending.source-' + id))) {
-        if (!(await marked(directory, i + '.applied'))) continue;
-        throw new Error(
-          'Another file replaced ' + target + '. Review the saved files in ' + directory + ' before retrying.',
-        );
+    let target = join(workspace, entry.name);
+    try {
+      if (!(await marked(directory, i + '.started')) || (await marked(directory, i + '.occupied'))) continue;
+      target = await targetPath(workspace, entry.name, entry.link);
+      for (const slot of [i + '.pending', i + '.previous']) {
+        await cleanAdjacent(directory, target, slot);
+        await removeReservation(directory, target, slot);
       }
-    }
-    if (current !== entry.after)
-      throw new Error(
-        'The file changed after the transaction began: ' +
-          target +
-          '. Keep your edits and review the saved files in ' +
-          directory +
-          ' before retrying.',
+      const current = digest(await regular(target));
+      if (current === entry.before) continue;
+      // An exclusive create can lose to an unrelated writer, even one writing the very same bytes.
+      if (entry.before === null && current !== null) {
+        const id = identity(await fs.lstat(target, { bigint: true }));
+        if (!(await marked(directory, i + '.pending.source-' + id))) {
+          if (!(await marked(directory, i + '.applied'))) continue;
+          throw new Error(
+            'Another file replaced ' + target + '. Review the saved files in ' + directory + ' before retrying.',
+          );
+        }
+      }
+      if (current !== entry.after)
+        throw new Error(
+          'The file changed after the transaction began: ' +
+            target +
+            '. Keep your edits and review the saved files in ' +
+            directory +
+            ' before retrying.',
+        );
+      if (entry.before !== null && digest(await regular(join(directory, i + '.previous'))) !== entry.before)
+        throw new Error('The original file could not be verified for ' + target + '. Review ' + directory + '.');
+      restore.push({ i, entry, target });
+    } catch (cause) {
+      throw TransactionFailure.at(
+        manifestStep(directory, 'rollback', 'verify the project file before restoring', target),
+        cause,
       );
-    if (entry.before !== null && digest(await regular(join(directory, i + '.previous'))) !== entry.before)
-      throw new Error('The original file could not be verified for ' + target + '. Review ' + directory + '.');
-    restore.push({ i, entry, target });
+    }
   }
   for (const { i, entry, target } of restore.reverse()) {
-    if (
-      (await targetPath(workspace, entry.name, entry.link)) !== target ||
-      digest(await regular(target)) !== entry.after
-    )
-      throw new Error('The file changed during recovery: ' + target);
-    if (entry.before === null) await fs.unlink(target);
-    else await publish(directory, target, i + '.previous', entry.before, entry.after);
+    const step = manifestStep(
+      directory,
+      'rollback',
+      entry.before === null ? 'remove the new file' : 'restore the project file',
+      target,
+    );
+    if (entry.before !== null) step.sourcePath = join(directory, i + '.previous');
+    await transactionStep(step, async () => {
+      if (
+        (await targetPath(workspace, entry.name, entry.link)) !== target ||
+        digest(await regular(target)) !== entry.after
+      )
+        throw new Error('The file changed during recovery: ' + target);
+      if (entry.before === null) await fs.unlink(target);
+      else await publish(directory, target, i + '.previous', entry.before, entry.after);
+    });
   }
 }
 
@@ -348,7 +418,11 @@ async function recoverJournal(workspace: string, directory: string, journal: Jou
   // Both journals use one decision. A crash after this marker must keep both new generations.
   if (journal.shards) {
     const outputs = join(dirname(directory), journal.shards);
-    if ((await stateDirectoryExists(outputs, false)) && (await marked(outputs, 'committed'))) {
+    const decided = await transactionStep(
+      manifestStep(directory, 'rollback', 'inspect the commit marker', join(outputs, 'committed')),
+      async () => (await stateDirectoryExists(outputs, false)) && (await marked(outputs, 'committed')),
+    );
+    if (decided) {
       await retire(directory);
       return;
     }
@@ -378,17 +452,33 @@ async function recover(workspace: string, base: string) {
       await fs.rm(directory, { recursive: true });
       continue;
     }
-    const journal = readJournal(await regular(join(directory, 'journal.json')));
-    await recoverJournal(workspace, directory, journal);
+    const path = join(directory, 'journal.json');
+    await transactionStep(manifestStep(directory, 'rollback', 'recover the manifest journal', path), async () => {
+      const journal = readJournal(await regular(path));
+      await recoverJournal(workspace, directory, journal);
+    });
   }
+}
+
+async function pendingManifestDirectory(workspace: string, includeFinished: boolean) {
+  const base = await projectTransactionsDirectory(workspace, false);
+  if (!(await stateDirectoryExists(base, false))) return;
+  for (const name of await fs.readdir(base)) {
+    if (claimName.test(name) || (transactionName.test(name) && (includeFinished || !name.endsWith('.finished'))))
+      return base;
+  }
+}
+
+/** A published lockfile is provisional until the manifest writer retires its journal. */
+export async function assertManifestSettled(workspace: string): Promise<void> {
+  if (await pendingManifestDirectory(workspace, false))
+    throw new Error('A manifest transaction is unfinished. Run "uapkg install" to finish recovery.');
 }
 
 /** Call before taking a project snapshot. Read-only previews report interrupted writes without recovering them. */
 export async function recoverManifestTransactions(workspace: string, preview = false): Promise<void> {
-  const base = await projectTransactionsDirectory(workspace, false);
-  if (!(await stateDirectoryExists(base, false))) return;
-  const pending = (await fs.readdir(base)).some((name) => transactionName.test(name) || claimName.test(name));
-  if (!pending) return;
+  const base = await pendingManifestDirectory(workspace, !preview);
+  if (!base) return;
   if (preview)
     throw new Error('A manifest transaction is unfinished. Run the command without --dry-run to recover it.');
   const resolved = await fs.realpath(workspace);
@@ -422,7 +512,6 @@ export class ManifestInstallWriter {
     shards?: string,
   ): Promise<Result<void>> {
     const bag = new DiagnosticBag();
-    let activePath = workspace;
     try {
       await fs.mkdir(workspace, { recursive: true });
       if (finalize && (await stat(workspace))?.isSymbolicLink())
@@ -434,78 +523,137 @@ export class ManifestInstallWriter {
         if (!files.length) return finalize?.();
         const directory = join(base, 'manifest-' + randomUUID());
         const staging = directory + '.preparing';
-        await fs.mkdir(staging, { mode: 0o700 });
+        await transactionStep(manifestStep(staging, 'publish', 'create the manifest staging directory', staging), () =>
+          fs.mkdir(staging, { mode: 0o700 }),
+        );
         const journal: Journal = { version: 1, entries: [], shards };
         try {
           for (const [i, file] of files.entries()) {
-            validateName(file.name);
-            activePath = join(workspace, file.name);
-            const link =
-              !finalize && !file.name.includes('/') && (await stat(activePath))?.isSymbolicLink()
-                ? patchHash(await fs.realpath(activePath))
-                : null;
-            const target = await targetPath(workspace, file.name, link);
-            const original = await regular(target);
-            if (file.expected !== undefined && (original?.toString('utf8') ?? null) !== file.expected)
-              throw new Error(
-                (finalize
-                  ? 'The project file changed during patch capture. Retry: '
-                  : 'The project file changed since it was read. Retry: ') + file.name,
-              );
-            const after = file.contents === null ? null : Buffer.from(file.contents);
-            const mode = original === null ? undefined : (await fs.lstat(target)).mode & 0o777;
-            journal.entries.push({ name: file.name, before: digest(original), after: digest(after), link });
-            if (original !== null) await fs.writeFile(join(staging, i + '.previous'), original, { flag: 'wx', mode });
-            if (after !== null) await fs.writeFile(join(staging, i + '.pending'), after, { flag: 'wx', mode });
+            await transactionStep(
+              manifestStep(directory, 'publish', 'prepare the project file', join(workspace, file.name)),
+              async () => {
+                validateName(file.name);
+                const activePath = join(workspace, file.name);
+                const link =
+                  !finalize && !file.name.includes('/') && (await stat(activePath))?.isSymbolicLink()
+                    ? patchHash(await fs.realpath(activePath))
+                    : null;
+                const target = await targetPath(workspace, file.name, link);
+                const original = await regular(target);
+                if (file.expected !== undefined && (original?.toString('utf8') ?? null) !== file.expected)
+                  throw new Error(
+                    (finalize
+                      ? 'The project file changed during patch capture. Retry: '
+                      : 'The project file changed since it was read. Retry: ') + file.name,
+                  );
+                const after = file.contents === null ? null : Buffer.from(file.contents);
+                const mode = original === null ? undefined : (await fs.lstat(target)).mode & 0o777;
+                journal.entries.push({ name: file.name, before: digest(original), after: digest(after), link });
+                if (original !== null) await stageFile(staging, i + '.previous', original, mode);
+                if (after !== null) await stageFile(staging, i + '.pending', after, mode);
+              },
+            );
           }
           if (receiptPackage)
             journal.receipt = { name: receiptPackage, before: digest(await receiptBytes(workspace, receiptPackage)) };
           const serialized = Buffer.from(JSON.stringify(journal));
           readJournal(serialized);
-          await fs.writeFile(join(staging, 'journal.json'), serialized, { flag: 'wx', mode: 0o600 });
-          await fs.rename(staging, directory);
+          await stageFile(staging, 'journal.json', serialized, 0o600);
+          await transactionStep(
+            { ...manifestStep(staging, 'publish', 'activate the manifest journal at', directory), sourcePath: staging },
+            () => fs.rename(staging, directory),
+          );
         } catch (error) {
-          await fs.rm(staging, { recursive: true, force: true });
-          throw error;
+          const primary = TransactionFailure.at(
+            manifestStep(directory, 'publish', 'prepare the manifest journal', staging),
+            error,
+          );
+          try {
+            await fs.rm(staging, { recursive: true, force: true });
+          } catch (cleanup) {
+            throw TransactionFailure.combine(
+              primary,
+              TransactionFailure.at(manifestStep(directory, 'cleanup', 'remove staging directory', staging), cleanup),
+            );
+          }
+          throw primary;
         }
         try {
           for (const [i, entry] of journal.entries.entries()) {
-            activePath = await targetPath(workspace, entry.name, entry.link);
-            if (digest(await regular(activePath)) !== entry.before)
-              throw new Error('The project file changed while uapkg was preparing ' + activePath);
-            if (entry.before === entry.after) continue;
-            await mark(directory, i + '.started');
-            if (entry.after === null) await fs.unlink(activePath);
-            else {
-              await fs.mkdir(dirname(activePath), { recursive: true });
-              try {
-                await publish(directory, activePath, i + '.pending', entry.after, entry.before);
-              } catch (error) {
-                if (entry.before !== null || codeOf(error) !== 'EEXIST') throw error;
-                await mark(directory, i + '.occupied');
-                throw new Error('A file appeared while saving ' + activePath + '. Retry the command.');
+            const step = manifestStep(
+              directory,
+              'publish',
+              entry.after === null ? 'remove the project file' : 'write the project file',
+              join(workspace, entry.name),
+            );
+            await transactionStep(step, async () => {
+              const activePath = await targetPath(workspace, entry.name, entry.link);
+              step.filePath = activePath;
+              if (entry.after !== null) step.sourcePath = join(directory, i + '.pending');
+              if (digest(await regular(activePath)) !== entry.before)
+                throw new Error('The project file changed while uapkg was preparing ' + activePath);
+              if (entry.before === entry.after) return;
+              await mark(directory, i + '.started');
+              if (entry.after === null) await fs.unlink(activePath);
+              else {
+                await fs.mkdir(dirname(activePath), { recursive: true });
+                try {
+                  await publish(directory, activePath, i + '.pending', entry.after, entry.before);
+                } catch (error) {
+                  if (entry.before !== null || codeOf(error) !== 'EEXIST') throw error;
+                  await mark(directory, i + '.occupied');
+                  throw new Error('A file appeared while saving ' + activePath + '. Retry the command.');
+                }
               }
-            }
-            await mark(directory, i + '.applied');
+              await mark(directory, i + '.applied');
+            });
           }
-          if (journal.receipt) await fs.writeFile(join(directory, 'finalizing'), '', { flag: 'wx', mode: 0o600 });
-          await finalize?.();
+          if (journal.receipt) {
+            const marker = join(directory, 'finalizing');
+            await transactionStep(
+              manifestStep(directory, 'publish', 'write the receipt finalization marker', marker),
+              () => fs.writeFile(marker, '', { flag: 'wx', mode: 0o600 }),
+            );
+          }
+          if (finalize)
+            await transactionStep(
+              manifestStep(directory, 'publish', 'finalize project changes in', workspace),
+              finalize,
+            );
           if (shards) {
             const outputs = join(base, shards);
-            if (!(await stateDirectoryExists(outputs, false))) throw new Error('Missing shard transaction: ' + outputs);
-            await mark(outputs, 'committed');
+            await transactionStep(
+              {
+                participant: 'installation',
+                phase: 'commit',
+                operation: 'write the installation commit marker',
+                filePath: join(outputs, 'committed'),
+                journalPath: outputs,
+              },
+              async () => {
+                if (!(await stateDirectoryExists(outputs, false)))
+                  throw new Error('Missing shard transaction: ' + outputs);
+                await mark(outputs, 'committed');
+              },
+            );
           }
         } catch (error) {
-          bag.add(
-            createManifestWriteErrorDiagnostic(activePath, error instanceof Error ? error.message : String(error)),
+          bag.mergeArray(
+            TransactionFailure.at(manifestStep(directory, 'publish', 'publish changes in', workspace), error)
+              .diagnostics,
           );
-          await recoverJournal(workspace, directory, journal);
+          await transactionStep(manifestStep(directory, 'rollback', 'recover the manifest journal', directory), () =>
+            recoverJournal(workspace, directory, journal),
+          );
           return;
         }
         await retire(directory);
       });
     } catch (error) {
-      bag.add(createManifestWriteErrorDiagnostic(activePath, error instanceof Error ? error.message : String(error)));
+      bag.mergeArray(
+        TransactionFailure.at(manifestStep(workspace, 'publish', 'prepare the project directory', workspace), error)
+          .diagnostics,
+      );
     }
     return bag.toResult(undefined);
   }

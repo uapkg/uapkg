@@ -8,6 +8,7 @@ import {
   checkoutDescriptor,
   describeSwitchEffects,
   LocalPluginLinks,
+  DownloadFailure,
   PluginLinkDuplicateError,
   pluginInstallPath,
   protectLocalSources,
@@ -94,7 +95,7 @@ function updatedLockText(original: string | null, diff: LockfileDiff, resolved: 
   delete raw.workspaces;
   delete raw.shards;
   delete raw.rootShards;
-  return JSON.stringify({ ...raw, ...resolved, packages }, null, 2) + '\n';
+  return new LockfileWriter().serialize({ ...raw, ...resolved, packages });
 }
 
 /** A plugin switch writes the resolved lock but only activates the selected plugin. */
@@ -521,7 +522,8 @@ export class LocalPluginCommand implements Command {
       );
     } catch (error) {
       const diagnostics = new DiagnosticBag();
-      if (error instanceof PluginLinkDuplicateError) diagnostics.add(error.diagnostic);
+      if (error instanceof DownloadFailure) diagnostics.mergeArray(error.diagnostics);
+      else if (error instanceof PluginLinkDuplicateError) diagnostics.add(error.diagnostic);
       else
         diagnostics.addError('PLUGIN_LINK_FAILED', error instanceof Error ? error.message : String(error), {
           ...(packageName && { packageName }),

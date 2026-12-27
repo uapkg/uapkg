@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { cp, link, lstat, readFile, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { currentInstall, type InstallStep } from '#installer/core/InstallContext.ts';
+import { InstallPathSchema } from '@uapkg/common-schema';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createTemporaryDirectory, projectStateDirectory, sha256, stateDirectoryExists } from '@uapkg/common';
 import { gitSnapshotIntegrity } from '@uapkg/package-manifest';
 import { readManagedShard } from '#installer/shards/ManagedShard.ts';
@@ -98,7 +100,7 @@ async function record(
 ) {
   const { id, entry } = location;
   const receipt = await receiptPath(workspace, location, true);
-  const temp = receipt + '.' + randomUUID();
+  const temp = currentInstall(workspace)?.stage() ?? receipt + '.' + randomUUID();
   const data: Receipt = {
     name: entry.name,
     id,
@@ -108,6 +110,7 @@ async function record(
     digest,
   };
   try {
+    await currentInstall(workspace)?.saveState(receipt, JSON.stringify(data));
     await writeFile(temp, JSON.stringify(data), { flag: 'wx' });
     if (recovering) await link(temp, receipt);
     else await rename(temp, receipt);
@@ -130,7 +133,15 @@ export async function recoverShard(workspace: string, location: ShardLocation, s
   if ((await gitSnapshotIntegrity(directory)) !== expected) throw new Error('Files differ from the locked shard.');
   await shardDestination(workspace, location);
   await check();
-  await record(workspace, location, expected, identity, true);
+  const tx = currentInstall(workspace);
+  const save = async () => {
+    await check();
+    if ((await gitSnapshotIntegrity(directory)) !== expected)
+      throw new Error('Shard changed during receipt recovery: ' + directory);
+    await record(workspace, location, expected, identity, true);
+  };
+  if (tx) tx.defer(location.entry.name, save);
+  else await save();
   return source;
 }
 
@@ -155,7 +166,14 @@ export async function publishShard(
   const temp = await createTemporaryDirectory(join(dirname(directory), '.uapkg-shard-'));
   const backup = join(temp, 'old');
   const staged = join(temp, 'new');
+  const group = currentInstall(workspace);
+  let enlisted = false;
   try {
+    const stagingId = await entryIdentity(temp);
+    if (!stagingId) throw new Error('Shard staging disappeared: ' + temp);
+    const step = { kind: 'shard' as const, path: location.path, staging: basename(temp), stagingId };
+    const ready = await group?.record({ ...step, copying: true });
+    enlisted = !!ready;
     let source;
     if (desired) {
       await cp(desired.directory, staged, { recursive: true, force: false });
@@ -163,6 +181,17 @@ export async function publishShard(
     }
     const before = await ownedShard(workspace, location);
     if (!!before !== (expectedDigest !== undefined)) throw new Error('Shard destination changed: ' + directory);
+    if (ready) {
+      if (desired && (await gitSnapshotIntegrity(staged)) !== desired.trackedDigest)
+        throw new Error('Staged shard changed: ' + directory);
+      await ready({
+        ...step,
+        before: before?.identity,
+        after: desired && (await entryIdentity(staged)),
+        original: expectedDigest,
+        incoming: desired?.trackedDigest,
+      });
+    }
     if (before) await rename(directory, backup);
     try {
       if (
@@ -180,17 +209,21 @@ export async function publishShard(
           if ((await entryIdentity(directory)) === identity) await rename(directory, staged);
           throw error;
         }
-      } else await unlink(await receiptPath(workspace, location, false));
+      } else {
+        const receipt = await receiptPath(workspace, location, false);
+        await group?.saveState(receipt, null);
+        await unlink(receipt);
+      }
     } catch (error) {
       if (before && !(await entryIdentity(directory))) await rename(backup, directory);
       throw error;
     }
-    if (before) await rm(backup, { recursive: true });
+    if (before && !group) await rm(backup, { recursive: true });
     if (desired) return source;
   } finally {
-    await rm(staged, { recursive: true, force: true });
+    if (!enlisted) await rm(staged, { recursive: true, force: true });
     // If restoration failed the backup stays available.
-    await rmdir(temp).catch(() => {});
+    if (!enlisted) await rmdir(temp).catch(() => {});
   }
 
   // Remove empty package and scope folders only in the reserved cache. Other versions,
@@ -204,6 +237,92 @@ export async function publishShard(
         () => false,
       );
       if (!removed) break;
+      parent = dirname(parent);
+    }
+  }
+}
+
+/** Keep both generations on the destination volume until the graph decision is durable. */
+export async function finishInstallShard(
+  workspace: string,
+  step: Extract<InstallStep, { kind: 'shard' }>,
+  committed: boolean,
+  check: (path: string) => void,
+) {
+  if (!/^\.uapkg-shard-[a-zA-Z0-9]{6}$/.test(step.staging)) throw new Error('Invalid shard staging path.');
+  const path = InstallPathSchema.parse(step.path);
+  const cached = /^Plugins\/uapkg\/\.shards\/(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+\/[a-zA-Z0-9.+_-]+-[a-f0-9]{8,64}$/.test(
+    path,
+  );
+  const directory = cached ? join(workspace, path) : await workspaceInstallPath(workspace, path);
+  if (cached) {
+    let parent = workspace;
+    for (const part of path.split('/').slice(0, -1)) {
+      if (part === '.' || part === '..') throw new Error('Invalid shard cache directory.');
+      parent = join(parent, part);
+      if (!(await stateDirectoryExists(parent, false))) return;
+    }
+  }
+  check(step.path);
+  const temp = join(dirname(directory), step.staging);
+  if (!(await stateDirectoryExists(temp, false))) return;
+  if (!step.stagingId || (await entryIdentity(temp)) !== step.stagingId)
+    throw new Error('Shard staging was replaced at ' + temp);
+  if (step.copying) {
+    if (await entryIdentity(join(temp, 'old'))) throw new Error('Unexpected shard backup at ' + temp);
+    await rm(join(temp, 'new'), { recursive: true, force: true });
+    await rmdir(temp);
+    return;
+  }
+  const backup = join(temp, 'old');
+  const staged = join(temp, 'new');
+  const verify = async (path: string, identity?: string, digest?: string) => {
+    if (
+      !identity ||
+      !(await stateDirectoryExists(path, false)) ||
+      (await entryIdentity(path)) !== identity ||
+      (await gitSnapshotIntegrity(path)) !== digest
+    )
+      throw new Error('Shard changed during recovery. Preserve changes at ' + path);
+  };
+  if (!committed && step.after && (await entryIdentity(directory)) === step.after) {
+    await verify(directory, step.after, step.incoming);
+    if (await entryIdentity(staged)) throw new Error('Shard staging location is occupied: ' + staged);
+    await rename(directory, staged);
+  }
+  if (await entryIdentity(backup)) {
+    await verify(backup, step.before, step.original);
+    if (!committed) {
+      if (await entryIdentity(directory)) throw new Error('Cannot restore over changed shard: ' + directory);
+      await rename(backup, directory);
+    } else await rename(backup, backup + '.retired');
+  }
+  if (await entryIdentity(staged)) {
+    await verify(staged, step.after, step.incoming);
+    await rename(staged, staged + '.retired');
+  }
+  // Only retired generations can be partially removed. Their original
+  // content digest no longer describes them after an interrupted cleanup.
+  for (const [path, id] of [
+    [backup, step.before],
+    [staged, step.after],
+  ] as const) {
+    const retired = path + '.retired';
+    if (!(await stateDirectoryExists(retired, false))) continue;
+    if (!id || (await entryIdentity(retired)) !== id) throw new Error('Retired shard changed: ' + retired);
+    await rm(retired, { recursive: true });
+  }
+  await rmdir(temp);
+  if (cached && (committed ? !step.after : !step.before)) {
+    let parent = dirname(directory);
+    while (parent !== join(workspace, 'Plugins/uapkg/.shards')) {
+      if (
+        !(await rmdir(parent).then(
+          () => true,
+          () => false,
+        ))
+      )
+        break;
       parent = dirname(parent);
     }
   }

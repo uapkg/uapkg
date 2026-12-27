@@ -4,6 +4,7 @@ import { type ResolvedConfig, LifecyclePolicyResolver } from '@uapkg/config';
 import type { Diagnostic } from '@uapkg/diagnostics';
 import {
   IntegrationDefinitionSchema,
+  recoverWorkspaceIntegration,
   reconcileWorkspaceIntegration,
   type IntegrationDefinition,
 } from '@uapkg/integration/runtime';
@@ -28,6 +29,7 @@ export interface WorkspaceLifecycleOptions {
     | 'failed'
     | 'skipped'
     | 'incompleteClosure'
+    | 'transaction'
     | 'linkedPlugins'
     | 'localSources'
     | 'hostDependencies'
@@ -65,7 +67,11 @@ function failed(err: unknown, packageName?: string, capability?: string, registr
     code: 'LIFECYCLE_FAILED',
     level: 'error',
     message: err instanceof Error ? err.message : String(err),
-    ...(retryCommand ? { hint: retryCommand } : {}),
+    hint:
+      retryCommand ??
+      (capability === 'integration'
+        ? 'Resolve the error and run "uapkg install".'
+        : 'Resolve the error and retry the command.'),
     data: { packageName, capability, retryCommand },
   };
 }
@@ -82,12 +88,36 @@ interface DiscoveredRelease {
   owner: string;
 }
 
+/** A failed graph must never enable direct plugins, including linked ones, or retire existing owners. */
+export function isIncompleteInstall(report: WorkspaceLifecycleOptions['report']): boolean {
+  return (
+    report.transaction === 'rolled_back' ||
+    report.failed.length > 0 ||
+    report.skipped.length > 0 ||
+    report.incompleteClosure.length > 0
+  );
+}
+
 export async function runWorkspaceLifecycle(input: WorkspaceLifecycleOptions): Promise<Diagnostic[]> {
   const { manifest, report, retry, workspaceRoot, runtime } = input;
+  if (isIncompleteInstall(report)) return [];
   const diagnostics: Diagnostic[] = [];
-  const blocked = new Set<string>(report.incompleteClosure);
-  let complete = !retry && !report.failed.length && !report.skipped.length && !blocked.size;
+  const blocked = new Set<string>();
+  let complete = !retry;
   const linked = report.linkedPlugins ?? [];
+  const installedRoots = [
+    ...(report.localSources ?? []),
+    ...[...report.verifiedReleases, ...linked].map((release) => release.installedPath),
+  ];
+  // A previous activation can have left a descriptor and its ownership ledger mid-publication.
+  // Finish that journal before a new hook can observe or modify the interrupted host state.
+  if (manifest.kind !== 'shard') {
+    try {
+      recoverWorkspaceIntegration(workspaceRoot, installedRoots);
+    } catch (error) {
+      return [failed(error, undefined, 'integration')];
+    }
+  }
   const host = report.hostDependencies && new Set(report.hostDependencies);
   const isDirect = (name: string) =>
     Object.hasOwn(manifest.dependencies ?? {}, name) || Object.hasOwn(manifest.peerDependencies ?? {}, name);
@@ -227,10 +257,7 @@ export async function runWorkspaceLifecycle(input: WorkspaceLifecycleOptions): P
       workspaceRoot,
       workspaceKind: manifest.kind,
       directPlugins,
-      installedRoots: [
-        ...(report.localSources ?? []),
-        ...[...report.verifiedReleases, ...linked].map((release) => release.installedPath),
-      ],
+      installedRoots,
       integrations,
       complete,
       retainOwners: [...retainOwners],

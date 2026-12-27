@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -67,6 +68,19 @@ it('guards unfinished lifecycle work and never grants it to an offline command',
   await vendorSnapshot(root, { mode: 'publish' });
   expect(await entryIdentity(inventory)).toBe(id);
   expect(await readdir(base)).toEqual([]);
+});
+
+it('refuses direct vendor sync and indexing during a manifest publication claim', async () => {
+  await vendorSnapshot(root, { mode: 'publish' });
+  const before = await entryIdentity(inventory);
+  const claim = join(base, 'manifest-claim-' + process.pid + '-' + randomUUID());
+  await writeFile(claim, '');
+  await expect(vendorSnapshot(root, { mode: 'sync', indexing: true })).rejects.toThrow('uapkg install');
+  await expect(vendorSnapshot(root, { mode: 'verify', index: true })).rejects.toThrow('uapkg install');
+  expect(await readFile(claim, 'utf8')).toBe('');
+  expect(await entryIdentity(inventory)).toBe(before);
+  await rm(claim);
+  expect(await vendorSnapshot(root, { mode: 'sync', indexing: true })).toMatchObject({ synced: { shards: 0 } });
 });
 
 it('verifies replacement identity as well as bytes and can resume when an edit is moved aside', async () => {
