@@ -1,7 +1,6 @@
 import type {
   CacheReadErrorDiagnostic,
   GitErrorDiagnostic,
-  LockAcquisitionFailedDiagnostic,
   NetworkErrorDiagnostic,
   RegistryNotFoundDiagnostic,
   RegistryUnreachableDiagnostic,
@@ -61,20 +60,6 @@ function RegistryNotFound({ diagnostic }: DiagnosticBodyProps): ReactElement {
   );
 }
 
-function LockAcquisitionFailed({ diagnostic }: DiagnosticBodyProps): ReactElement {
-  const data = (diagnostic as LockAcquisitionFailedDiagnostic).data;
-  return (
-    <Box flexDirection="column">
-      <Text>
-        Lock path: <Text color="cyan">{data.lockPath}</Text>
-      </Text>
-      <Text>
-        Held by PID <Text color="yellow">{data.ownerPid}</Text>
-      </Text>
-    </Box>
-  );
-}
-
 function CacheReadError({ diagnostic }: DiagnosticBodyProps): ReactElement {
   const data = (diagnostic as CacheReadErrorDiagnostic).data;
   return (
@@ -113,7 +98,6 @@ export const registryInkComponents: DiagnosticInkComponentMap = {
   GIT_ERROR: GitError,
   SCHEMA_INVALID: SchemaInvalid,
   REGISTRY_NOT_FOUND: RegistryNotFound,
-  LOCK_ACQUISITION_FAILED: LockAcquisitionFailed,
   CACHE_READ_ERROR: CacheReadError,
   REGISTRY_UNREACHABLE: RegistryUnreachable,
 };

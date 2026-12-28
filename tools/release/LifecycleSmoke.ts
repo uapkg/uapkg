@@ -119,12 +119,13 @@ export async function smokeLifecycle(executable: string, engineArgs: readonly st
     environment: NodeJS.ProcessEnv,
     args: readonly string[],
     expectedExit = 0,
+    timeout = 60_000,
   ): Promise<Output> {
     return new Promise((resolve, reject) => {
       const child = execFile(
         engine,
         [...prefix, ...args],
-        { cwd, env: environment, encoding: 'utf8', windowsHide: true, timeout: 60000, maxBuffer: 4 * 1024 * 1024 },
+        { cwd, env: environment, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: 4 * 1024 * 1024 },
         (error, stdout, stderr) => {
           if ((error ? error.code : 0) !== expectedExit)
             reject(
@@ -236,8 +237,8 @@ export async function smokeLifecycle(executable: string, engineArgs: readonly st
     await author('adapter', 'Adapter', { dependencies: inherited });
     const toolsRecord = await pack('tools');
     await seed(secondary, [toolsRecord, await pack('adapter', inherited)]);
-    const runJson = async (dir: string, args: string[], expectedExit = 0) => {
-      const { stdout } = await runWithEnvironment(dir, env, [...args, '--json'], expectedExit);
+    const runJson = async (dir: string, args: string[], expectedExit = 0, timeout?: number) => {
+      const { stdout } = await runWithEnvironment(dir, env, [...args, '--json'], expectedExit, timeout);
       const response: Envelope = JSON.parse(stdout);
       assert.equal(response.status, expectedExit ? 'error' : 'ok', stdout);
       return stdout;

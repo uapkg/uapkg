@@ -1,5 +1,7 @@
 # @uapkg/integration
 
+## 1.11.11
+
 ## 1.11.10
 
 ### Patch Changes

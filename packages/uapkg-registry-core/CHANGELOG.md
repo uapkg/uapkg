@@ -1,5 +1,15 @@
 # @uapkg/registry-core
 
+## 1.11.11
+
+### Patch Changes
+
+- Reduce timeouts when several projects update the same registry. Installs and registry refreshes now wait up to 60 seconds for the shared cache lock. On Windows, persistent access denials still have a 10-second limit within that wait.
+
+- Recover abandoned registry locks without interrupting a running process whose heartbeat is delayed. Concurrent recovery attempts recheck ownership before removing a stale lock.
+
+- Show the registry name, lock path and elapsed wait in terminal and JSON timeout reports. Include the last observed owner PID and heartbeat age when available. JSON reports also include the configured timeout.
+
 ## 1.11.10
 
 ## 1.11.9

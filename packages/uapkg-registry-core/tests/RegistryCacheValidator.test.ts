@@ -59,6 +59,18 @@ describe('RegistryCacheValidator', () => {
     expect(result.diagnostics[0]?.code).toBe('CACHE_CORRUPT');
   });
 
+  it('ignores only lock recovery directories when inspecting an empty cache', async () => {
+    const cache = getRegistryCachePath(shortId);
+    const marker = '.lock.reap-1234-12345678-1234-1234-1234-123456789abc';
+    await mkdir(join(cache, marker), { recursive: true });
+    await expect(createValidator().inspect()).resolves.toMatchObject({ ok: true, value: { initialized: false } });
+    await writeFile(join(cache, marker + '.user'), 'content');
+    await expect(createValidator().inspect()).resolves.toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'CACHE_CORRUPT' }],
+    });
+  });
+
   it('rejects a cloned repository without registry metadata as corrupt', async () => {
     await mkdir(getRegistryRepoPath(shortId), { recursive: true });
 

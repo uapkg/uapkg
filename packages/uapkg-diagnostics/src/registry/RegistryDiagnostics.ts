@@ -50,7 +50,11 @@ export type LockAcquisitionFailedDiagnostic = DiagnosticBase<
   'LOCK_ACQUISITION_FAILED',
   {
     readonly lockPath: string;
-    readonly ownerPid: number;
+    readonly registryName?: string;
+    readonly waitedMs: number;
+    readonly timeoutMs: number;
+    readonly ownerPid?: number;
+    readonly heartbeatAgeMs?: number;
   }
 >;
 
@@ -180,15 +184,20 @@ export function createPackageRegistryAmbiguousDiagnostic(
 }
 
 export function createLockAcquisitionFailedDiagnostic(
-  lockPath: string,
-  ownerPid: number,
+  data: LockAcquisitionFailedDiagnostic['data'],
 ): LockAcquisitionFailedDiagnostic {
+  const target = data.registryName ? `registry "${data.registryName}"` : 'the cache';
+  const wait = data.timeoutMs
+    ? `Timed out after ${data.waitedMs} ms waiting for ${target}`
+    : `Could not acquire the lock for ${target}`;
+  const owner = data.ownerPid === undefined ? '' : ` Last observed owner PID ${data.ownerPid}.`;
+  const heartbeat = data.heartbeatAgeMs === undefined ? '' : ` Last heartbeat ${data.heartbeatAgeMs} ms ago.`;
   return {
     level: 'error',
     code: 'LOCK_ACQUISITION_FAILED',
-    message: `Could not acquire registry lock at "${lockPath}" (held by PID ${ownerPid}).`,
-    hint: 'Another uapkg process may be updating this registry. Wait or remove the stale lock.',
-    data: { lockPath, ownerPid },
+    message: `${wait} at "${data.lockPath}".${owner}${heartbeat}`,
+    hint: 'Wait for the other operation to finish, then retry. Do not delete an active lock.',
+    data,
   };
 }
 

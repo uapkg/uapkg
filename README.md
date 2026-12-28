@@ -169,18 +169,26 @@ see the [integration package](packages/uapkg-integration/README.md).
 ### Concurrent registry updates
 
 Projects using the same uapkg profile share a cache for each registry. When
-`uapkg install` or `uapkg registry refresh` needs to update a registry, it waits
-up to ten seconds for the cache lock. On Windows, uapkg automatically retries
-temporary access denials (`EPERM`) during that same wait.
+`uapkg install` or `uapkg registry refresh` needs to update a registry, it
+waits up to 60 seconds for that cache's lock. A change of owner does not
+restart the wait. Two installs in the same workspace also need the workspace
+lock. The second install can time out after 30 seconds while the first is
+still waiting for the registry.
 
-- If you see `LOCK_ACQUISITION_FAILED`, wait for the other registry operation
-  to finish, then rerun your command.
-- If you see `IO_ERROR` with `EPERM` on the registry's `.lock` file, retry once
-  the other operation finishes. If the error persists, check your permissions
-  on the reported cache path.
+| Diagnostic                                             | What to do                                                                                                                                                                |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOCK_ACQUISITION_FAILED`                              | Check the registry name, lock path and elapsed wait. Let the other registry operation finish, then retry.                                                                 |
+| `WORKSPACE_COMMAND_FAILED` with a workspace timeout    | Wait for the command in that workspace to finish, then retry.                                                                                                             |
+| `IO_ERROR` with `EPERM` on the registry's `.lock` file | Windows access retries take up to 10 seconds within the registry wait. If the error persists after other operations finish, check permissions on the reported cache path. |
 
-The cache lock is separate from your project's `uapkg.lock`. Keep `uapkg.lock`
-in place and never delete an active registry lock.
+uapkg rechecks ownership before removing an abandoned registry lock. A
+delayed heartbeat alone does not mean the owner has exited. Never delete
+an active lock. Keep your project's `uapkg.lock` in place during recovery.
+
+Terminal and JSON timeout reports include the last observed PID and
+heartbeat age when available. For scripts, read `lockPath`, `waitedMs` and
+`timeoutMs` from the `LOCK_ACQUISITION_FAILED` diagnostic's `data` object.
+Treat `registryName`, `ownerPid` and `heartbeatAgeMs` as optional.
 
 ### Shared plugin archives
 

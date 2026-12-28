@@ -2,6 +2,7 @@ import type { RegistryIdentifier, UnixTimestamp } from '@uapkg/common-schema';
 import {
   createCacheCorruptDiagnostic,
   createCacheIdentifierCollisionDiagnostic,
+  createLockAcquisitionFailedDiagnostic,
   fail,
   ok,
   type Result,
@@ -17,6 +18,29 @@ afterEach(() => {
 });
 
 describe('Registry cache validation boundaries', () => {
+  it('reports the requested alias for each caller sharing a timed-out sync', async () => {
+    const diagnostic = createLockAcquisitionFailedDiagnostic({
+      registryName: 'official',
+      lockPath: '.lock',
+      waitedMs: 60_000,
+      timeoutMs: 60_000,
+      ownerPid: 123,
+    });
+    const acquire = vi.spyOn(RegistryLock.prototype, 'acquire').mockResolvedValue(fail([diagnostic]));
+    const { registry, update } = createHarness([ok({ initialized: false })]);
+    const aliases = ['official', 'studio'];
+    const results = await Promise.all(aliases.map((alias) => registry.getPackageManifest('coin', alias)));
+    for (const [i, result] of results.entries()) {
+      expect(result).toMatchObject({
+        ok: false,
+        diagnostics: [
+          { message: expect.stringContaining(`"${aliases[i]}"`), data: { registryName: aliases[i], ownerPid: 123 } },
+        ],
+      });
+    }
+    expect(acquire).toHaveBeenCalledOnce();
+    expect(update).not.toHaveBeenCalled();
+  });
   it('rechecks incomplete metadata under the writer lock and reuses a completed clone', async () => {
     const acquire = vi.spyOn(RegistryLock.prototype, 'acquire').mockResolvedValue(ok(true));
     const release = vi.spyOn(RegistryLock.prototype, 'release').mockResolvedValue(ok(undefined));
@@ -26,6 +50,7 @@ describe('Registry cache validation boundaries', () => {
     ]);
     await expect(registry.ensureUpToDate()).resolves.toMatchObject({ ok: true, value: 'AlreadyFresh' });
     expect(acquire).toHaveBeenCalledOnce();
+    expect(acquire).toHaveBeenCalledWith(60_000, { registryName: 'official', accessWaitMs: 10_000 });
     expect(inspect).toHaveBeenCalledTimes(2);
     expect(release).toHaveBeenCalledOnce();
     expect(update).not.toHaveBeenCalled();

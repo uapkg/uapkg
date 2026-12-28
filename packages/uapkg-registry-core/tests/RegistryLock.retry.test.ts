@@ -58,6 +58,86 @@ it('restarts exclusive creation after Windows temporarily denies access', async 
   expect(JSON.parse(await readFile(file, 'utf8')).pid).toBe(process.pid);
 });
 
+it('preserves a replacement between stale observation and the final identity check', async () => {
+  await writeFile(file, '');
+  await utimes(file, 1, 1);
+  const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  const replacement = JSON.stringify({ pid: process.pid, heartbeat: Math.floor(Date.now() / 1000) });
+  vi.mocked(readFile).mockImplementationOnce(async () => {
+    await actual.rename(file, join(directory, 'old'));
+    await writeFile(file, replacement);
+    return '';
+  });
+  expect((await lock.acquire()).ok).toBe(false);
+  expect(unlink).not.toHaveBeenCalled();
+  expect(await readFile(file, 'utf8')).toBe(replacement);
+});
+
+it('excludes time waiting for the previous file when checking for a delayed first write', async () => {
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  await writeFile(file, JSON.stringify({ pid: process.pid, heartbeat: Math.floor(Date.now() / 1000) }));
+  vi.mocked(delay).mockImplementationOnce(async () => {
+    now += 31_000;
+    // The previous recovery has unlinked its file but has yet to remove its claim.
+    await mkdir(file + '.reap-' + process.pid + '-00000000-0000-0000-0000-000000000001');
+    await fs.unlink(file);
+  });
+  expect((await lock.acquire(60_000)).ok).toBe(true);
+  expect(JSON.parse(await fs.readFile(file, 'utf8')).pid).toBe(process.pid);
+});
+
+it('accepts a delayed creator when no reclaimer has claimed its lock', async () => {
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  vi.mocked(open).mockImplementationOnce(async () => {
+    const handle = await fs.open(file, 'wx');
+    now += 31_000;
+    return handle;
+  });
+  expect((await lock.acquire(60_000)).ok).toBe(true);
+  expect(JSON.parse(await fs.readFile(file, 'utf8')).pid).toBe(process.pid);
+});
+
+it('does not admit a delayed creator after a reclaimer commits to unlinking the empty lock', async () => {
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  function barrier() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+  const opened = barrier();
+  const removing = barrier();
+  const resume = barrier();
+  vi.mocked(open).mockImplementationOnce(async () => {
+    const handle = await fs.open(file, 'wx');
+    await utimes(file, 1, 1);
+    now += 31_000;
+    opened.resolve();
+    await removing.promise;
+    return handle;
+  });
+  vi.mocked(unlink).mockImplementationOnce(async () => {
+    removing.resolve();
+    await resume.promise;
+    await fs.unlink(file);
+  });
+  const first = lock.acquire(60_000);
+  await opened.promise;
+  const contender = new RegistryLock(file);
+  const second = contender.acquire(60_000);
+  const initialized = await first;
+  resume.resolve();
+  try {
+    expect((await second).ok).toBe(true);
+    expect(initialized.ok).toBe(false);
+    expect(await lock.release()).toMatchObject({ ok: true });
+    expect(JSON.parse(await fs.readFile(file, 'utf8')).pid).toBe(process.pid);
+  } finally {
+    await contender.release();
+  }
+});
+
 it('retries from exclusive creation when the previous owner disappears during inspection', async () => {
   await writeFile(file, '');
   vi.mocked(readFile).mockImplementationOnce(async () => {
@@ -90,6 +170,7 @@ it('caps Windows retries at 50 ms and reports persistent denial with the origina
 });
 
 it('shares the original deadline with normal contention and preserves a confirmed owner', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
   const owner = JSON.stringify({ pid: 1234, heartbeat: Math.floor(Date.now() / 1000) });
   await writeFile(file, owner);
   vi.mocked(lstat).mockRejectedValueOnce(denied('lstat'));
@@ -97,8 +178,89 @@ it('shares the original deadline with normal contention and preserves a confirme
     ok: false,
     diagnostics: [{ code: 'LOCK_ACQUISITION_FAILED', data: { ownerPid: 1234 } }],
   });
-  expect(vi.mocked(delay).mock.calls.map(([ms]) => ms)).toEqual([5, 50, 15]);
+  expect(vi.mocked(delay).mock.calls.map(([ms]) => ms)).toEqual([5, 15, 30, 20]);
   expect(await readFile(file, 'utf8')).toBe(owner);
+  expect(unlink).not.toHaveBeenCalled();
+});
+
+it('limits continuous access denial to ten seconds despite a longer contention budget', async () => {
+  vi.mocked(open).mockRejectedValue(denied());
+  expect(await lock.acquire(60_000, { accessWaitMs: 10_000 })).toMatchObject({
+    ok: false,
+    diagnostics: [{ code: 'IO_ERROR', message: expect.stringContaining('10000 ms') }],
+  });
+  expect(now).toBe(10_000);
+  expect(unlink).not.toHaveBeenCalled();
+});
+
+it('does not reset the outer deadline when access is denied after contention', async () => {
+  await writeFile(file, JSON.stringify({ pid: process.pid, heartbeat: Math.floor(Date.now() / 1000) }));
+  vi.mocked(delay).mockImplementation(async () => {
+    now = 59_997;
+    vi.mocked(open).mockRejectedValue(denied());
+    vi.mocked(delay).mockImplementation(async (ms = 0) => {
+      now += ms;
+    });
+  });
+  expect(await lock.acquire(60_000, { accessWaitMs: 10_000 })).toMatchObject({
+    ok: false,
+    diagnostics: [{ code: 'IO_ERROR' }],
+  });
+  expect(now).toBe(60_000);
+  expect(unlink).not.toHaveBeenCalled();
+});
+
+it.each([15_000, 45_000])('acquires after a healthy owner releases at %i ms', async (hold) => {
+  await writeFile(file, JSON.stringify({ pid: process.pid, heartbeat: Math.floor(Date.now() / 1000) }));
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  vi.mocked(delay).mockImplementation(async (ms = 0) => {
+    now += ms;
+    if (now >= hold) await unlink(file);
+  });
+  expect((await lock.acquire(60_000)).ok).toBe(true);
+  expect(now).toBeGreaterThanOrEqual(hold);
+  expect(now).toBeLessThan(hold + 250);
+  const intervals = vi.mocked(delay).mock.calls.map(([ms]) => ms);
+  expect(intervals.slice(0, 6)).toEqual([15, 30, 60, 120, 187, 187]);
+  expect(unlink).toHaveBeenCalledOnce();
+});
+
+it('keeps one deadline across owner changes and reports the last owner and registry', async () => {
+  const heartbeat = Math.floor(Date.now() / 1000);
+  vi.spyOn(Date, 'now').mockReturnValue((heartbeat + 3) * 1000);
+  await writeFile(file, JSON.stringify({ pid: 1234, heartbeat }));
+  vi.mocked(delay).mockImplementation(async (ms = 0) => {
+    if (now < 30_000 && now + ms >= 30_000) await writeFile(file, JSON.stringify({ pid: 5678, heartbeat }));
+    now += ms;
+  });
+  const result = await lock.acquire(60_000, { registryName: 'studio', accessWaitMs: 10_000 });
+  expect(result).toMatchObject({
+    ok: false,
+    diagnostics: [
+      {
+        code: 'LOCK_ACQUISITION_FAILED',
+        message: expect.stringContaining('registry "studio"'),
+        hint: expect.stringMatching(/finish.*retry/i),
+        data: {
+          registryName: 'studio',
+          lockPath: file,
+          ownerPid: 5678,
+          heartbeatAgeMs: 3000,
+          timeoutMs: 60_000,
+          waitedMs: 60_000,
+        },
+      },
+    ],
+  });
+  expect(now).toBe(60_000);
+  expect(unlink).not.toHaveBeenCalled();
+});
+
+it('bounds retries even when the path vanishes at every inspection', async () => {
+  vi.mocked(open).mockRejectedValue(denied('open', 'EEXIST'));
+  vi.mocked(lstat).mockRejectedValue(denied('lstat', 'ENOENT'));
+  expect(await lock.acquire(100)).toMatchObject({ ok: false, diagnostics: [{ code: 'LOCK_ACQUISITION_FAILED' }] });
+  expect(now).toBe(100);
   expect(unlink).not.toHaveBeenCalled();
 });
 

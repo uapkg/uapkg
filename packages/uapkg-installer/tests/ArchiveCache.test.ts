@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import {
   copyFile,
   link,
@@ -135,7 +136,9 @@ it('uses the locked rename fallback when hard links are unavailable', async () =
 
 it('reclaims a stale per-archive lock after an interrupted writer', async () => {
   await mkdir(dirname(archive));
-  await writeFile(archive + '.lock', JSON.stringify({ pid: 1, heartbeat: 1 }));
+  const exited = spawnSync(process.execPath, ['-e', ''], { windowsHide: true });
+  expect(exited.status).toBe(0);
+  await writeFile(archive + '.lock', JSON.stringify({ pid: exited.pid, heartbeat: 1 }));
   await store.keepArchive(release, download);
   await expectOnlyArchive(bytes);
 });

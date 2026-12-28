@@ -12,6 +12,7 @@ import { expect, it, vi } from 'vite-plus/test';
 import { CompositionRoot } from '../../src/app/CompositionRoot.ts';
 import { fixtureCli, patchedPluginRoundTrip } from './fixtures/patchedPluginWorkflow.ts';
 import { verifyPatchInstallOptions } from './fixtures/patchInstallOptions.ts';
+import { verifyWorkspaceRegistryWait } from './fixtures/workspaceRegistryWait.ts';
 
 async function json(file: string, data: unknown) {
   await mkdir(dirname(file), { recursive: true });
@@ -190,6 +191,10 @@ async function withRegistryProject(
     await rm(root, { recursive: true, force: true });
   }
 }
+
+it('times out a second workspace writer without interrupting an install waiting for the registry', async () => {
+  await withRegistryProject(verifyWorkspaceRegistryWait);
+}, 30000);
 
 it('restores the patched registry artifact after unlink and reproduces it in a clean frozen game', async () => {
   await withRegistryProject(patchedPluginRoundTrip);

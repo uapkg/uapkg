@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { type Dirent, existsSync } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import type { RegistryIdentifier, UnixTimestamp } from '@uapkg/common-schema';
 import {
@@ -15,6 +15,7 @@ import {
   getRegistryRepoPath,
 } from '#registry-core/paths/RegistryPaths.ts';
 import type { RegistryMetadataReader } from '#registry-core/registry/RegistryMetadataReader.ts';
+import { isRegistryLockEntry } from '#registry-core/registry/RegistryLockOwner.ts';
 
 export interface RegistryCacheState {
   readonly initialized: boolean;
@@ -41,9 +42,9 @@ export class RegistryCacheValidator {
       return ok({ initialized: false });
     }
 
-    let entries: string[];
+    let entries: Dirent[];
     try {
-      entries = await readdir(cachePath);
+      entries = await readdir(cachePath, { withFileTypes: true });
     } catch (err) {
       return fail([createCacheReadErrorDiagnostic(cachePath, String(err))]);
     }
@@ -52,7 +53,7 @@ export class RegistryCacheValidator {
     const repoExists = existsSync(repoPath);
 
     if (!metadataExists && !repoExists) {
-      const cacheEntries = entries.filter((entry) => entry !== '.lock');
+      const cacheEntries = entries.filter((entry) => !isRegistryLockEntry(entry));
       if (cacheEntries.length === 0) {
         return ok({ initialized: false });
       }

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 
-type Run = (dir: string, args: string[], exit?: number) => Promise<string>;
+type Run = (dir: string, args: string[], exit?: number, timeout?: number) => Promise<string>;
 
 async function files(root: string) {
   const snapshot: Record<string, string> = {};
@@ -74,10 +74,16 @@ export async function smokeInstallationSafety(temp: string, config: object, cach
       await writeFile(join(cache, '.lock'), JSON.stringify({ pid: process.pid, startedAt: now, heartbeat: now }));
       await rename(join(cache, 'registry.json'), join(cache, 'pending'));
     }
-    const error = () => run(dir, ['install', '--dry-run'], 1);
-    assert.match(await error(), /LOCK_ACQUISITION_FAILED/);
+    // Allow the full 60-second registry wait plus CLI startup and reporting.
+    const pending = await run(dir, ['install', '--dry-run'], 1, 90_000);
+    const { diagnostics }: { diagnostics: { code: string; data?: { ownerPid: number; timeoutMs: number } }[] } =
+      JSON.parse(pending);
+    const failure = diagnostics.find(({ code }) => code === 'LOCK_ACQUISITION_FAILED');
+    assert.ok(failure?.data, pending);
+    assert.equal(failure.data.ownerPid, process.pid);
+    assert.equal(failure.data.timeoutMs, 60_000);
     for (const cache of caches) await unlink(join(cache, '.lock'));
-    assert.match(await error(), /CACHE_CORRUPT/);
+    assert.match(await run(dir, ['install', '--dry-run'], 1), /CACHE_CORRUPT/);
     for (const cache of caches) await rename(join(cache, 'pending'), join(cache, 'registry.json'));
     await run(dir, ['install']);
   }

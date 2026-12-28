@@ -1,5 +1,13 @@
 # @uapkg/diagnostics
 
+## 1.11.11
+
+### Patch Changes
+
+- Show the registry name, lock path and elapsed wait in terminal and JSON timeout reports. Include the last observed owner PID and heartbeat age when available. JSON reports also include the configured timeout.
+
+- For library callers, `createLockAcquisitionFailedDiagnostic` now takes one object with `lockPath`, `waitedMs` and `timeoutMs`. The `registryName`, `ownerPid` and `heartbeatAgeMs` fields are optional.
+
 ## 1.11.10
 
 ### Patch Changes

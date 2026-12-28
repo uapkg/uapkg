@@ -1,5 +1,7 @@
 # @uapkg/package-manifest-schema
 
+## 1.11.11
+
 ## 1.11.10
 
 ## 1.11.9

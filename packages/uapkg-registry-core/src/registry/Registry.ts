@@ -1,5 +1,6 @@
 import type { RegistryIdentifier, UnixTimestamp } from '@uapkg/common-schema';
 import {
+  createLockAcquisitionFailedDiagnostic,
   createRegistryUnreachableDiagnostic,
   type Diagnostic,
   DiagnosticBag,
@@ -178,11 +179,13 @@ export class Registry {
     if (!result.diagnostics.length) return result;
     return {
       ...result,
-      diagnostics: result.diagnostics.map((diagnostic) =>
-        diagnostic.code === 'REGISTRY_UNREACHABLE' && diagnostic.data.registryName !== registryName
-          ? createRegistryUnreachableDiagnostic({ ...diagnostic.data, registryName })
-          : diagnostic,
-      ),
+      diagnostics: result.diagnostics.map((diagnostic) => {
+        if (diagnostic.code === 'REGISTRY_UNREACHABLE' && diagnostic.data.registryName !== registryName)
+          return createRegistryUnreachableDiagnostic({ ...diagnostic.data, registryName });
+        if (diagnostic.code === 'LOCK_ACQUISITION_FAILED' && diagnostic.data.registryName !== registryName)
+          return createLockAcquisitionFailedDiagnostic({ ...diagnostic.data, registryName });
+        return diagnostic;
+      }),
     };
   }
 
@@ -190,7 +193,10 @@ export class Registry {
     const bag = new DiagnosticBag();
     const lock = new RegistryLock(getRegistryLockPath(this.shortId));
 
-    const lockResult = await lock.acquire(10_000);
+    const lockResult = await lock.acquire(60_000, {
+      registryName: this.resolveDiagnosticRegistryName(logicalRegistryName),
+      accessWaitMs: 10_000,
+    });
     if (!lockResult.ok) {
       bag.mergeArray(lockResult.diagnostics);
       return bag.toFailure();
