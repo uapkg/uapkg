@@ -1,5 +1,6 @@
 import type { Diagnostic } from '@uapkg/diagnostics';
 import { recordDiagnosticCode } from '#cli/control-plane/InvocationClient.ts';
+import { DiagnosticDeduplicator } from '#cli/reporting/DiagnosticDeduplicator.ts';
 import { ProcessTextSink, type TextSink } from '#cli/reporting/TextSink.ts';
 
 /**
@@ -34,6 +35,8 @@ export class JsonReporter {
 
   public emit<TData>(envelope: JsonEnvelope<TData>): void {
     recordDiagnosticCode(envelope.diagnostics);
-    this.sink.writeLine(JSON.stringify(envelope, null, 2));
+    // Each document must be complete even when the reporter is reused.
+    const diagnostics = new DiagnosticDeduplicator().filter(envelope.diagnostics);
+    this.sink.writeLine(JSON.stringify({ ...envelope, diagnostics }, null, 2));
   }
 }

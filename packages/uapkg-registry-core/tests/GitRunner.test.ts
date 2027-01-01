@@ -37,6 +37,16 @@ describe('GitRunner', () => {
     expect(options.windowsHide).toBe(windowsHide);
   });
 
+  it('does not invent an exit code when Git cannot start', async () => {
+    const runner = new GitRunner('git', [], () => {
+      throw new Error('git not found');
+    });
+    const result = await runner.run(['fetch']);
+    expect(result.ok).toBe(false);
+    expect(result.diagnostics[0].message).toBe('Git command failed: git fetch.');
+    expect(JSON.stringify(result)).not.toContain('exitCode');
+  });
+
   it('redacts HTTP credentials, query data, and fragments from failures', async () => {
     const registryUrl = 'https://alice:s3cr%40t@example.test/acme/registry.git?token=query-secret#frag-secret';
     const child = fakeChild();

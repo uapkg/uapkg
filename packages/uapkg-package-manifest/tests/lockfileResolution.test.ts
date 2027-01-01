@@ -2,12 +2,15 @@ import fs, { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { INTERNAL_PROFILE_HOME_ENV } from '@uapkg/common';
-import { createPackageNotFoundDiagnostic, fail, ok } from '@uapkg/diagnostics';
+import { createPackageNotFoundDiagnostic, createRegistryUnreachableDiagnostic, fail, ok } from '@uapkg/diagnostics';
 import { LockfileSchema, ManifestSchema } from '@uapkg/package-manifest-schema';
 import type { RegistryCore } from '@uapkg/registry-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { PackageManifest } from '../src/core/PackageManifest.ts';
 import { LockfileDiffer } from '../src/core/LockfileDiffer.ts';
+import { LockfileSyncValidator } from '../src/core/LockfileSyncValidator.ts';
+import { frozenMismatch } from '../src/resolver/DependencyDiagnostics.ts';
+import { Resolver } from '../src/resolver/Resolver.ts';
 import { LockfileSyncIssueWriter } from '../src/io/LockfileSyncIssueWriter.ts';
 import { patchBase, patchHash, serializePluginPatch } from '../src/patch/PluginPatch.ts';
 import { omitFailedPatchPins, resolveProjectPatchLock } from '../src/patch/ProjectPatchLock.ts';
@@ -20,6 +23,15 @@ const lock = {
   lockfileVersion: 1,
   packages: { mesh: { registry: 'default', version: '1.0.1', integrity: hash, gitTree } },
 };
+
+function unreachable(initialized: boolean) {
+  return createRegistryUnreachableDiagnostic({
+    registryName: 'default',
+    url: 'git://example.test/plugins',
+    cause: 'Git command failed (exit 128).',
+    initialized,
+  });
+}
 
 function published(seconds: number) {
   return {
@@ -36,6 +48,7 @@ describe('lockfile resolution through PackageManifest', () => {
   let profile: string;
   let pm: PackageManifest;
   let available: Set<string>;
+  let offline: 'cold' | 'cached' | undefined;
   beforeEach(async () => {
     sandbox = await mkdtemp(join(tmpdir(), 'uapkg-lock-resolution-'));
     directory = join(sandbox, 'game');
@@ -43,14 +56,19 @@ describe('lockfile resolution through PackageManifest', () => {
     await fs.mkdir(directory);
     vi.stubEnv(INTERNAL_PROFILE_HOME_ENV, profile);
     available = new Set(['mesh']);
+    offline = undefined;
     const registry = {
       id: 'c'.repeat(64),
       getPackageManifest: async (name: string) => {
+        if (offline === 'cold') return fail([unreachable(false)]);
         if (!available.has(name)) return fail([createPackageNotFoundDiagnostic(name, 'default')]);
-        return ok({
-          name,
-          versions: { '1.0.0': published(123), '1.0.1': published(now - 1800), '1.0.2': published(now - 900) },
-        });
+        return ok(
+          {
+            name,
+            versions: { '1.0.0': published(123), '1.0.1': published(now - 1800), '1.0.2': published(now - 900) },
+          },
+          offline === 'cached' ? [unreachable(true)] : [],
+        );
       },
     };
     pm = new PackageManifest({
@@ -127,6 +145,61 @@ describe('lockfile resolution through PackageManifest', () => {
     expect(report).toContain(issue.message);
     expect(report).not.toMatch(/VERSION_NOT_FOUND|LOCKFILE_EXPECTED_/);
     expect(await readFile(path, 'utf8')).toBe(text);
+  });
+
+  it('refuses a cold frozen install without a lock report and accepts the same lock after recovery', async () => {
+    const writer = vi.spyOn(LockfileSyncIssueWriter.prototype, 'write');
+    const original = unreachable(false);
+    offline = 'cold';
+    const result = await pm.install({ frozen: true });
+    expect(result).toMatchObject({
+      ok: false,
+      diagnostics: [{ ...original, hint: expect.stringContaining('uapkg install --frozen') }],
+    });
+    expect(result.diagnostics[0].hint).toContain(original.hint);
+    expect(writer).not.toHaveBeenCalled();
+    expect(await readFile(join(directory, 'uapkg.lock'), 'utf8')).toBe(JSON.stringify(lock));
+    offline = undefined;
+    expect(await pm.install({ frozen: true })).toMatchObject({ ok: true, diagnostics: [] });
+    expect(await readFile(join(directory, 'uapkg.lock'), 'utf8')).toBe(JSON.stringify(lock));
+  });
+
+  it('keeps frozen registry warnings unchanged when cached metadata verifies the lock', async () => {
+    offline = 'cached';
+    expect(await pm.install({ frozen: true })).toMatchObject({ ok: true, diagnostics: [unreachable(true)] });
+  });
+
+  it('exposes blocked validation even without a diagnostic bag', async () => {
+    const registry = { id: 'c'.repeat(64), getPackageManifest: async () => fail([unreachable(false)]) };
+    const core = { getOrCreateRegistry: () => ok(registry) } as unknown as RegistryCore;
+    const validator = new LockfileSyncValidator(core);
+    expect(await validator.collectIssues(ManifestSchema.parse(project), LockfileSchema.parse(lock))).toMatchObject([
+      { severity: 'error', code: 'REGISTRY_UNREACHABLE' },
+    ]);
+  });
+
+  it('keeps independently proven mismatches in the report when registry access also failed', async () => {
+    const pin = frozenMismatch(
+      'terrain',
+      undefined,
+      { kind: 'registry', registry: 'default', ranges: ['1'] },
+      'version',
+    );
+    vi.spyOn(Resolver.prototype, 'resolve').mockResolvedValueOnce(fail([unreachable(false), pin]));
+    const result = await pm.validateLockfileSync(LockfileSchema.parse(lock));
+    expect(result).toMatchObject({
+      ok: false,
+      diagnostics: [
+        { code: 'REGISTRY_UNREACHABLE' },
+        {
+          code: 'LOCKFILE_OUT_OF_SYNC',
+          data: { totalIssues: 1, issues: [{ packageName: 'terrain', code: 'LOCKFILE_PACKAGE_MISSING' }] },
+        },
+      ],
+    });
+    const report = result.diagnostics[1];
+    if (report.code !== 'LOCKFILE_OUT_OF_SYNC') throw new Error(report.message);
+    expect(await readFile(report.data.logFilePath!, 'utf8')).not.toContain('REGISTRY_UNREACHABLE');
   });
 
   it('distinguishes a stale registry pin from an unsatisfiable registry range', async () => {

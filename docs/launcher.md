@@ -68,8 +68,9 @@ Launcher and CLI archives are separate. Each CLI archive includes its runtime;
 Node.js, npm, and Rust are not required on the user's machine. The launcher
 installs the CLI in `~/.uapkg/engines/<version>/<platform>/`.
 
-`@uapkg/cli` continues to be published to npm for package consumers. It has no
-`bin` registration, and npm is not a launcher download source.
+The `@uapkg/cli` npm package requires Node.js 26.14.0 or later and npm 11.12.1
+or later. It has no `bin` registration. The standalone CLI bundles its own
+runtime and works without a system Node.js installation.
 
 ## Select a CLI
 
@@ -503,7 +504,8 @@ The new tooling does not create or maintain command wrappers.
 
 Run `uapkg --debug-info` and copy its output into a bug report. It includes the
 executing CLI and launcher versions, build mode, installation owner, global CLI
-default, nearest project pin, explicit version override, selection reason, and runtime. System details include OS, CPU, memory, shell, and relevant
+default, nearest project pin, explicit version override, selection reason,
+and runtime. System details include OS, CPU, memory, shell, and relevant
 tools found on PATH. The running Node version is reported separately from Node
 found on PATH, since standalone CLIs carry their own runtime.
 
@@ -518,7 +520,7 @@ uapkg install --debug-info
 uapkg --debug-info --cli-version 1.5.0
 ```
 
-The flag prints the report and exits; it does not run the requested CLI command.
+The flag prints the report and exits without running the requested CLI command.
 It follows the launcher's version selection rules, including project pins and
 explicit overrides. Diagnostics for launcher commands use the global default.
 Missing selected CLIs are installed while online, and successful alias
@@ -529,9 +531,46 @@ flagged launcher. Development bindings report that local checkout execution
 overrides project selection.
 
 The report uses a fixed list of fields. It does not print credentials, environment
-variables, full configuration, registry URLs, or command arguments. System probes
-are time-limited and cannot enable Corepack downloads. Unavailable information is
-marked in the report instead of preventing the rest from being collected.
+variables, full configuration, registry URLs, or command arguments. The CLI
+reads OS, CPU and memory information directly. It reports the configured
+shell name when available. Node, npm, pnpm and Git version checks run concurrently in an
+isolated process. They share a 16-second probe deadline on Windows and a
+five-second deadline elsewhere. The 20-second overall limit includes
+collector startup. These checks disable Corepack downloads.
+
+### Windows tool checks
+
+On Windows, a private supervisor uses Node's built-in `node:ffi` to assign a
+worker to a Windows job and verify its membership before starting any tools.
+The supervisor stays outside the job. It terminates remaining processes on
+timeout, cancellation or worker exit, then checks that the worker has closed
+and the job has no active processes. Closing the supervisor's only job handle
+also requests termination if the supervisor itself exits unexpectedly.
+
+The supervisor reserves the final two seconds of the 20-second budget for
+cleanup. Slow startup can therefore shorten the 16-second probe window.
+If the CLI cannot confirm cleanup, it reports `Windows probe cleanup unconfirmed`
+and keeps any versions it already received. The collection status is `partial`
+or `unavailable`. Packaged smoke checks reject unconfirmed cleanup.
+
+With a nonempty `PATH`, disabled or unavailable FFI produces
+`Windows FFI unavailable`. If Windows cannot create, configure or assign the
+job, the report shows `Windows job setup failed`. In either case the collector
+skips all external checks. An empty `PATH` needs no job and reports all four
+tools as `Not Found`. A timeout before the checks start appears as
+`Collector startup timed out`.
+
+### Interpret collection status
+
+An `available` report includes all completed checks. A missing tool appears as
+`Not Found`. A `partial` report keeps completed versions and marks failures
+as `unavailable` or `unavailable (timed out)`. If the collector cannot return
+any results, the report marks environment collection as `unavailable` and
+still includes the CLI and system details. The diagnostic command exits
+successfully even if a version check fails. If a tool times out, retry
+`uapkg --debug-info` when the machine is less busy. Check that the tool
+responds to its version command in the same shell. Include any
+`Collection failure` line when reporting a persistent problem.
 
 ## Release preparation
 

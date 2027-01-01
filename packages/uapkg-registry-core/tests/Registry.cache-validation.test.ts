@@ -25,6 +25,10 @@ describe('Registry cache validation boundaries', () => {
       waitedMs: 60_000,
       timeoutMs: 60_000,
       ownerPid: 123,
+      ownerChanges: 0,
+      ownerTimeoutMs: 60_000,
+      maxWaitMs: 120_000,
+      timeoutReason: 'no-progress',
     });
     const acquire = vi.spyOn(RegistryLock.prototype, 'acquire').mockResolvedValue(fail([diagnostic]));
     const { registry, update } = createHarness([ok({ initialized: false })]);
@@ -34,7 +38,10 @@ describe('Registry cache validation boundaries', () => {
       expect(result).toMatchObject({
         ok: false,
         diagnostics: [
-          { message: expect.stringContaining(`"${aliases[i]}"`), data: { registryName: aliases[i], ownerPid: 123 } },
+          {
+            message: expect.stringContaining(`"${aliases[i]}"`),
+            data: { ...diagnostic.data, registryName: aliases[i] },
+          },
         ],
       });
     }
@@ -50,7 +57,11 @@ describe('Registry cache validation boundaries', () => {
     ]);
     await expect(registry.ensureUpToDate()).resolves.toMatchObject({ ok: true, value: 'AlreadyFresh' });
     expect(acquire).toHaveBeenCalledOnce();
-    expect(acquire).toHaveBeenCalledWith(60_000, { registryName: 'official', accessWaitMs: 10_000 });
+    expect(acquire).toHaveBeenCalledWith(60_000, {
+      registryName: 'official',
+      maxWaitMs: 120_000,
+      accessWaitMs: 10_000,
+    });
     expect(inspect).toHaveBeenCalledTimes(2);
     expect(release).toHaveBeenCalledOnce();
     expect(update).not.toHaveBeenCalled();

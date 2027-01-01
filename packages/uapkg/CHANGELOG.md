@@ -1,5 +1,23 @@
 # uapkg
 
+## 1.11.12
+
+### Patch Changes
+
+- Keep system details and completed tool versions in `uapkg --debug-info` when a version check stalls. On Windows the checks share a 16-second probe window within a 20-second collection budget. The CLI groups tools and their descendants in a Windows job and reports when it cannot confirm cleanup.
+
+- When a registry is unreachable and no usable cache exists, `uapkg install --frozen` now asks you to restore access and retry with the same lockfile. The failed lookup alone no longer triggers `LOCKFILE_OUT_OF_SYNC` or writes a mismatch report. Independently detected mismatches still appear.
+
+- Deduplicate diagnostics marked `once` within each JSON document. Packages affected by the same registry outage now share one warning. Different registry aliases and distinct failures keep separate diagnostics.
+
+- The `@uapkg/cli` npm package now requires Node.js 26.14.0 or later. The npm minimum remains 11.12.1. The standalone CLI still includes its own runtime.
+
+- Reduce timeouts when several projects refresh the same registry. Each confirmed lock handoff gives a waiting install or refresh up to 60 seconds from the handoff, capped at 120 seconds overall. An unchanged owner still has a 60-second limit.
+
+- Show whether a registry lock wait ended because the owner stopped changing or the total limit expired. Terminal and JSON reports include the wait limits and observed handoffs. In JSON, `timeoutMs` includes any extensions.
+
+- Report Git exit codes separately from HTTP errors. `REGISTRY_UNREACHABLE` now exposes `gitExitCode` and includes `httpStatus` only when Git reports an HTTP error. Git exit 128 no longer appears as HTTP 128. Both codes are optional, as is `GIT_ERROR.data.exitCode` when Git returns no exit code.
+
 ## 1.11.11
 
 ### Patch Changes

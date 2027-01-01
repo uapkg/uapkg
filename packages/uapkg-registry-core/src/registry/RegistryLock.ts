@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { type FileHandle, lstat, mkdir, open, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -19,6 +20,8 @@ import {
 
 interface LockOptions {
   readonly registryName?: string;
+  /** Allow a fresh owner wait on handoff, bounded by this total. Defaults to a fixed deadline. */
+  readonly maxWaitMs?: number;
   /** Bound persistent Windows access denials separately from normal contention. */
   readonly accessWaitMs?: number;
 }
@@ -43,6 +46,7 @@ export class RegistryLock {
 
   async acquire(waitMs = 0, options: LockOptions = {}): Promise<Result<boolean>> {
     try {
+      const ownerId = randomUUID();
       const acquired = await this.acquireHandle(waitMs, options);
       if (!acquired.ok) return acquired;
       const { handle, started, wallStart } = acquired.value;
@@ -51,7 +55,7 @@ export class RegistryLock {
       // Write via the original handle. A late heartbeat must never recreate
       // a released lock or overwrite another process's owner record.
       const heartbeat = async () => {
-        const data: RegistryLockData = { pid: process.pid, startedAt, heartbeat: nowTimestamp() };
+        const data: RegistryLockData = { ownerId, pid: process.pid, startedAt, heartbeat: nowTimestamp() };
         await handle.write(JSON.stringify(data), 0);
       };
       // The first write normally finishes well before an empty file can go stale.
@@ -88,7 +92,12 @@ export class RegistryLock {
 
   private async acquireHandle(waitMs: number, options: LockOptions): Promise<Result<LockCreation>> {
     const start = performance.now();
-    const deadline = start + waitMs;
+    const maxWaitMs = options.maxWaitMs ?? waitMs;
+    const totalDeadline = start + maxWaitMs;
+    let deadline = Math.min(start + waitMs, totalDeadline);
+    let ownerId: string | undefined;
+    let observedSince = start;
+    let ownerChanges = 0;
     const accessWaitMs = Math.min(options.accessWaitMs ?? waitMs, waitMs);
     await mkdir(dirname(this.lockPath), { recursive: true });
     let accessStart = start;
@@ -127,6 +136,17 @@ export class RegistryLock {
         continue;
       }
       retryMs = INITIAL_RETRY_MS;
+      // The first complete record establishes a baseline. Gaps, partial reads and
+      // heartbeats cannot move it or buy more time. Never revive an expired wait.
+      const observedAt = performance.now();
+      if (owner?.ownerId && owner.ownerId !== ownerId && observedAt < deadline) {
+        if (ownerId !== undefined) {
+          ownerChanges++;
+          deadline = Math.min(observedAt + waitMs, totalDeadline);
+        }
+        ownerId = owner.ownerId;
+        observedSince = observedAt;
+      }
       // A vanished owner warrants one immediate exclusive retry, even for
       // nonblocking callers. Repeated handoffs must still respect the deadline.
       if (!owner && !retriedMissing && (waitMs === 0 || performance.now() < deadline)) {
@@ -137,12 +157,19 @@ export class RegistryLock {
       retriedMissing = !owner;
       const interval = Math.floor(((1 + Math.random()) * pollMs) / 2);
       if (!(await waitForRetry(deadline, interval))) {
+        const now = performance.now();
         return fail([
           createLockAcquisitionFailedDiagnostic({
             lockPath: this.lockPath,
             registryName: options.registryName,
-            waitedMs: Math.round(performance.now() - start),
-            timeoutMs: waitMs,
+            waitedMs: Math.round(now - start),
+            timeoutMs: Math.round(deadline - start),
+            ownerTimeoutMs: waitMs,
+            maxWaitMs,
+            ownerChanges,
+            ownerObservedMs:
+              ownerId !== undefined && owner?.ownerId === ownerId ? Math.round(now - observedSince) : undefined,
+            timeoutReason: deadline === totalDeadline ? 'total' : 'no-progress',
             ownerPid: owner?.ownerPid,
             heartbeatAgeMs:
               owner?.heartbeat === undefined ? undefined : Math.max(0, Date.now() - owner.heartbeat * 1000),

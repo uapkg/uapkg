@@ -65,6 +65,21 @@ export class LockfileSyncValidator {
         issues.push({ severity: 'error', code, message, ...diagnostic.data });
         continue;
       }
+      if (diagnostic.code === 'REGISTRY_UNREACHABLE' && diagnostic.level === 'error') {
+        // Keep validation blocked for callers that only inspect the issue list.
+        // An inaccessible registry provides no evidence that a pin changed.
+        issues.push({ severity: 'error', code, message });
+        diagnostics?.add({
+          ...diagnostic,
+          hint: [
+            'Frozen lockfile validation could not be completed. Restore registry access and retry `uapkg install --frozen`.',
+            diagnostic.hint,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        });
+        continue;
+      }
       diagnostics?.add(diagnostic);
       if (!graph.ok && diagnostic.level === 'error')
         issues.push({ severity: 'error', code: `LOCKFILE_EXPECTED_${code}`, message });

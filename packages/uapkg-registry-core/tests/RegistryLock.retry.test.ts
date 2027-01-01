@@ -225,7 +225,7 @@ it.each([15_000, 45_000])('acquires after a healthy owner releases at %i ms', as
   expect(unlink).toHaveBeenCalledOnce();
 });
 
-it('keeps one deadline across owner changes and reports the last owner and registry', async () => {
+it('keeps a fixed deadline by default and reports the last owner and registry', async () => {
   const heartbeat = Math.floor(Date.now() / 1000);
   vi.spyOn(Date, 'now').mockReturnValue((heartbeat + 3) * 1000);
   await writeFile(file, JSON.stringify({ pid: 1234, heartbeat }));
@@ -253,6 +253,190 @@ it('keeps one deadline across owner changes and reports the last owner and regis
     ],
   });
   expect(now).toBe(60_000);
+  expect(unlink).not.toHaveBeenCalled();
+});
+
+const limits = { maxWaitMs: 120_000, accessWaitMs: 10_000, registryName: 'studio' };
+const first = '891ffffa-e529-403d-bc8b-06226583a12f';
+const second = '39bb101b-a83f-4efd-ac18-93552c82d492';
+const third = '77072424-bf8a-4042-83fa-b323717dc54e';
+function record(ownerId: string) {
+  const startedAt = Math.floor(Date.now() / 1000);
+  return { ownerId, pid: process.pid, startedAt, heartbeat: startedAt };
+}
+
+// Model explicit observations, with a monotonic clock independent of the heartbeat.
+function advance(at: number, contents: string) {
+  vi.mocked(delay).mockImplementationOnce(async () => {
+    now = at;
+    await writeFile(file, contents);
+  });
+}
+
+it('writes a distinct identity even when a process acquires twice in the same second', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  expect((await lock.acquire()).ok).toBe(true);
+  const a = JSON.parse(await readFile(file, 'utf8'));
+  expect(a.ownerId).toMatch(/^[a-f0-9-]{36}$/);
+  await lock.release();
+  expect((await lock.acquire()).ok).toBe(true);
+  const b = JSON.parse(await readFile(file, 'utf8'));
+  expect(b).toEqual({ ...a, ownerId: expect.any(String) });
+  expect(b.ownerId).not.toBe(a.ownerId);
+});
+
+it('allows an exclusive acquisition after a confirmed handoff takes the queue past 60 seconds', async () => {
+  const a = record(first);
+  await writeFile(file, JSON.stringify(a));
+  advance(35_000, JSON.stringify({ ...a, ownerId: second }));
+  vi.mocked(delay).mockImplementationOnce(async () => {
+    now = 71_000;
+    await unlink(file);
+  });
+  expect((await lock.acquire(60_000, limits)).ok).toBe(true);
+  expect(now).toBe(71_000);
+  expect(JSON.parse(await readFile(file, 'utf8')).ownerId).not.toBe(second);
+});
+
+it('stops a stalled successor after one owner budget even when later heartbeats arrive', async () => {
+  const a = record(first);
+  const b = record(second);
+  await writeFile(file, JSON.stringify(a));
+  advance(21_000, JSON.stringify(b));
+  advance(73_000, JSON.stringify({ ...b, heartbeat: b.heartbeat + 5 }));
+  expect(await lock.acquire(60_000, limits)).toMatchObject({
+    ok: false,
+    diagnostics: [
+      {
+        code: 'LOCK_ACQUISITION_FAILED',
+        data: {
+          waitedMs: 81_000,
+          timeoutMs: 81_000,
+          ownerTimeoutMs: 60_000,
+          maxWaitMs: 120_000,
+          ownerChanges: 1,
+          ownerObservedMs: 60_000,
+          timeoutReason: 'no-progress',
+          ownerPid: process.pid,
+          registryName: 'studio',
+        },
+      },
+    ],
+  });
+  expect(unlink).not.toHaveBeenCalled();
+});
+
+it('reports the fixed total limit even when a different owner took over', async () => {
+  await writeFile(file, JSON.stringify(record(first)));
+  advance(7_000, JSON.stringify(record(second)));
+  const result = await lock.acquire(10_000);
+  expect(result).toMatchObject({
+    ok: false,
+    diagnostics: [
+      {
+        code: 'LOCK_ACQUISITION_FAILED',
+        message: expect.stringContaining('Total wait limit reached. Owner changes observed: 1.'),
+        data: {
+          timeoutReason: 'total',
+          waitedMs: 10_000,
+          timeoutMs: 10_000,
+          ownerTimeoutMs: 10_000,
+          maxWaitMs: 10_000,
+          ownerChanges: 1,
+          ownerObservedMs: 3_000,
+        },
+      },
+    ],
+  });
+  expect(unlink).not.toHaveBeenCalled();
+});
+
+it('caps successive verified handoffs at the total deadline', async () => {
+  await writeFile(file, JSON.stringify(record(first)));
+  advance(40_000, JSON.stringify(record(second)));
+  advance(83_000, JSON.stringify(record(third)));
+  expect(await lock.acquire(60_000, limits)).toMatchObject({
+    ok: false,
+    diagnostics: [
+      {
+        code: 'LOCK_ACQUISITION_FAILED',
+        data: {
+          waitedMs: 120_000,
+          timeoutMs: 120_000,
+          ownerTimeoutMs: 60_000,
+          maxWaitMs: 120_000,
+          ownerChanges: 2,
+          ownerObservedMs: 37_000,
+          timeoutReason: 'total',
+        },
+      },
+    ],
+  });
+  expect(unlink).not.toHaveBeenCalled();
+});
+
+it('never extends for a first valid record, a heartbeat, partial or malformed replacements, or an unchanged owner returning', async () => {
+  const a = record(first);
+  const b = record(second);
+  await writeFile(file, '');
+  advance(9_000, JSON.stringify(a));
+  advance(19_000, JSON.stringify({ ...a, heartbeat: a.heartbeat + 1 }));
+  advance(24_000, '{');
+  advance(29_000, JSON.stringify({ ...b, ownerId: 'invalid' }));
+  advance(33_000, JSON.stringify({ ...b, pid: 0 }));
+  advance(38_000, JSON.stringify({ ...b, heartbeat: undefined }));
+  advance(43_000, JSON.stringify({ ...b, startedAt: undefined }));
+  advance(48_000, '');
+  advance(53_000, JSON.stringify(a));
+  expect(await lock.acquire(60_000, limits)).toMatchObject({
+    ok: false,
+    diagnostics: [
+      {
+        code: 'LOCK_ACQUISITION_FAILED',
+        data: {
+          waitedMs: 60_000,
+          timeoutMs: 60_000,
+          ownerChanges: 0,
+          ownerObservedMs: 51_000,
+          timeoutReason: 'no-progress',
+        },
+      },
+    ],
+  });
+  expect(unlink).not.toHaveBeenCalled();
+});
+
+it('does not extend an expired wait when inspecting a new owner crosses the deadline', async () => {
+  await writeFile(file, JSON.stringify(record(first)));
+  advance(59_999, JSON.stringify(record(second)));
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  vi.mocked(readFile)
+    .mockImplementationOnce(fs.readFile)
+    .mockImplementationOnce(async () => {
+      now = 60_002;
+      return fs.readFile(file, 'utf8');
+    });
+  expect(await lock.acquire(60_000, limits)).toMatchObject({
+    ok: false,
+    diagnostics: [{ data: { waitedMs: 60_002, timeoutMs: 60_000, ownerChanges: 0 } }],
+  });
+});
+
+it('keeps Windows access denial bounded even after the owner deadline moves', async () => {
+  await writeFile(file, JSON.stringify(record(first)));
+  advance(48_000, JSON.stringify(record(second)));
+  let deniedAt = 0;
+  vi.mocked(delay).mockImplementationOnce(async () => {
+    now += 1;
+    deniedAt = now;
+    vi.mocked(open).mockRejectedValue(denied());
+  });
+  expect(await lock.acquire(60_000, limits)).toMatchObject({
+    ok: false,
+    diagnostics: [{ code: 'IO_ERROR', message: expect.stringContaining('10000 ms') }],
+  });
+  expect(deniedAt).toBe(48_001);
+  expect(now - deniedAt).toBe(10_000);
   expect(unlink).not.toHaveBeenCalled();
 });
 

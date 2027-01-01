@@ -8,7 +8,8 @@ import type { FormatterMap } from '#diagnostics-format/contracts/FormatterTypes.
 
 function formatGitError(d: Diagnostic): string {
   const data = (d as GitErrorDiagnostic).data;
-  const lines = [`[ERROR GIT_ERROR]: ${d.message}`, `  Command : ${data.command}`, `  Exit    : ${data.exitCode}`];
+  const lines = [`[ERROR GIT_ERROR]: ${d.message}`, `  Command : ${data.command}`];
+  if (data.exitCode !== undefined) lines.push(`  Exit    : ${data.exitCode}`);
   if (data.stderr) lines.push(`  Stderr  : ${data.stderr}`);
   if (d.hint) lines.push(`  → ${d.hint}`);
   return lines.join('\n');
@@ -32,6 +33,7 @@ function formatRegistryUnreachable(d: Diagnostic): string {
     `  Registry : ${data.registryName}`,
     `  URL      : ${data.url}`,
   ];
+  if (data.gitExitCode !== undefined) lines.push(`  Git exit code: ${data.gitExitCode}`);
   if (data.httpStatus !== undefined) {
     lines.push(`  HTTP     : ${data.httpStatus}`);
   }

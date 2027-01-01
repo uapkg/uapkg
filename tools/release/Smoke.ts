@@ -4,26 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readJson, runChecked } from '../../packages/uapkg/build/EnginePackage.ts';
+import { smokePackagedDiagnostics } from './PackagedDiagnosticsSmoke.ts';
 import { smokePackagedTerminal } from './PackagedTerminalSmoke.ts';
 import { currentPlatform, safeEngineCommand, type EngineDescriptor } from './ReleaseArtifacts.ts';
 
-export function assertPackagedDiagnostics(
-  output: { stdout: string; stderr: string },
-  expected: { cliPath: string; secret: string; utilitiesAvailable: boolean },
-): void {
-  const collected = output.stdout.includes('Environment collection: available');
-  const unavailable = output.stdout.includes('Environment collection: unavailable');
-  if (
-    !output.stdout.includes('UAPKG debug information') ||
-    !output.stdout.includes('System:') ||
-    (!collected && (expected.utilitiesAvailable || !unavailable))
-  )
-    throw new Error('Packaged diagnostics did not collect environment information successfully.');
-  if (!output.stdout.includes(`CLI path: ${expected.cliPath}\n`))
-    throw new Error('Packaged diagnostics did not report the executing CLI location.');
-  if (`${output.stdout}${output.stderr}`.includes(expected.secret))
-    throw new Error('Packaged diagnostics exposed a private environment value.');
-}
+export { smokePackagedDiagnostics } from './PackagedDiagnosticsSmoke.ts';
 
 /** Capture each frame even in CI, and wait for observable rendering/input readiness. */
 export function renderInkSmoke(): string {
@@ -162,8 +147,6 @@ export function smokeEngine(
   const scratch = mkdtempSync(path.join(os.tmpdir(), 'uapkg-release-smoke-'));
   const cwd = path.join(scratch, 'project with spaces ü');
   mkdirSync(cwd);
-  const emptyPath = path.join(scratch, 'no system binaries');
-  mkdirSync(emptyPath);
   const env = {
     ...process.env,
     UAPKG_NO_TELEMETRY: '1',
@@ -176,30 +159,7 @@ export function smokeEngine(
     const output = runChecked(command.executable, [...command.args, '--version'], cwd, env);
     if (output.trim() !== version) throw new Error(`Unexpected engine version: ${output.trim()}`);
     runChecked(command.executable, [...command.args, '--help'], cwd, env);
-    // Normal collection must work without host Node/npm. With all system utilities
-    // removed as well, the supported unavailable result must still be safe and useful.
-    const diagnosticSentinel = 'uapkg-release-smoke-private-environment-value';
-    for (const [utilitiesAvailable, diagnosticEnv] of [
-      [true, env],
-      [false, { ...env, PATH: emptyPath }],
-    ] as const) {
-      const diagnostic = spawnSync(command.executable, [...command.args, '--debug-info'], {
-        cwd,
-        env: {
-          ...diagnosticEnv,
-          ENVINFO_DEBUG: 'trace',
-          UAPKG_RELEASE_SMOKE_SECRET: diagnosticSentinel,
-        },
-        encoding: 'utf8',
-        timeout: 25_000,
-        windowsHide: true,
-      });
-      if (diagnostic.error || diagnostic.status !== 0)
-        throw new Error(`Packaged diagnostics failed: ${diagnostic.error?.message ?? diagnostic.stderr}`);
-      const cliPath = descriptor?.kind === 'sea' ? command.executable : command.args[0];
-      if (!cliPath) throw new Error('Packaged diagnostics have no expected CLI location.');
-      assertPackagedDiagnostics(diagnostic, { cliPath, secret: diagnosticSentinel, utilitiesAvailable });
-    }
+    smokePackagedDiagnostics(command, cwd, env);
     process.stdout.write(
       runChecked(
         process.execPath,

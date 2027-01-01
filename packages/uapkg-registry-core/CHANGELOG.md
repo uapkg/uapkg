@@ -1,5 +1,17 @@
 # @uapkg/registry-core
 
+## 1.11.12
+
+### Patch Changes
+
+- Reduce timeouts when several projects refresh the same registry. Each confirmed lock handoff gives a waiting install or refresh up to 60 seconds from the handoff, capped at 120 seconds overall. An unchanged owner still has a 60-second limit.
+
+- Add `maxWaitMs` to `RegistryLock.acquire` for callers that want to extend waits after a handoff. The default remains a fixed deadline. `RegistryLockData` now requires an `ownerId` that changes on every acquisition.
+
+- Show whether a registry lock wait ended because the owner stopped changing or the total limit expired. Terminal and JSON reports include the wait limits and observed handoffs. In JSON, `timeoutMs` includes any extensions.
+
+- Report Git exit codes separately from HTTP errors. `REGISTRY_UNREACHABLE` now exposes `gitExitCode` and includes `httpStatus` only when Git reports an HTTP error. Git exit 128 no longer appears as HTTP 128. Both codes are optional, as is `GIT_ERROR.data.exitCode` when Git returns no exit code.
+
 ## 1.11.11
 
 ### Patch Changes

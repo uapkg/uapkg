@@ -21,7 +21,13 @@ const apiOrigin = UAPKG_CONTROL_PLANE_ENDPOINTS.apiBaseUrl;
 const isSender = args.length === 2 && args[0] === '--internal-session-sender';
 const engineArgs = isSea() ? [] : [resolve(process.argv[1]!)];
 
-if (args.length === 1 && args[0] === '--internal-engine-discovery') {
+if (args.length === 1 && (args[0] === '--internal-debug-collector' || args[0] === '--internal-debug-worker')) {
+  if (process.send && process.connected) {
+    const { runEnvironmentCollector, runToolWorker } = await import('#cli/cli/DebugEnvironment.ts');
+    if (args[0] === '--internal-debug-worker') await runToolWorker();
+    else await runEnvironmentCollector();
+  } else process.exitCode = 1;
+} else if (args.length === 1 && args[0] === '--internal-engine-discovery') {
   const cwd = process.env.UAPKG_INTERNAL_SESSION_CWD;
   if (process.send && process.connected && cwd && isAbsolute(cwd)) {
     process.once('disconnect', () => process.exit(0));
@@ -42,9 +48,7 @@ if (args.length === 1 && args[0] === '--internal-engine-discovery') {
   }
 } else {
   let session = disabledRecorder;
-  const internal =
-    (args.length === 1 && args[0] === '--internal-lifecycle-worker') ||
-    process.env.UAPKG_INTERNAL_ENVINFO_COLLECTOR === '1';
+  const internal = args.length === 1 && args[0] === '--internal-lifecycle-worker';
   const disabling = !internal && disablingTelemetry(args);
   // Local verification and generation must not start the background session sender.
   const command = args.find((arg, i) => !arg.startsWith('-') && args[i - 1] !== '--min-release-age');

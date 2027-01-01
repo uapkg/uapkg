@@ -1,11 +1,10 @@
 import { createDiagnosticFingerprint, type Diagnostic } from '@uapkg/diagnostics';
 
 /**
- * Suppresses diagnostics marked as `emitPolicy: "once"` across the current
- * CLI process lifetime.
+ * Keeps the first occurrence of each "once" diagnostic for this instance.
  */
 export class DiagnosticDeduplicator {
-  private static readonly seen = new Set<string>();
+  private readonly seen = new Set<string>();
 
   public filter(diagnostics: readonly Diagnostic[]): Diagnostic[] {
     const out: Diagnostic[] = [];
@@ -16,11 +15,11 @@ export class DiagnosticDeduplicator {
       }
 
       const fingerprint = this.fingerprintOf(diagnostic);
-      if (DiagnosticDeduplicator.seen.has(fingerprint)) {
+      if (this.seen.has(fingerprint)) {
         continue;
       }
 
-      DiagnosticDeduplicator.seen.add(fingerprint);
+      this.seen.add(fingerprint);
       out.push(diagnostic);
     }
     return out;

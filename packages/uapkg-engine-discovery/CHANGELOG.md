@@ -1,5 +1,7 @@
 # @uapkg/engine-discovery
 
+## 1.11.12
+
 ## 1.11.11
 
 ## 1.11.10

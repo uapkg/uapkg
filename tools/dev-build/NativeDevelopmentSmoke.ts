@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createBuildMetadata, renderBuildMetadataModule } from '../../packages/uapkg/build/CliBuild.ts';
+import { runDiagnosticSmoke } from '../DiagnosticSmoke.ts';
 import { NativeDevInstallation } from './NativeDevInstallation.ts';
 import type { DevelopmentPath } from './DevelopmentPath.ts';
 
@@ -154,24 +155,16 @@ export function smokeNativeDevelopmentInstallation(launcherPath: string): void {
     ) as { launcher: { defaultCliVersion: string }; term: { verbose: boolean } };
     assert.equal(developmentConfig.launcher.defaultCliVersion, 'latest');
     assert.equal(developmentConfig.term.verbose, true);
-    const diagnostic = invoke(['install', '--debug-info', '--offline']);
-    for (const expected of [
-      'UAPKG debug information',
-      'Profile: development',
-      'Launcher context: available',
-      `Launcher path: ${installation.executablePath}`,
-      `CLI path: ${path.join(enginePackage, 'dist', 'cli.js')}`,
-      'Installation owner: development',
-      'Global CLI version: latest',
-      'Project CLI pin: 999.0.0',
-      `Selected CLI version: ${sourceManifest.version}`,
-      'Selection reason: development',
-      'Engine kind: development',
-      'Offline: yes',
-      'Environment collection: available',
-    ]) {
-      assert.ok(diagnostic.stdout.includes(expected), `Missing diagnostic field: ${expected}`);
-    }
+    runDiagnosticSmoke({
+      scenario: 'host',
+      cliPath: path.join(enginePackage, 'dist', 'cli.js'),
+      development: { launcherPath: installation.executablePath, version: sourceManifest.version },
+      executable: installation.executablePath,
+      args: ['install', '--debug-info', '--offline'],
+      cwd,
+      env: environment,
+      timeout: 20_000,
+    });
     assert.equal(fs.existsSync(path.join(home, '.uapkg-development', 'launcher.json')), false);
     assert.equal(fs.readFileSync(productionConfig, 'utf8'), productionBytes);
     assert.equal(fs.existsSync(path.join(home, '.uapkg-development', 'engines')), false);

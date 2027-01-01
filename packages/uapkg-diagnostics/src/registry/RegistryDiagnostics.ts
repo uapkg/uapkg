@@ -19,7 +19,8 @@ export type GitErrorDiagnostic = DiagnosticBase<
   {
     readonly command: string;
     readonly stderr: string;
-    readonly exitCode: number;
+    /** Absent if Git could not start or did not return an exit code. */
+    readonly exitCode?: number;
   }
 >;
 
@@ -52,7 +53,13 @@ export type LockAcquisitionFailedDiagnostic = DiagnosticBase<
     readonly lockPath: string;
     readonly registryName?: string;
     readonly waitedMs: number;
+    /** Effective deadline from the start of this acquisition, including any extensions. */
     readonly timeoutMs: number;
+    readonly ownerTimeoutMs?: number;
+    readonly maxWaitMs?: number;
+    readonly ownerChanges?: number;
+    readonly ownerObservedMs?: number;
+    readonly timeoutReason?: 'no-progress' | 'total';
     readonly ownerPid?: number;
     readonly heartbeatAgeMs?: number;
   }
@@ -92,6 +99,7 @@ export type RegistryUnreachableDiagnostic = DiagnosticBase<
   {
     readonly registryName: string;
     readonly url: string;
+    readonly gitExitCode?: number;
     readonly httpStatus?: number;
     readonly cause: string;
     readonly initialized: boolean;
@@ -125,11 +133,11 @@ export function createNetworkErrorDiagnostic(url: string, reason: string): Netwo
   };
 }
 
-export function createGitErrorDiagnostic(command: string, stderr: string, exitCode: number): GitErrorDiagnostic {
+export function createGitErrorDiagnostic(command: string, stderr: string, exitCode?: number): GitErrorDiagnostic {
   return {
     level: 'error',
     code: 'GIT_ERROR',
-    message: `Git command failed (exit ${exitCode}): ${command}.`,
+    message: `Git command failed${exitCode === undefined ? '' : ` (exit ${exitCode})`}: ${command}.`,
     hint: 'Ensure git is installed and the registry URL is reachable.',
     data: { command, stderr, exitCode },
   };
@@ -192,10 +200,19 @@ export function createLockAcquisitionFailedDiagnostic(
     : `Could not acquire the lock for ${target}`;
   const owner = data.ownerPid === undefined ? '' : ` Last observed owner PID ${data.ownerPid}.`;
   const heartbeat = data.heartbeatAgeMs === undefined ? '' : ` Last heartbeat ${data.heartbeatAgeMs} ms ago.`;
+  const progress =
+    data.timeoutMs &&
+    data.timeoutReason &&
+    data.ownerChanges !== undefined &&
+    data.maxWaitMs !== undefined &&
+    data.ownerTimeoutMs !== undefined
+      ? ` ${data.timeoutReason === 'total' ? 'Total wait limit reached' : 'No owner change within the wait limit'}. Owner changes observed: ${data.ownerChanges}. Owner limit: ${data.ownerTimeoutMs} ms. Total limit: ${data.maxWaitMs} ms.`
+      : '';
+  const observed = data.ownerObservedMs === undefined ? '' : ` Last owner observed for ${data.ownerObservedMs} ms.`;
   return {
     level: 'error',
     code: 'LOCK_ACQUISITION_FAILED',
-    message: `${wait} at "${data.lockPath}".${owner}${heartbeat}`,
+    message: `${wait} at "${data.lockPath}".${owner}${heartbeat}${progress}${observed}`,
     hint: 'Wait for the other operation to finish, then retry. Do not delete an active lock.',
     data,
   };
@@ -240,6 +257,7 @@ export function createRegistryUnreachableDiagnostic(input: {
   readonly url: string;
   readonly cause: string;
   readonly initialized: boolean;
+  readonly gitExitCode?: number;
   readonly httpStatus?: number;
   readonly level?: 'error' | 'warning';
 }): RegistryUnreachableDiagnostic {
@@ -256,7 +274,8 @@ Repository hosts may intentionally report an authorization failure as a missing 
       url: input.url,
       cause: input.cause,
       initialized: input.initialized,
-      httpStatus: input.httpStatus,
+      ...(input.gitExitCode !== undefined && { gitExitCode: input.gitExitCode }),
+      ...(input.httpStatus !== undefined && { httpStatus: input.httpStatus }),
     },
   };
 }

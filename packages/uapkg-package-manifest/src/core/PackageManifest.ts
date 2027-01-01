@@ -646,7 +646,10 @@ export class PackageManifest {
     options?: ResolverOptions,
   ): Promise<Result<void>> {
     const bag = new DiagnosticBag();
-    const issues = await this.lockfileSyncValidator.collectIssues(manifest, lockfile, bag, options);
+    const validation = await this.lockfileSyncValidator.collectIssues(manifest, lockfile, bag, options);
+    // Registry access errors already fail the result through the diagnostic bag.
+    // Only report a lock discrepancy when there is independent evidence of one.
+    const issues = bag.hasErrors() ? validation.filter((issue) => issue.code !== 'REGISTRY_UNREACHABLE') : validation;
     if (issues.length === 0) return bag.toResult(undefined);
     if (issues.some((issue) => issue.code === 'PROJECT_PATCH_INVALID' || issue.code === 'LOCKFILE_PATCH_MISMATCH')) {
       for (const issue of issues) bag.addError(issue.code, issue.message, { packageName: issue.packageName });

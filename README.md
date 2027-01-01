@@ -12,8 +12,9 @@ and its default CLI on Windows, macOS, or Linux. See
 For a team that needs to build without installing the CLI, see
 [vendoring a project](docs/vendoring.md).
 
-`@uapkg/cli` is the TypeScript engine package. It does not register a command;
-installing it globally with npm does not install the launcher.
+The standalone CLI bundles its runtime. If you use the `@uapkg/cli` npm
+package directly, you need Node.js 26.14.0 or later and npm 11.12.1 or later.
+The package does not register a command or install the launcher.
 
 ## Running scripts
 
@@ -168,12 +169,16 @@ see the [integration package](packages/uapkg-integration/README.md).
 
 ### Concurrent registry updates
 
-Projects using the same uapkg profile share a cache for each registry. When
-`uapkg install` or `uapkg registry refresh` needs to update a registry, it
-waits up to 60 seconds for that cache's lock. A change of owner does not
-restart the wait. Two installs in the same workspace also need the workspace
-lock. The second install can time out after 30 seconds while the first is
-still waiting for the registry.
+Projects using the same uapkg profile share a cache for each registry.
+When `uapkg install` or `uapkg registry refresh` needs to update that cache,
+it waits up to 60 seconds for the lock. If another process takes over the
+lock, the caller can wait up to 60 seconds from the observed handoff.
+The total lock wait cannot exceed 120 seconds. A heartbeat, a missing file
+or an incomplete lock record cannot extend the wait.
+
+Git operations have separate timeouts. Two installs in the same workspace
+also need the workspace lock. The second install can time out after 30
+seconds while the first is still waiting for the registry.
 
 | Diagnostic                                             | What to do                                                                                                                                                                |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -188,7 +193,12 @@ an active lock. Keep your project's `uapkg.lock` in place during recovery.
 Terminal and JSON timeout reports include the last observed PID and
 heartbeat age when available. For scripts, read `lockPath`, `waitedMs` and
 `timeoutMs` from the `LOCK_ACQUISITION_FAILED` diagnostic's `data` object.
-Treat `registryName`, `ownerPid` and `heartbeatAgeMs` as optional.
+`timeoutMs` is the effective deadline measured from the start of the wait.
+`timeoutReason` is `no-progress` when the owner wait expires and `total`
+when the overall limit expires. `ownerTimeoutMs`, `maxWaitMs` and
+`ownerChanges` report the two limits and the number of observed handoffs.
+When available, `ownerObservedMs` measures how long the caller has observed
+the last owner. Treat it, `registryName`, `ownerPid` and `heartbeatAgeMs` as optional.
 
 ### Shared plugin archives
 
@@ -415,7 +425,13 @@ versions so a frozen install can repeat the choice.
 ### Review a frozen install failure
 
 `uapkg install --frozen` checks the project against `uapkg.lock` without
-choosing new versions. If you changed a dependency or override, inspect the
+choosing new versions. If the registry is unreachable and there is no usable
+cache, validation stops with `REGISTRY_UNREACHABLE`. Check the registry URL,
+ref and Git credentials, then retry `uapkg install --frozen` with the same
+lockfile. A failed registry lookup alone does not produce a lockfile report.
+If a cached copy is available, uapkg can continue with a warning.
+
+When uapkg identifies a separate mismatch, inspect the
 issues under `LOCKFILE_OUT_OF_SYNC`. In `--json` output, the diagnostic's
 `data.issues` can identify a missing package, a changed source or a version
 mismatch. For a changed pin, compare `locked` and `requested`. For a missing
@@ -589,6 +605,18 @@ For recovery steps, see [a conflicting plugin file or backup](docs/plugin-mounts
 or [an unfinished vendor inventory](docs/vendoring.md#finish-an-interrupted-inventory-update).
 
 #### Read an installation report
+
+Each `--json` document includes only the first occurrence of each diagnostic
+marked `emitPolicy: "once"`. For example, if several packages use the same
+unavailable registry, you see one warning for that failure. Different
+registry aliases or causes still produce separate warnings. Text output
+applies the same rule across the CLI process.
+
+For `REGISTRY_UNREACHABLE`, read `data.gitExitCode` for the Git process exit
+code and `data.httpStatus` for an HTTP error explicitly reported by Git.
+Both fields are optional. For example, Git can exit with code 128 after
+a connection failure without receiving an HTTP response. If a server
+returns HTTP 403, the same diagnostic can include both 128 and 403.
 
 In `uapkg install --json`, check `status` and `diagnostics` first. Some errors
 stop the command before it can produce an installation report. When a report

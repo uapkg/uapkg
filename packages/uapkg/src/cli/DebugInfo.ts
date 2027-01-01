@@ -7,12 +7,7 @@ import { resolveActiveUapkgProfileRoot } from '@uapkg/common';
 import { CliVersionSelectorSchema, PackageVersionSchema } from '@uapkg/common-schema';
 import { z } from 'zod';
 import { UAPKG_BUILD_METADATA } from '#cli/build/BuildMetadata.ts';
-import {
-  collectDebugEnvironment,
-  DEBUG_COLLECTOR_ENV,
-  runEnvironmentCollector,
-  type EnvironmentCollection,
-} from '#cli/cli/DebugEnvironment.ts';
+import { collectDebugEnvironment, tools, type EnvironmentCollection } from '#cli/cli/DebugEnvironment.ts';
 
 const nullableVersion = CliVersionSelectorSchema.nullable();
 const launcherContextSchema = z.object({
@@ -130,24 +125,17 @@ function safeText(value: unknown, home: string, maxLength = 240): string {
   return text.trim().slice(0, maxLength) || 'unavailable';
 }
 
-function probeValue(collection: EnvironmentCollection, category: string, field: string): unknown {
-  if (!isObject(collection.values)) return undefined;
-  const group = collection.values[category];
-  if (!isObject(group)) return undefined;
-  return group[field];
+function systemField(read: () => string | undefined): string | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
 }
 
-function probeField(collection: EnvironmentCollection, category: string, field: string): unknown {
-  const value = probeValue(collection, category, field);
-  // envinfo binary records contain { version, path }; paths are never included.
-  return isObject(value) ? value.version : value;
-}
-
-function toolVersion(collection: EnvironmentCollection, category: string, field: string): string {
-  const value = probeField(collection, category, field);
-  return typeof value === 'string' && /^(?:v?\d+(?:\.\d+){0,3}(?:[-+][0-9A-Za-z.-]+)?\.?|Not Found|N\/A)$/.test(value)
-    ? value
-    : 'unavailable';
+function memory(): string {
+  const gib = (bytes: number) => (bytes / 1024 ** 3).toFixed(2);
+  return `${gib(os.freemem())} GiB free / ${gib(os.totalmem())} GiB total`;
 }
 
 export interface DebugInfoOptions {
@@ -179,7 +167,7 @@ export async function renderDebugInfo(options: DebugInfoOptions = {}): Promise<s
   try {
     collection = await (options.collect ?? collectDebugEnvironment)();
   } catch {
-    collection = { available: false, values: {} };
+    collection = { status: 'unavailable', tools: {} };
   }
   const clean = (value: unknown) => safeText(value, options.home ?? os.homedir());
   // Installation locations are intentionally complete, including the home directory.
@@ -187,15 +175,11 @@ export async function renderDebugInfo(options: DebugInfoOptions = {}): Promise<s
   const cliPath = isSea() ? process.execPath : process.argv[1] ? path.resolve(process.argv[1]) : null;
   const versionOr = (value: string | null, fallback: string) => value ?? fallback;
   const project = selection.projectState === 'pinned' ? selection.projectCliVersion : selection.projectState;
-  const shellValue = probeValue(collection, 'System', 'Shell');
-  const shell = isObject(shellValue)
-    ? `${typeof shellValue.path === 'string' ? shellValue.path.split(/[\\/]/).at(-1) : 'shell'} ${toolVersion(collection, 'System', 'Shell')}`
-    : shellValue;
-  const shellFallback = environment.SHELL
-    ? path.basename(environment.SHELL)
-    : process.platform === 'win32'
-      ? 'Windows shell (version unavailable)'
-      : undefined;
+  const shell = environment.SHELL || (process.platform === 'win32' ? environment.ComSpec : undefined);
+  const cpu = systemField(() => {
+    const cpus = os.cpus();
+    return cpus.length ? `${cpus[0]!.model} (${cpus.length} logical processors)` : undefined;
+  });
   return [
     'UAPKG debug information',
     '',
@@ -225,21 +209,20 @@ export async function renderDebugInfo(options: DebugInfoOptions = {}): Promise<s
     `  Running Node: ${clean(process.versions.node)}`,
     '',
     'System:',
-    `  Environment collection: ${collection.available ? 'available' : 'unavailable'}`,
-    `  OS: ${clean(probeField(collection, 'System', 'OS') ?? `${os.type()} ${os.release()} (${process.arch})`)}`,
-    `  CPU: ${clean(probeField(collection, 'System', 'CPU'))}`,
-    `  Memory: ${clean(probeField(collection, 'System', 'Memory'))}`,
-    `  Shell: ${clean(shell ?? shellFallback)}`,
+    `  Environment collection: ${collection.status}`,
+    ...(collection.failure ? [`  Collection failure: ${collection.failure}`] : []),
+    `  OS: ${clean(systemField(() => `${os.type()} ${os.release()} (${process.arch})`))}`,
+    `  CPU: ${clean(cpu)}`,
+    `  Memory: ${clean(systemField(memory))}`,
+    `  Shell: ${clean(shell ? path.basename(shell) : undefined)}`,
     '',
     'Tools on PATH:',
-    ...['Node', 'npm', 'pnpm'].map((name) => `  ${name}: ${toolVersion(collection, 'Binaries', name)}`),
-    `  Git: ${toolVersion(collection, 'Utilities', 'Git')}`,
+    ...tools.map((name) => `  ${name}: ${collection.tools[name] ?? 'unavailable'}`),
     '',
   ].join('\n');
 }
 
 export async function runDebugInfo(): Promise<number> {
-  if (process.env[DEBUG_COLLECTOR_ENV] === '1') return await runEnvironmentCollector();
   process.stdout.write(await renderDebugInfo());
   return 0;
 }

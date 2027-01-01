@@ -1,5 +1,11 @@
 # @uapkg/package-manifest
 
+## 1.11.12
+
+### Patch Changes
+
+- When a registry is unreachable and no usable cache exists, `uapkg install --frozen` now asks you to restore access and retry with the same lockfile. The failed lookup alone no longer triggers `LOCKFILE_OUT_OF_SYNC` or writes a mismatch report. Independently detected mismatches still appear.
+
 ## 1.11.11
 
 ## 1.11.10

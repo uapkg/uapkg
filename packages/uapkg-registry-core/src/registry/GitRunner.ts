@@ -55,7 +55,7 @@ export class GitRunner implements GitCommandRunner {
       try {
         child = this.spawnProcess(this.gitBinary, args, spawnOptions);
       } catch (error) {
-        resolve(this.failure(args, String(error), 1));
+        resolve(this.failure(args, String(error)));
         return;
       }
 
@@ -80,7 +80,7 @@ export class GitRunner implements GitCommandRunner {
       };
 
       child.once('error', (error) => {
-        finish(this.failure(args, String(error), 1));
+        finish(this.failure(args, String(error)));
       });
       child.once('close', (code) => {
         if (code === 0 && !timedOut) {
@@ -93,12 +93,12 @@ export class GitRunner implements GitCommandRunner {
           : interactive
             ? 'Interactive Git authentication did not complete successfully. Git may have printed more detail above.'
             : stderr || 'Git command failed without diagnostic output.';
-        finish(this.failure(args, detail, code ?? 1));
+        finish(this.failure(args, detail, code ?? undefined));
       });
     });
   }
 
-  private failure(args: readonly string[], stderr: string, exitCode: number): Result<void> {
+  private failure(args: readonly string[], stderr: string, exitCode?: number): Result<void> {
     const redactedArgs = args.map((argument) => this.redact(argument, true));
     return {
       ok: false,

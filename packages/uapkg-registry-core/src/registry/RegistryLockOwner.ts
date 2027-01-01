@@ -6,8 +6,10 @@ import type { RegistryLockData } from '#registry-core/contracts/RegistryCoreType
 
 export const STALE_MS = 30_000;
 const CLAIM = /^([1-9]\d*)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const OWNER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export interface ObservedOwner {
+  readonly ownerId?: string;
   readonly ownerPid?: number;
   readonly heartbeat?: number;
 }
@@ -33,11 +35,24 @@ function definitelyExited(pid: number): boolean {
 function parseOwner(raw: string): ObservedOwner {
   try {
     const record = JSON.parse(raw) as Partial<RegistryLockData> | null;
-    const pid = record?.pid;
-    const heartbeat = record?.heartbeat;
+    const { pid, heartbeat, startedAt, ownerId } = record ?? {};
+    const validPid = pid !== undefined && Number.isSafeInteger(pid) && pid > 0;
+    const validHeartbeat = heartbeat !== undefined && Number.isSafeInteger(heartbeat) && heartbeat >= 0;
+    // Partial records still inform stale-lock recovery. Only a complete record
+    // identifies an acquisition for the purpose of extending a caller's wait.
+    const complete =
+      validPid &&
+      validHeartbeat &&
+      startedAt !== undefined &&
+      Number.isSafeInteger(startedAt) &&
+      startedAt >= 0 &&
+      startedAt <= heartbeat &&
+      typeof ownerId === 'string' &&
+      OWNER_ID.test(ownerId);
     return {
-      ...(pid && Number.isSafeInteger(pid) && pid > 0 ? { ownerPid: pid } : {}),
-      ...(heartbeat !== undefined && Number.isSafeInteger(heartbeat) && heartbeat >= 0 ? { heartbeat } : {}),
+      ...(complete ? { ownerId } : {}),
+      ...(validPid ? { ownerPid: pid } : {}),
+      ...(validHeartbeat ? { heartbeat } : {}),
     };
   } catch {
     // A new file can be empty while its creator writes the first heartbeat.

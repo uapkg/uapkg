@@ -29,9 +29,11 @@ function GitError({ diagnostic }: DiagnosticBodyProps): ReactElement {
       <Text>
         Command: <Text color="gray">{data.command}</Text>
       </Text>
-      <Text>
-        Exit: <Text color="yellow">{data.exitCode}</Text>
-      </Text>
+      {data.exitCode !== undefined ? (
+        <Text>
+          Exit: <Text color="yellow">{data.exitCode}</Text>
+        </Text>
+      ) : null}
       {data.stderr ? <Text color="gray">{data.stderr}</Text> : null}
     </Box>
   );
@@ -82,6 +84,11 @@ function RegistryUnreachable({ diagnostic }: DiagnosticBodyProps): ReactElement 
       <Text>
         URL: <Text color="cyan">{data.url}</Text>
       </Text>
+      {data.gitExitCode !== undefined ? (
+        <Text>
+          Git exit code: <Text color="yellow">{data.gitExitCode}</Text>
+        </Text>
+      ) : null}
       {data.httpStatus !== undefined ? (
         <Text>
           HTTP status: <Text color="yellow">{data.httpStatus}</Text>

@@ -76,11 +76,42 @@ it.each([false, true])('names each alias when a shared sync fails (initialized c
       level: initialized ? 'warning' : 'error',
       message: expect.stringContaining(`"${name}" registry`),
       hint: expect.stringContaining(`uapkg registry auth ${name}'`),
-      data: { registryName: name },
+      data: { registryName: name, gitExitCode: 1 },
     };
     const missing = { code: 'PACKAGE_NOT_FOUND', data: { packageName: 'missing', registry: name } };
     expect(result.diagnostics).toMatchObject(initialized ? [unreachable, missing] : [unreachable]);
   }
+});
+
+it.each([
+  ['fatal: connection refused on port 443', undefined],
+  ['fatal: repository path /403/robots at 127.0.0.1', undefined],
+  ['remote: HTTP/1.1 503 message from a remote hook', undefined],
+  ["fatal: unable to access 'https://example.test/404': The requested URL returned error: 403", 403],
+  ['error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502', 502],
+  ['HTTP/2 401 Unauthorized', 401],
+  ['The requested URL returned error: 5000', undefined],
+] as const)('uses only explicit HTTP failures in Git stderr (%s)', async (stderr, status) => {
+  const url = 'https://example.test/404';
+  const registry = Registry.create(
+    'default',
+    { type: 'git', url, ref: { type: 'branch', value: '503' } },
+    'b'.repeat(64) as RegistryIdentifier,
+    shortId,
+    'git',
+    300,
+  );
+  vi.spyOn(RegistryUpdater.prototype, 'update').mockResolvedValue(
+    fail([createGitErrorDiagnostic(`git clone --branch 503 ${url}`, `sensitive detail\n${stderr}`, 128)]),
+  );
+  const result = await registry.ensureUpToDate();
+  expect(result.ok).toBe(false);
+  const [failure] = result.diagnostics;
+  expect(failure.code).toBe('REGISTRY_UNREACHABLE');
+  expect(failure.data).toMatchObject({ gitExitCode: 128 });
+  if (status === undefined) expect(failure.data).not.toHaveProperty('httpStatus');
+  else expect(failure.data).toHaveProperty('httpStatus', status);
+  expect(JSON.stringify(failure)).not.toContain('sensitive detail');
 });
 
 describe.each(['reduced', 'rich'] as const)('RegistryPackageReader (%s metadata)', (format) => {

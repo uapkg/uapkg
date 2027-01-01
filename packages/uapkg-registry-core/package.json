@@ -1,6 +1,6 @@
 {
   "name": "@uapkg/registry-core",
-  "version": "1.11.11",
+  "version": "1.11.12",
   "engines": {
     "node": ">=22"
   },

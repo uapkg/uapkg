@@ -5,6 +5,9 @@ import type { DiagnosticRenderer } from '#cli/reporting/DiagnosticRenderer.ts';
 import { InkDiagnosticRenderer } from '#cli/reporting/InkDiagnosticRenderer.ts';
 import { sortDiagnostics } from '#cli/reporting/TextSink.ts';
 
+// All text reporters in one CLI process share the same output history.
+const processDiagnostics = new DiagnosticDeduplicator();
+
 /**
  * Human-readable diagnostic reporter.
  *
@@ -20,7 +23,7 @@ import { sortDiagnostics } from '#cli/reporting/TextSink.ts';
 export class DiagnosticReporter {
   public constructor(
     private readonly renderer: DiagnosticRenderer = new InkDiagnosticRenderer(),
-    private readonly deduplicator: DiagnosticDeduplicator = new DiagnosticDeduplicator(),
+    private readonly deduplicator: DiagnosticDeduplicator = processDiagnostics,
   ) {}
 
   public reportAll(diagnostics: readonly Diagnostic[]): void {

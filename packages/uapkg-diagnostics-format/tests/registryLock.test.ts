@@ -11,7 +11,7 @@ function renderLockFailure(data: LockAcquisitionFailedDiagnostic['data']): strin
   const text = createFormatterRegistry(defaultFormatters).format(diagnostic);
   const terminal = stripVTControlCharacters(
     renderToString(createElement(DiagnosticView, { diagnostic, registry: createInkRegistry(defaultInkComponents) }), {
-      columns: 240,
+      columns: 400,
     }),
   );
   expect(text).toContain(diagnostic.message);
@@ -47,3 +47,28 @@ it('distinguishes an immediate lock failure from a timeout', () => {
   expect(output).toContain('Could not acquire the lock for the cache at "cache/mirror.lock".');
   expect(output).not.toMatch(/Timed out|PID|heartbeat/);
 });
+
+it.each(['total', 'no-progress'] as const)(
+  'explains a %s timeout without exposing acquisition identifiers',
+  (reason) => {
+    const capped = reason === 'total';
+    const output = renderLockFailure({
+      lockPath,
+      registryName: 'team',
+      waitedMs: capped ? 120002 : 83101,
+      timeoutMs: capped ? 120000 : 83100,
+      ownerTimeoutMs: 60000,
+      maxWaitMs: 120000,
+      ownerChanges: capped ? 3 : 1,
+      ownerObservedMs: capped ? 4321 : 60001,
+      timeoutReason: reason,
+      ownerPid: 42,
+      heartbeatAgeMs: 200,
+    });
+    expect(output).toContain(capped ? 'Total wait limit reached' : 'No owner change within the wait limit');
+    expect(output).toContain('Owner changes observed: ' + (capped ? 3 : 1));
+    expect(output).toContain('Owner limit: 60000 ms. Total limit: 120000 ms.');
+    expect(output).toContain('Last owner observed for ' + (capped ? 4321 : 60001) + ' ms.');
+    expect(output).not.toMatch(/ownerId|undefined/);
+  },
+);

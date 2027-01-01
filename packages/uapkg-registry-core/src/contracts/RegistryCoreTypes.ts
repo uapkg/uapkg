@@ -43,6 +43,8 @@ export interface RegistryMetadata {
 // ---------------------------------------------------------------------------
 
 export interface RegistryLockData {
+  /** Unique to one successful exclusive create, including repeated locks by the same process. */
+  readonly ownerId: string;
   readonly pid: number;
   readonly startedAt: UnixTimestamp;
   readonly heartbeat: UnixTimestamp;

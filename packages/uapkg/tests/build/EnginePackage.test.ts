@@ -20,7 +20,9 @@ describe('published CLI engine contract', () => {
     expect(Object.keys(published.dependencies as object).some((dependency) => dependency.startsWith('@uapkg/'))).toBe(
       false,
     );
-    expect(published.engines).toEqual({ node: '>=26.0.0', npm: '>=11.12.1' });
+    expect(published.engines).toEqual({ node: '>=26.14.0', npm: '>=11.12.1' });
+    expect(source.engines).toEqual(published.engines);
+    expect(runtime.engines).toEqual(published.engines);
     const addon = '@mongodb-js/native-machine-id';
     const client = JSON.parse(readFileSync(path.join(CLI_ROOT, '../uapkg-client/package.json'), 'utf8'));
     expect(published.dependencies).not.toHaveProperty(addon);
@@ -34,6 +36,7 @@ describe('published CLI engine contract', () => {
     const stamped = stampRuntimeLock(lock, { name: '@uapkg/cli', version: '2.3.4' }, runtime);
     expect(stamped.name).toBe('@uapkg/cli');
     expect(stamped.packages[''].version).toBe('2.3.4');
+    expect(lock.packages[''].engines).toEqual(runtime.engines);
     for (const [key, value] of Object.entries(lock.packages)) {
       if (key) expect(stamped.packages[key]).toEqual(value);
     }

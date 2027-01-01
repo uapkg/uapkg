@@ -195,6 +195,7 @@ export class Registry {
 
     const lockResult = await lock.acquire(60_000, {
       registryName: this.resolveDiagnosticRegistryName(logicalRegistryName),
+      maxWaitMs: 120_000,
       accessWaitMs: 10_000,
     });
     if (!lockResult.ok) {
@@ -259,8 +260,11 @@ export class Registry {
     logicalRegistryName?: string,
   ) {
     const first = diagnostics[0];
-    const cause = redactRegistryUrlSecrets(first?.message ?? 'Registry update failed.', this.descriptor.url);
-    const httpStatus = this.extractHttpStatus(cause);
+    const git = first?.code === 'GIT_ERROR' ? first.data : undefined;
+    const cause = redactRegistryUrlSecrets(
+      git ? `Git command failed: ${git.command}.` : (first?.message ?? 'Registry update failed.'),
+      this.descriptor.url,
+    );
     const registryName = this.resolveDiagnosticRegistryName(logicalRegistryName);
     const safeUrl = sanitizeRegistryUrlForDisplay(this.descriptor.url);
 
@@ -269,14 +273,18 @@ export class Registry {
       url: safeUrl,
       cause,
       initialized,
-      httpStatus,
+      gitExitCode: git?.exitCode,
+      httpStatus: git && this.extractHttpStatus(git.stderr),
     });
   }
 
-  private extractHttpStatus(text: string): number | undefined {
-    const match = text.match(/\b([1-5][0-9][0-9])\b/);
-    if (!match) return undefined;
-    return Number(match[1]);
+  private extractHttpStatus(stderr: string): number | undefined {
+    // Only recognize explicit HTTP failures from Git's transport. Never scan a
+    // formatted command, which may contain exit codes, ports or numeric refs.
+    const match = stderr.match(
+      /^(?:(?:fatal: unable to access .+: )?The requested URL returned error: |(?:error: )?RPC failed; HTTP |HTTP\/[\d.]+ )([45]\d{2})(?=\s|$)/im,
+    );
+    return match ? Number(match[1]) : undefined;
   }
 
   private resolveDiagnosticRegistryName(logicalRegistryName?: string): string {
